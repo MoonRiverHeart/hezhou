@@ -2,7 +2,7 @@
 //!
 //! - 世界启动时创建一个静态 `Plane` 碰撞体（y=0，法线 +Y）作为地面；
 //! - `character_create(entity, radius, total_height)` 从 Scene transform（脚底位置）
-//!   创建胶囊角色并注册到 entity id；
+//!   创建胶囊角色组件，随实体销毁或场景清空自动移除；
 //! - `character_step(entity, input_x, input_z, jump, dt)` 调用 `CharacterMotor::step`
 //!   （水平输入为期望速度 m/s，y 由重力/跳跃接管），把结果脚底位置写回 Scene；
 //! - `grounded/position/remove` 查询/移除角色。
@@ -12,8 +12,6 @@
 //!
 //! 限制（0.2）：单无限地面 Plane、胶囊直立、无坡/台阶之外的复杂地形、
 //! 输入为直接速度（无加速度/相机方向/动画混合）。
-
-use std::collections::BTreeMap;
 
 use hezhou_core::ecs::{Entity, Scene};
 use hezhou_core::math::Vec3;
@@ -70,11 +68,27 @@ pub struct PlayerCharacterState {
     pub total_height: f32,
 }
 
+/// 与 Transform 共用实体的生命周期，恢复同 ID 的场景不会继承旧角色的速度。
+#[derive(Clone)]
+struct PlayerCharacter(CharacterMotor);
+
+hezhou_core::define_component!(PlayerCharacter, 400);
+
+impl PlayerCharacter {
+    fn state(&self) -> PlayerCharacterState {
+        PlayerCharacterState {
+            position: self.0.position,
+            grounded: self.0.is_grounded(),
+            radius: self.0.radius,
+            total_height: self.0.total_height(),
+        }
+    }
+}
+
 /// Player 角色控制运行时（窗口 host 持有）。
 pub struct PlayerGameplayRuntime {
     world: PhysicsWorld,
     scene: *mut Scene,
-    characters: BTreeMap<u64, CharacterMotor>,
     ground_body: u64,
 }
 
@@ -87,7 +101,6 @@ impl PlayerGameplayRuntime {
         Self {
             world,
             scene,
-            characters: BTreeMap::new(),
             ground_body,
         }
     }
@@ -99,22 +112,24 @@ impl PlayerGameplayRuntime {
 
     /// 已注册角色数量。
     pub fn character_count(&self) -> usize {
-        self.characters.len()
+        unsafe { self.scene.as_ref() }
+            .map_or(0, |scene| scene.world.query::<PlayerCharacter>().count())
+    }
+
+    fn character(&self, entity_id: u64) -> Option<&PlayerCharacter> {
+        unsafe { self.scene.as_ref() }?
+            .world
+            .get_component_ref(Entity::new(entity_id))
     }
 
     /// 是否已为 entity 创建角色。
     pub fn has_character(&self, entity_id: u64) -> bool {
-        self.characters.contains_key(&entity_id)
+        self.character(entity_id).is_some()
     }
 
     /// 查询角色状态（诊断/日志）。
     pub fn character_state(&self, entity_id: u64) -> Option<PlayerCharacterState> {
-        self.characters.get(&entity_id).map(|motor| PlayerCharacterState {
-            position: motor.position,
-            grounded: motor.is_grounded(),
-            radius: motor.radius,
-            total_height: motor.total_height(),
-        })
+        self.character(entity_id).map(PlayerCharacter::state)
     }
 
     /// 为 entity 创建胶囊角色；脚底位置来自 Scene transform。
@@ -137,15 +152,14 @@ impl PlayerGameplayRuntime {
             });
         }
         let scene = self.scene_mut().ok_or(GameplayRuntimeError::NoScene)?;
-        let entity = find_entity(scene, entity_id)
-            .ok_or(GameplayRuntimeError::EntityNotFound { entity: entity_id })?;
+        let entity = Entity::new(entity_id);
         let feet = scene
             .get_entity_position(entity)
             .ok_or(GameplayRuntimeError::EntityNotFound { entity: entity_id })?;
         let motor = CharacterMotor::new(feet.x, feet.y, feet.z)
             .with_radius(radius)
             .with_total_height(total_height);
-        self.characters.insert(entity_id, motor);
+        scene.world.add_component(entity, PlayerCharacter(motor));
         Ok(())
     }
 
@@ -171,47 +185,43 @@ impl PlayerGameplayRuntime {
                 value: dt,
             });
         }
-        let Self {
-            world,
-            scene,
-            characters,
-            ..
-        } = self;
-        let motor = characters.get_mut(&entity_id).ok_or(
-            GameplayRuntimeError::CharacterNotFound { entity: entity_id },
-        )?;
-        let result = motor.step(world, dt, Vec3::new(input_x, 0.0, input_z), jump);
-        let feet = result.position;
-        let scene = unsafe { scene.as_mut() }.ok_or(GameplayRuntimeError::NoScene)?;
-        if let Some(entity) = find_entity(scene, entity_id) {
-            scene.set_entity_position(entity, feet);
+        let scene = unsafe { self.scene.as_mut() }.ok_or(GameplayRuntimeError::NoScene)?;
+        let entity = Entity::new(entity_id);
+        if scene.get_entity_position(entity).is_none() {
+            scene.world.remove_component::<PlayerCharacter>(entity);
+            return Err(GameplayRuntimeError::EntityNotFound { entity: entity_id });
         }
-        Ok(PlayerCharacterState {
-            position: motor.position,
-            grounded: motor.is_grounded(),
-            radius: motor.radius,
-            total_height: motor.total_height(),
-        })
+        let character = scene
+            .world
+            .get_component_mut::<PlayerCharacter>(entity)
+            .ok_or(GameplayRuntimeError::CharacterNotFound { entity: entity_id })?;
+        character
+            .0
+            .step(&mut self.world, dt, Vec3::new(input_x, 0.0, input_z), jump);
+        let state = character.state();
+        scene.set_entity_position(entity, state.position);
+        Ok(state)
     }
 
     /// 是否着地（未创建角色 → 0/false）。
     pub fn grounded(&self, entity_id: u64) -> bool {
-        self.characters
-            .get(&entity_id)
-            .map(|motor| motor.is_grounded())
-            .unwrap_or(false)
+        self.character(entity_id).is_some_and(|c| c.0.is_grounded())
     }
 
     /// 角色脚底位置（未创建 → None）。
     pub fn position(&self, entity_id: u64) -> Option<Vec3> {
-        self.characters
-            .get(&entity_id)
-            .map(|motor| motor.position)
+        self.character(entity_id).map(|c| c.0.position)
     }
 
     /// 移除角色（不存在返回 false）。
     pub fn remove(&mut self, entity_id: u64) -> bool {
-        self.characters.remove(&entity_id).is_some()
+        let Some(scene) = self.scene_mut() else {
+            return false;
+        };
+        let entity = Entity::new(entity_id);
+        let exists = scene.world.has_component::<PlayerCharacter>(entity);
+        scene.world.remove_component::<PlayerCharacter>(entity);
+        exists
     }
 
     /// 每帧推进（当前无独立物理世界步进；CharacterMotor 在 step 中查询世界）。
@@ -223,7 +233,7 @@ impl PlayerGameplayRuntime {
     pub fn summary(&self) -> String {
         format!(
             "角色运行时：{} 个角色，地面 body={}",
-            self.characters.len(),
+            self.character_count(),
             self.ground_body
         )
     }
@@ -240,17 +250,10 @@ impl PlayerGameplayRuntime {
 impl std::fmt::Debug for PlayerGameplayRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlayerGameplayRuntime")
-            .field("characters", &self.characters.len())
+            .field("characters", &self.character_count())
             .field("ground_body", &self.ground_body)
             .finish()
     }
-}
-
-fn find_entity(scene: &Scene, entity_id: u64) -> Option<Entity> {
-    scene
-        .get_all_entities()
-        .into_iter()
-        .find(|entity| entity.id == entity_id)
 }
 
 #[cfg(test)]
@@ -276,13 +279,17 @@ mod tests {
         // 下落 0.5m 到地面，需要若干帧。
         let mut state = None;
         for _ in 0..120 {
-            state = Some(runtime.step(entity, 0.0, 0.0, false, 1.0 / 60.0).expect("step"));
+            state = Some(
+                runtime
+                    .step(entity, 0.0, 0.0, false, 1.0 / 60.0)
+                    .expect("step"),
+            );
         }
         let state = state.unwrap();
         assert!(state.position.y.abs() < 0.05, "y={}", state.position.y);
         assert!(state.grounded, "应落地 grounded");
         assert!(runtime.grounded(entity));
-        let scene_entity = find_entity(&scene, entity).unwrap();
+        let scene_entity = Entity::new(entity);
         let scene_pos = scene.get_entity_position(scene_entity).unwrap();
         assert!((scene_pos.y - state.position.y).abs() < 1e-6);
     }
@@ -291,9 +298,7 @@ mod tests {
     fn character_moves_forward() {
         let (mut scene, entity) = scene_with_cube(Vec3::new(0.0, 0.0, 0.0));
         let mut runtime = PlayerGameplayRuntime::new(&mut scene as *mut Scene);
-        runtime
-            .create(entity, 0.3, 1.8)
-            .expect("create");
+        runtime.create(entity, 0.3, 1.8).expect("create");
         // 落地稳定后以 +X 1m/s 前进 1s。
         for _ in 0..30 {
             runtime.step(entity, 0.0, 0.0, false, 1.0 / 60.0).unwrap();
@@ -335,6 +340,56 @@ mod tests {
         runtime.create(entity, 0.3, 1.8).unwrap();
         assert!(runtime.remove(entity));
         assert!(!runtime.has_character(entity));
+    }
+
+    #[test]
+    fn expired_character_cannot_move_or_be_queried_before_the_next_host_tick() {
+        use hezhou_core::{GameState, LifetimeComponent};
+        let (mut scene, id) = scene_with_cube(Vec3::zero());
+        let mut runtime = PlayerGameplayRuntime::new(&mut scene);
+        runtime.create(id, 0.3, 1.8).unwrap();
+        let survivor = scene.create_cube();
+        runtime.create(survivor.id, 0.3, 1.8).unwrap();
+        scene.set_state(GameState::Running);
+        scene
+            .world
+            .add_component(Entity::new(id), LifetimeComponent::new(0.01));
+        scene.update(0.02);
+        assert!(!runtime.has_character(id));
+        assert_eq!(runtime.character_count(), 1);
+        assert!(!runtime.grounded(id));
+        assert!(runtime.character_state(id).is_none());
+        assert!(runtime.position(id).is_none());
+        assert!(!runtime.remove(id));
+        assert!(matches!(
+            runtime.step(id, 1., 0., false, 0.02),
+            Err(GameplayRuntimeError::EntityNotFound { entity }) if entity == id
+        ));
+        runtime.step(survivor.id, 1., 0., false, 0.02).unwrap();
+    }
+
+    #[test]
+    fn restored_entity_with_the_same_id_needs_a_new_character() {
+        let (mut scene, id) = scene_with_cube(Vec3::zero());
+        let mut runtime = PlayerGameplayRuntime::new(&mut scene);
+        runtime.create(id, 0.3, 1.8).unwrap();
+        runtime.step(id, 3., 0., true, 0.02).unwrap();
+        scene.clear();
+        assert_eq!(runtime.character_count(), 0);
+        let restored = scene.world.create_entity_with_id(id).unwrap();
+        let feet = Vec3::new(12., 1., 2.);
+        scene
+            .world
+            .add_component(restored, hezhou_core::LocalTransform::at_position(feet));
+        assert!(matches!(
+            runtime.step(id, 1., 0., false, 0.02),
+            Err(GameplayRuntimeError::CharacterNotFound { .. })
+        ));
+        let xyz = |v: Vec3| (v.x, v.y, v.z);
+        assert_eq!(scene.get_entity_position(restored).map(xyz), Some(xyz(feet)));
+        runtime.create(id, 0.5, 2.).unwrap();
+        assert_eq!(runtime.position(id).map(xyz), Some(xyz(feet)));
+        assert_eq!(runtime.character_state(id).unwrap().radius, 0.5);
     }
 
     #[test]

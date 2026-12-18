@@ -107,7 +107,7 @@ namespace Hezhou
             _directoryClickCallback = OnDirectoryClick;
             _fileClickCallback = OnFileClick;
              
-_bindScriptClickCallback = OnBindScriptClick;
+            _bindScriptClickCallback = OnBindScriptClick;
             _removeScriptClickCallback = OnRemoveScriptClick;
             _pauseClickCallback = OnPauseClick;
             _scriptToggleClickCallback = OnScriptToggleClick;
@@ -124,67 +124,23 @@ _bindScriptClickCallback = OnBindScriptClick;
             _treeNodeRightClickCallback = OnTreeNodeRightClick;
             _gridViewClickCallback = OnGridViewClick;
             _tabDragEndCallback = OnTabDragEnd;
-            _fileBrowserSelectCallback = OnFileBrowserSelect;
-            _workingDirectoryDialogResultCallback = OnWorkingDirectoryDialogResult;
+            _welcomeCallback = OnWelcome;
             _deleteConfirmDialogResultCallback = OnDeleteConfirmDialogResult;
-            _openSceneDialogResultCallback = OnOpenSceneDialogResult;
             _openProjectDialogResultCallback = OnOpenProjectDialogResult;
             _saveAsDialogResultCallback = OnSaveAsDialogResult;
             
             UI.RegisterUpdateCallback(_updateCallback);
             
-            // 读取配置文件：如果之前已设置工作目录（包括热重载后的恢复），跳过dialog
-            try
-            {
-                if (System.IO.File.Exists(".hezhou_config"))
-                {
-                    string configContent = System.IO.File.ReadAllText(".hezhou_config");
-                    string[] configLines = configContent.Split('\n');
-                    
-                    foreach (string line in configLines)
-                    {
-                        string trimmed = line.Trim();
-                        if (trimmed.StartsWith("workingDir="))
-                        {
-                            _currentDirectory = trimmed.Substring("workingDir=".Length);
-                            _workingDirectorySet = true;
-                            Log.Info("Editor", "从配置文件恢复工作目录: " + _currentDirectory);
-                        }
-                        else if (!trimmed.StartsWith("scenePtr=") && !trimmed.StartsWith("pid=") && trimmed.Length > 0 && !trimmed.StartsWith("#"))
-                        {
-                            // 旧格式兼容: 只有一行workingDir字符串（无前缀）
-                            _currentDirectory = trimmed;
-                            _workingDirectorySet = true;
-                            Log.Info("Editor", "从配置文件(旧格式)恢复工作目录: " + _currentDirectory);
-                            break;
-                        }
-                    }
-                }
-            }
-            catch (Exception) { }
-
-            // 自动化测试模式：跳过工作目录对话框，直接使用默认 scripts 目录。
+            // Project activation, including a managed reload, follows the native document.
+            _currentDirectory = ProjectScripts;
             string autoTestEnv = Environment.GetEnvironmentVariable("HEZHOU_AUTOTEST");
             bool autoTestMode = autoTestEnv == "1"
                 || string.Equals(autoTestEnv, "true", StringComparison.OrdinalIgnoreCase);
-            if (autoTestMode || Environment.GetEnvironmentVariable("HEZHOU_SCREENSHOT") == "1")
-            {
-                _currentDirectory = "scripts";
-                _workingDirectorySet = true;
-            }
-            
             LoadDockLayout();
-
-            if (_workingDirectorySet)
-            {
-                ScanScripts();
-                CreateEditorLayout();
-                ApplyDockLayout();
-            }
-            else
-            {
-                ShowWorkingDirectoryDialog();
-            }
+            DiscoverScriptTypes(Assembly.GetExecutingAssembly());
+            ScanScripts();
+            CreateEditorLayout();
+            ApplyDockLayout();
 
             if (autoTestMode)
             {
@@ -199,35 +155,9 @@ _bindScriptClickCallback = OnBindScriptClick;
             UI.RegisterMouseWheelCallback(_mouseWheelCallback);
             UI.RegisterTreeNodeRightClickCallback(_treeNodeRightClickCallback);
             
-            // === 脚本类型注册：className → Type ===
-            // 每个脚本实体类需在此注册，以便编辑器UI通过反射发现属性并创建实例
-            // ★ 关键：使用 Assembly.GetExecutingAssembly().GetType() 而非 typeof()
-            // 原因：Mono热重载时 typeof() 可能解析到旧assembly的类型（旧[Expose]属性值=初始值）
-            //       GetExecutingAssembly() 确保获取当前新assembly的类型，descriptor值与.cs一致
-            System.Reflection.Assembly currentAssembly = System.Reflection.Assembly.GetExecutingAssembly();
-            Type rotType = currentAssembly.GetType("HezhouScripts.RotatingEntity");
-            if (rotType != null)
-            {
-                HezhouScripts.ScriptEntityHelper.ReflectProperties(rotType);
-            }
-            _scriptTypeRegistry["RotatingEntity"] = rotType;
-
-            Type rotationScriptType = currentAssembly.GetType("HezhouScripts.RotationScript");
-            if (rotationScriptType != null)
-            {
-                HezhouScripts.ScriptEntityHelper.ReflectProperties(rotationScriptType);
-                _scriptTypeRegistry["RotationScript"] = rotationScriptType;
-            }
-            
-            // 保存配置文件（只保存workingDir，Scene指针通过Rust FFI获取）
-            if (_workingDirectorySet)
-            {
-                try
-                {
-                    System.IO.File.WriteAllText(".hezhou_config", "workingDir=" + _currentDirectory);
-                }
-                catch (Exception) { }
-            }
+            if (!autoTestMode && existingScenePtr == IntPtr.Zero &&
+                Environment.GetEnvironmentVariable("HEZHOU_SCREENSHOT") != "1")
+                ShowWelcome();
 
             ApplyQualityPreset(_qualityPreset);
             UpdateStatusBar();
@@ -272,7 +202,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             // 0.3 动画时间轴：播放时间由编辑器每帧驱动（暂停时保持当前时间）。
             if (_animLoaded)
             {
-                float animTime = (float)UI.AnimationPreviewTick(deltaTime, _animPlaying ? 1 : 0);
+                float animTime = (float)UI.AnimationPreviewTick(deltaTime / 1000f, _animPlaying ? 1 : 0);
                 if (_animPlaying)
                 {
                     if (_animSliderId != 0 && _animDuration > 0f)
@@ -382,17 +312,11 @@ _bindScriptClickCallback = OnBindScriptClick;
                                 ulong instId = UI.SceneGetScriptBindingInstanceId(_gameScene.ScenePtr, eid, (ulong)b);
                                 if (instId == 0) continue;
                                 
-                                if (_scriptTypeRegistry.TryGetValue(bindingInfo.ClassName, out Type scriptType))
+                                if (_scriptUpdates.TryGetValue(bindingInfo.ClassName, out var update))
                                 {
                                     try
                                     {
-                                        IntPtr instancePtr = new IntPtr((long)instId);
-                                        MethodInfo updateMethod = scriptType.GetMethod("UpdateInstance",
-                                            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                                        if (updateMethod != null)
-                                        {
-                                            updateMethod.Invoke(null, new object[] { instancePtr, deltaTime / 1000f, eid });
-                                        }
+                                        update(new IntPtr((long)instId), deltaTime / 1000f, eid);
                                     }
                                     catch (Exception ex)
                                     {
@@ -660,7 +584,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             ulong contentId = UI.CreateVStack(_assetImportDialogId, 10f);
             UI.CreateLabel(contentId, dialogWidth - 40f, 30f, "选择 .gltf / .glb 文件（自动注册子资产并写 .meta）:");
             _assetImportFileBrowserId = UI.CreateFileBrowser(
-                contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f, ".");
+                contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f, ProjectAssets);
             UI.FileBrowserSetFilter(_assetImportFileBrowserId, "*.*");
             UI.DialogSetContent(_assetImportDialogId, contentId);
             UI.DialogAddButton(_assetImportDialogId, "导入", 1);
@@ -745,27 +669,13 @@ _bindScriptClickCallback = OnBindScriptClick;
         /// <summary>保存当前编辑场景为命名场景槽。</summary>
         private static void OnSceneSaveClick(ulong widgetId)
         {
-            string name = UI.SceneManagerCurrentName();
-            if (string.IsNullOrEmpty(name))
-            {
-                name = UI.SceneManagerCount() == 0 ? "main" : "scene" + (UI.SceneManagerCount() + 1);
-            }
-            int rc = UI.SceneManagerSaveCurrent(name);
-            if (rc == 0)
-            {
-                Log.Info("SceneManager", "保存场景槽: " + name + " | " + UI.SceneManagerCount() + " 个槽");
-                if (_statusItem != null) _statusItem.Text = "场景已保存: " + name;
-            }
-            else
-            {
-                Log.Warn("SceneManager", "保存场景失败 rc=" + rc);
-                if (_statusItem != null) _statusItem.Text = "场景保存失败: rc=" + rc;
-            }
+            SaveCurrentProject();
         }
 
         /// <summary>循环切换已保存的场景槽。</summary>
         private static void OnSceneSwitchClick(ulong widgetId)
         {
+            if (!CanChangeDocument()) return;
             string[] names = UI.SceneManagerNames();
             if (names.Length == 0)
             {
@@ -800,6 +710,7 @@ _bindScriptClickCallback = OnBindScriptClick;
         /// <summary>卸载当前场景槽。</summary>
         private static void OnSceneUnloadClick(ulong widgetId)
         {
+            if (!CanChangeDocument()) return;
             string current = UI.SceneManagerCurrentName();
             if (string.IsNullOrEmpty(current))
             {
@@ -826,6 +737,7 @@ _bindScriptClickCallback = OnBindScriptClick;
         /// <summary>把当前选中实体子树捕获为 Prefab JSON（assets/prefabs/）。</summary>
         private static void OnPrefabCaptureClick(ulong widgetId)
         {
+            if (!CanChangeDocument()) return;
             if (_gameScene == null || _selectedEntityId == 0)
             {
                 if (_statusItem != null) _statusItem.Text = "请先在层级中选择实体再捕获 Prefab";
@@ -833,14 +745,16 @@ _bindScriptClickCallback = OnBindScriptClick;
             }
             try
             {
-                System.IO.Directory.CreateDirectory("assets/prefabs");
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(ProjectAssets, "prefabs"));
             }
             catch (Exception ex)
             {
                 Log.Warn("Prefab", "创建 assets/prefabs 失败: " + ex.Message);
+                _statusItem.Text = "无法创建预制体目录";
+                return;
             }
-            string name = "prefab_" + _selectedEntityId + "_" + System.DateTime.Now.ToString("HHmmss");
-            string path = "assets/prefabs/" + name + ".prefab.json";
+            string name = "prefab_" + _selectedEntityId + "_" + System.Guid.NewGuid().ToString("N");
+            string path = System.IO.Path.Combine(ProjectAssets, "prefabs", name + ".prefab.json");
             int rc = UI.PrefabCaptureFromScene(_gameScene.ScenePtr, _selectedEntityId, name, path);
             if (rc == 0)
             {
@@ -856,6 +770,7 @@ _bindScriptClickCallback = OnBindScriptClick;
 
         private static void ShowSceneFileDialog(int mode)
         {
+            if (!CanChangeDocument()) return;
             _sceneFileDialogMode = mode;
             ulong rootId = UI.GetRootId();
             float dialogWidth = 560f;
@@ -865,9 +780,11 @@ _bindScriptClickCallback = OnBindScriptClick;
             UI.DialogSetOnResult(_sceneFileDialogId, _sceneFileDialogResultCallback);
             ulong contentId = UI.CreateVStack(_sceneFileDialogId, 10f);
             UI.CreateLabel(contentId, dialogWidth - 40f, 30f,
-                mode == 1 ? "选择 Project JSON 场景文件:" : "选择 .prefab.json 文件:");
+                mode == 1 ? "选择 .scene / .hzscene 场景文件" : "选择 .prefab.json 文件");
+            string folder = System.IO.Path.Combine(ProjectAssets, mode == 1 ? "scenes" : "prefabs");
             _sceneFileBrowserId = UI.CreateFileBrowser(
-                contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f, ".");
+                contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f,
+                System.IO.Directory.Exists(folder) ? folder : ProjectAssets);
             UI.FileBrowserSetFilter(_sceneFileBrowserId, "*.*");
             UI.DialogSetContent(_sceneFileDialogId, contentId);
             UI.DialogAddButton(_sceneFileDialogId, mode == 1 ? "加载" : "实例化", 1);
@@ -888,24 +805,21 @@ _bindScriptClickCallback = OnBindScriptClick;
 
             if (_sceneFileDialogMode == 1)
             {
-                string name = System.IO.Path.GetFileNameWithoutExtension(selectedPath);
-                if (string.IsNullOrEmpty(name)) name = "scene";
+                if (!CanChangeDocument()) return;
+                if (!selectedPath.EndsWith(".scene", StringComparison.OrdinalIgnoreCase) &&
+                    !selectedPath.EndsWith(".hzscene", StringComparison.OrdinalIgnoreCase) &&
+                    !selectedPath.EndsWith(".hezhou", StringComparison.OrdinalIgnoreCase))
+                {
+                    _statusItem.Text = "请选择 .scene、.hzscene 或 .hezhou 文件";
+                    return;
+                }
+                string name = System.IO.Path.GetFullPath(selectedPath).Replace('\\', '/');
                 int loadRc = UI.SceneManagerLoadFile(name, selectedPath);
                 if (loadRc != 0)
                 {
                     Log.Warn("SceneManager", "加载场景文件失败 rc=" + loadRc + ": " + selectedPath);
                     if (_statusItem != null) _statusItem.Text = "加载场景文件失败: rc=" + loadRc;
                     return;
-                }
-                // 切换需要“当前场景槽”；首次加载时自动把当前场景保存为 main。
-                if (string.IsNullOrEmpty(UI.SceneManagerCurrentName()))
-                {
-                    int saveRc = UI.SceneManagerSaveCurrent("main");
-                    if (saveRc != 0)
-                    {
-                        if (_statusItem != null) _statusItem.Text = "场景已加载，但保存当前场景失败: rc=" + saveRc;
-                        return;
-                    }
                 }
                 int switchRc = UI.SceneManagerSwitch(name);
                 if (switchRc == 0)
@@ -982,6 +896,11 @@ _bindScriptClickCallback = OnBindScriptClick;
 
         private static void RunPlayerExport(bool realBuild)
         {
+            if (!CanChangeDocument()) return;
+            _lastPlayerExportSummary = "";
+            if (!Project.IsLoaded()) { _statusItem.Text = "请先创建或打开项目"; return; }
+            if (!CanLeaveScript()) return;
+            if (realBuild && !SaveCurrentProject()) return;
             // 输出目录留空：Rust 侧优先使用 Build Settings，默认 exports/<product>/<platform>。
             string json = BuildPlayerExportRequestJson();
             int rc = realBuild ? UI.PlayerExportBuild(json) : UI.PlayerExportDryRun(json);
@@ -997,24 +916,6 @@ _bindScriptClickCallback = OnBindScriptClick;
                 Log.Warn("Player", action + " 失败: " + _lastPlayerExportSummary);
                 if (_statusItem != null) _statusItem.Text = action + " 失败（详见 Console）";
             }
-        }
-
-        /// <summary>构造 Player 导出请求 JSON（dry-run 与真实构建共用）。</summary>
-        private static string BuildPlayerExportRequestJson(string outputDir)
-        {
-            string root = System.IO.Directory.GetCurrentDirectory();
-            string product = Project.IsLoaded() ? Project.GetName() : "HezhouGame";
-            return "{"
-                + "\"project_root\":\"" + EscapeJsonPath(root) + "\","
-                + "\"output_dir\":\"" + EscapeJsonPath(outputDir) + "\","
-                + "\"product_name\":\"" + EscapeJsonPath(product) + "\","
-                + "\"version\":\"0.1.0\","
-                + "\"start_scene\":\"\","
-                + "\"scripts_dir\":\"" + EscapeJsonPath(System.IO.Path.Combine(root, "scripts", "bin", "Mono")) + "\","
-                + "\"runtime_dir\":\"" + EscapeJsonPath(System.IO.Path.Combine(root, "runtime", "mono")) + "\","
-                + "\"required_font\":\"fonts/HarmonyOS_Sans_SC.ttf\","
-                + "\"executable_path\":\"\""
-                + "}";
         }
 
         private static string EscapeJsonPath(string value)
@@ -1457,7 +1358,7 @@ _bindScriptClickCallback = OnBindScriptClick;
         private static string BuildPlayerExportRequestJson()
         {
             EnsureBuildSettingsLoaded();
-            string root = System.IO.Directory.GetCurrentDirectory();
+            string root = ProjectRoot;
             string product = GetBuildSettingField(0).Trim();
             string version = GetBuildSettingField(2).Trim();
             string startScene = GetBuildSettingField(3).Trim();
@@ -1469,8 +1370,8 @@ _bindScriptClickCallback = OnBindScriptClick;
                 + "\"product_name\":\"" + EscapeJsonPath(product) + "\","
                 + "\"version\":\"" + EscapeJsonPath(version) + "\","
                 + "\"start_scene\":\"" + EscapeJsonPath(startScene) + "\","
-                + "\"scripts_dir\":\"" + EscapeJsonPath(System.IO.Path.Combine(root, "scripts", "bin", "Mono")) + "\","
-                + "\"runtime_dir\":\"" + EscapeJsonPath(System.IO.Path.Combine(root, "runtime", "mono")) + "\","
+                + "\"scripts_dir\":\"" + EscapeJsonPath(ExportScripts()) + "\","
+                + "\"runtime_dir\":\"" + EscapeJsonPath(ExportRuntime()) + "\","
                 + "\"required_font\":" + fontJson + ","
                 + "\"executable_path\":\"\""
                 + "}";
@@ -1494,6 +1395,7 @@ _bindScriptClickCallback = OnBindScriptClick;
                 }
                 return;
             }
+            _thirdPersonDemo = System.Text.RegularExpressions.Regex.IsMatch(json, "\"third_person_demo\"\\s*:\\s*true\\b");
             SetBuildSettingField(0, ParsePbrString(json, "product_name"));
             SetBuildSettingField(1, ParsePbrString(json, "executable_name"));
             SetBuildSettingField(2, ParsePbrString(json, "version"));
@@ -1565,6 +1467,7 @@ _bindScriptClickCallback = OnBindScriptClick;
 
             return "{"
                 + "\"product_name\":\"" + EscapeJsonPath(product) + "\","
+                + "\"third_person_demo\":" + (_thirdPersonDemo ? "true" : "false") + ","
                 + "\"executable_name\":\"" + EscapeJsonPath(executable) + "\","
                 + "\"start_scene\":\"" + EscapeJsonPath(startScene) + "\","
                 + "\"quality\":\"" + EscapeJsonPath(quality) + "\","
@@ -1613,6 +1516,11 @@ _bindScriptClickCallback = OnBindScriptClick;
 
         private static void OnBuildSettingsSaveClick(ulong widgetId)
         {
+            SaveBuildSettings();
+        }
+
+        private static bool SaveBuildSettings()
+        {
             string json = BuildBuildSettingsJson();
             string errors;
             int validateRc = UI.BuildSettingsValidateJson(json, out errors);
@@ -1624,7 +1532,7 @@ _bindScriptClickCallback = OnBindScriptClick;
                     UI.SetText(_buildSettingsStatusLabelId,
                         "Build Settings: 校验失败，未保存（详见 Console）");
                 }
-                return;
+                return false;
             }
             int saveRc = UI.BuildSettingsSaveJson(json);
             if (saveRc == 0)
@@ -1646,6 +1554,7 @@ _bindScriptClickCallback = OnBindScriptClick;
                         "Build Settings: 保存失败 rc=" + saveRc);
                 }
             }
+            return saveRc == 0;
         }
 
         /// <summary>解析 JSON 字符串数组字段（如 targets）。</summary>
@@ -2026,6 +1935,7 @@ _bindScriptClickCallback = OnBindScriptClick;
 
         private static void OnNewProjectClick(ulong widgetId)
         {
+            if (!CanChangeDocument() || !CanLeaveScript()) return;
             ShowNewProjectDialog();
         }
 
@@ -2094,16 +2004,9 @@ _bindScriptClickCallback = OnBindScriptClick;
 
             UI.DialogHide(_newProjectDialogId);
             Log.Info("Template", "已从模板创建工程: " + destDir + "（" + templateId + "）");
-            bool loaded = Project.Load(destDir);
+            bool loaded = OpenProject(destDir);
             if (loaded)
             {
-                CleanupScriptInstancesBeforeSceneReplace();
-                Project.SyncToScene(_gameScene.ScenePtr);
-                RefreshSceneTreeAfterLoad();
-                ResetUndoHistory();
-                UI.AssetOpenProject(destDir);
-                UI.AssetScan();
-                LoadBuildSettingsIntoFields();
                 if (_statusItem != null) _statusItem.Text = "新工程已创建并加载: " + Project.GetName();
                 Log.Info("Editor", "新建工程加载成功: " + destDir);
             }
@@ -2121,27 +2024,14 @@ _bindScriptClickCallback = OnBindScriptClick;
                 new System.Collections.Generic.List<string>();
             System.Collections.Generic.List<string> nameList =
                 new System.Collections.Generic.List<string>();
-            int templatesIndex = json.IndexOf("\"templates\":[");
-            if (templatesIndex >= 0)
+            foreach (var row in RegistryRow.Read(json, "templates"))
             {
-                int pos = templatesIndex + "\"templates\":[".Length;
-                while (pos < json.Length)
+                string id = row.Get("id");
+                string name = row.Get("name");
+                if (id.Length > 0)
                 {
-                    int open = json.IndexOf('{', pos);
-                    if (open < 0) break;
-                    int close = json.IndexOf('}', open + 1);
-                    if (close < 0) break;
-                    string segment = json.Substring(open, close - open + 1);
-                    string id = ParsePbrString(segment, "id");
-                    string name = ParsePbrString(segment, "name");
-                    if (id.Length > 0)
-                    {
-                        idList.Add(id);
-                        nameList.Add(name.Length > 0 ? (name + "  [" + id + "]") : id);
-                    }
-                    int nextOpen = json.IndexOf('{', close + 1);
-                    if (nextOpen < 0) break;
-                    pos = nextOpen;
+                    idList.Add(id);
+                    nameList.Add(name.Length > 0 ? (name + "  [" + id + "]") : id);
                 }
             }
             ids = idList.ToArray();
@@ -2174,7 +2064,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             _packageRegistryButtonNames.Clear();
             _packageInstalledButtonNames.Clear();
 
-            string root = System.IO.Directory.GetCurrentDirectory();
+            string root = ProjectRoot;
             string registryJson = UI.PackageRegistryListJson("");
             string registryError = ParsePbrString(registryJson, "error");
 
@@ -2236,31 +2126,18 @@ _bindScriptClickCallback = OnBindScriptClick;
                 new System.Collections.Generic.List<string>();
             System.Collections.Generic.List<string> labelList =
                 new System.Collections.Generic.List<string>();
-            int start = json.IndexOf("\"" + arrayKey + "\":[");
-            if (start >= 0)
+            foreach (var row in RegistryRow.Read(json, arrayKey))
             {
-                int pos = start + arrayKey.Length + 4;
-                while (pos < json.Length)
+                string name = row.Get("name");
+                string version = row.Get("version");
+                string display = row.Get("display_name");
+                if (name.Length > 0)
                 {
-                    int open = json.IndexOf('{', pos);
-                    if (open < 0) break;
-                    int close = json.IndexOf('}', open + 1);
-                    if (close < 0) break;
-                    string segment = json.Substring(open, close - open + 1);
-                    string name = ParsePbrString(segment, "name");
-                    string version = ParsePbrString(segment, "version");
-                    string display = ParsePbrString(segment, "display_name");
-                    if (name.Length > 0)
-                    {
-                        nameList.Add(name);
-                        string label = display.Length > 0 ? display : name;
-                        labelList.Add(version.Length > 0
-                            ? label + "  (" + name + "@" + version + ")"
-                            : label + "  (" + name + ")");
-                    }
-                    int nextOpen = json.IndexOf('{', close + 1);
-                    if (nextOpen < 0) break;
-                    pos = nextOpen;
+                    nameList.Add(name);
+                    string label = display.Length > 0 ? display : name;
+                    labelList.Add(version.Length > 0
+                        ? label + "  (" + name + "@" + version + ")"
+                        : label + "  (" + name + ")");
                 }
             }
             names = nameList.ToArray();
@@ -2271,7 +2148,7 @@ _bindScriptClickCallback = OnBindScriptClick;
         {
             string name;
             if (!_packageRegistryButtonNames.TryGetValue(widgetId, out name)) return;
-            string root = System.IO.Directory.GetCurrentDirectory();
+            string root = ProjectRoot;
             string report;
             int rc = UI.PackageInstallJson(root, "", name, out report);
             if (rc == 0)
@@ -2291,7 +2168,7 @@ _bindScriptClickCallback = OnBindScriptClick;
         {
             string name;
             if (!_packageInstalledButtonNames.TryGetValue(widgetId, out name)) return;
-            string root = System.IO.Directory.GetCurrentDirectory();
+            string root = ProjectRoot;
             int rc = UI.PackageUninstall(root, name);
             if (rc == 0)
             {
@@ -2334,7 +2211,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             _pluginButtonIds.Clear();
             _pluginButtonEnabledState.Clear();
 
-            string root = System.IO.Directory.GetCurrentDirectory();
+            string root = ProjectRoot;
             string json = UI.PluginListJson(root);
             string error = ParsePbrString(json, "error");
             string[] ids;
@@ -2380,32 +2257,19 @@ _bindScriptClickCallback = OnBindScriptClick;
                 new System.Collections.Generic.List<string>();
             System.Collections.Generic.List<bool> enabledList =
                 new System.Collections.Generic.List<bool>();
-            int start = json.IndexOf("\"plugins\":[");
-            if (start >= 0)
+            foreach (var row in RegistryRow.Read(json, "plugins"))
             {
-                int pos = start + "\"plugins\":[".Length;
-                while (pos < json.Length)
+                string id = row.Get("id");
+                string name = row.Get("name");
+                string version = row.Get("version");
+                string author = row.Get("author");
+                bool isEnabled = row.Get("enabled") == "true";
+                if (id.Length > 0)
                 {
-                    int open = json.IndexOf('{', pos);
-                    if (open < 0) break;
-                    int close = json.IndexOf('}', open + 1);
-                    if (close < 0) break;
-                    string segment = json.Substring(open, close - open + 1);
-                    string id = ParsePbrString(segment, "id");
-                    string name = ParsePbrString(segment, "name");
-                    string version = ParsePbrString(segment, "version");
-                    string author = ParsePbrString(segment, "author");
-                    bool isEnabled = segment.IndexOf("\"enabled\":true") >= 0;
-                    if (id.Length > 0)
-                    {
-                        idList.Add(id);
-                        labelList.Add((name.Length > 0 ? name : id)
-                            + "  " + version + "  · " + (author.Length > 0 ? author : "-"));
-                        enabledList.Add(isEnabled);
-                    }
-                    int nextOpen = json.IndexOf('{', close + 1);
-                    if (nextOpen < 0) break;
-                    pos = nextOpen;
+                    idList.Add(id);
+                    labelList.Add((name.Length > 0 ? name : id)
+                        + "  " + version + "  · " + (author.Length > 0 ? author : "-"));
+                    enabledList.Add(isEnabled);
                 }
             }
             ids = idList.ToArray();
@@ -2419,7 +2283,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             bool wasEnabled;
             if (!_pluginButtonIds.TryGetValue(widgetId, out id)) return;
             if (!_pluginButtonEnabledState.TryGetValue(widgetId, out wasEnabled)) return;
-            string root = System.IO.Directory.GetCurrentDirectory();
+            string root = ProjectRoot;
             int rc = UI.PluginSetEnabled(root, id, !wasEnabled);
             if (rc == 0)
             {
@@ -2507,10 +2371,16 @@ _bindScriptClickCallback = OnBindScriptClick;
             _galleryPanelId = 0;
 
             ulong selected = _selectedEntityId;
+            ulong[] selection = _selectedEntityIds.ToArray();
             ulong savedPropertyTab = _propsTabWidget != null ? _propsTabWidget.GetActive() : 0;
             try { ClearPropertiesPanel(); }
             catch (Exception ex) { Log.Error("Editor", "主题切换清理属性面板失败: " + ex.Message); }
 
+            CloseTreeMenu();
+            _entityMenuId = _fileMenuPopupId = 0;
+            string scriptPath = _scriptFilePath, diskText = _scriptDiskText, originalText = _scriptLoadedText;
+            string buffer = _scriptTextEditId == 0 ? null : UI.TextEditGetText(_scriptTextEditId);
+            bool editing = _scriptEditorVisible;
             UI.ClearWidgetTreeKeepCallbacks();
 
             _selectedEntityId = selected;
@@ -2528,12 +2398,26 @@ _bindScriptClickCallback = OnBindScriptClick;
             ApplyDockLayout();
             OnResize(_screenWidth, _screenHeight);
             if (_propsTabWidget != null) _propsTabWidget.SetActive(savedPropertyTab);
+            if (buffer != null && _scriptTextEditId != 0)
+            {
+                _scriptFilePath = scriptPath;
+                _scriptDiskText = diskText;
+                _scriptLoadedText = originalText;
+                UI.TextEditSetText(_scriptTextEditId, buffer);
+                if (scriptPath != null) _scriptEditorLabel.Text = "脚本编辑器 · " + System.IO.Path.GetFileName(scriptPath);
+            }
+            if (editing) { _scriptEditorVisible = false; ShowScriptEditor(); }
 
             if (selected != 0)
             {
                 _gameScene.SelectEntity(selected);
                 _selectedEntityId = selected;
-                _selectedEntityIds.Add(selected);
+                foreach (ulong id in selection)
+                {
+                    if (id != selected) _gameScene.AddToSelection(id);
+                    _selectedEntityIds.Add(id);
+                }
+                if (!_selectedEntityIds.Contains(selected)) _selectedEntityIds.Add(selected);
                 RefreshEntityTree();
                 _propertiesDirty = true;
                 _lastPropertiesEntityId = 0;

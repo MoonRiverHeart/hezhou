@@ -116,14 +116,10 @@ impl Dialog {
     
     pub fn with_size(mut self, width: f32, height: f32) -> Self {
         let screen_size = crate::thunk::ui_get_screen_size();
-        let content_scale = crate::thunk::ui_get_content_scale();
-        // screen_size is physical pixels — convert to logical pixels for centering
-        // UI layout system uses logical coordinates, so x/y/width/height must all be logical
-        let logical_screen_w = screen_size.0 / content_scale;
-        let logical_screen_h = screen_size.1 / content_scale;
+        // Like draw and hit testing, widget layouts use physical pixels.
         self.layout = Layout::new(
-            (logical_screen_w - width) / 2.0,
-            (logical_screen_h - height) / 2.0,
+            ((screen_size.0 - width) / 2.0).max(0.0),
+            ((screen_size.1 - height) / 2.0).max(0.0),
             width,
             height,
         );

@@ -6,6 +6,38 @@
 
 use ash::vk;
 
+/// 把一帧的小块 UBO 和关节矩阵复制到命令缓冲。前后两个屏障分别保护上一帧的
+/// 着色器读取和本帧的读取。CPU 可立即复用源数据，无需等待另一帧的栅栏。
+///
+/// # Safety
+/// cmd 必须位于同一图形队列的 render pass 外。每个目标有 TRANSFER_DST 用途，
+/// 容量足够且彼此不重叠，只有顶点和片元着色器读取这些数据。
+pub unsafe fn record_shader_updates<'a>(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    updates: impl IntoIterator<Item = (vk::Buffer, &'a [u8])>,
+) {
+    let shaders = vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER;
+    let transfer = vk::PipelineStageFlags::TRANSFER;
+    let read = vk::AccessFlags::UNIFORM_READ | vk::AccessFlags::SHADER_READ;
+    let write = vk::AccessFlags::TRANSFER_WRITE;
+    let barrier = |src_stage, dst_stage, src_access, dst_access| {
+        let memory = vk::MemoryBarrier::default()
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access);
+        device.cmd_pipeline_barrier(
+            cmd, src_stage, dst_stage, vk::DependencyFlags::empty(), &[memory], &[], &[],
+        );
+    };
+    // 空场景可能连续更新但不读取，因此还须覆盖前一次传输写入。
+    barrier(shaders | transfer, transfer, read | write, write);
+    for (buffer, bytes) in updates {
+        assert!((4..=65_536).contains(&bytes.len()) && bytes.len() % 4 == 0);
+        device.cmd_update_buffer(cmd, buffer, 0, bytes);
+    }
+    barrier(transfer, shaders, write, read);
+}
+
 /// 管线GPU资源需求描述
 ///
 /// 在管线注册时声明需要的资源大小和类型，

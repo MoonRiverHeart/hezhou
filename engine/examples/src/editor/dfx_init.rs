@@ -13,12 +13,38 @@ pub fn setup_dfx() -> (Arc<Mutex<DfxSystem>>, String) {
         chrono::Local::now().format("%Y-%m-%d")
     );
     std::fs::create_dir_all("logs").ok();
-    if let Err(e) = dfx.lock().get_logger().lock().enable_file_output(&log_path) {
-        dfx_error!("Demo", "Failed to enable file output: {}", e);
-    }
+    enable_log_file(&dfx, &log_path);
 
     (dfx, log_path)
 }
+
+// The logging macro acquires both locks again. Release them even on errors.
+fn enable_log_file(dfx: &Diagnostics, path: &str) {
+    let result = dfx.lock().get_logger().lock().enable_file_output(path);
+    if let Err(error) = result {
+        dfx_error!(
+            "Editor",
+            "无法写入日志 {}，继续使用控制台输出。{}",
+            path,
+            error
+        );
+    }
+}
+
+#[test]
+fn invalid_log_path_falls_back_to_console_without_relocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let dfx = get_dfx().unwrap_or_else(init_dfx);
+        enable_log_file(&dfx, dir.path().to_str().unwrap());
+        let _ = done.send(());
+    });
+    result
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("日志文件不可写时不应阻塞编辑器启动");
+}
+
 pub(super) type Diagnostics = Arc<Mutex<DfxSystem>>;
 
 pub(super) fn finish_frame(dfx: &Diagnostics, start: std::time::Instant) {

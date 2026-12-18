@@ -15,7 +15,7 @@ impl EventBus {
     }
 
     pub fn register_event_handler(
-        &mut self,
+        &self,
         event_type: &str,
         callback: SyncCallback,
         descriptor: CallbackDescriptor,
@@ -26,36 +26,27 @@ impl EventBus {
             .register_sync(event_type.to_string(), callback, descriptor, context);
     }
 
+    fn dispatch(&self, name: &str, value: i32) {
+        let handler = self.callbacks.lock().sync_callback(name);
+        if let Some((callback, context)) = handler {
+            callback(ScriptValue::from_int(value), context);
+        }
+    }
+
     pub fn dispatch_touch_event(&self, event: &TouchEvent) {
-        let script_value = ScriptValue::from_int(event.action as i32);
-        self.callbacks
-            .lock()
-            .trigger_sync("OnTouch", script_value)
-            .ok();
+        self.dispatch("OnTouch", event.action as i32);
     }
 
     pub fn dispatch_key_event(&self, event: &KeyEvent) {
-        let script_value = ScriptValue::from_int(event.keycode);
-        self.callbacks
-            .lock()
-            .trigger_sync("OnKey", script_value)
-            .ok();
+        self.dispatch("OnKey", event.keycode);
     }
 
     pub fn dispatch_size_event(&self, event: &SizeEvent) {
-        let script_value = ScriptValue::from_int(event.width);
-        self.callbacks
-            .lock()
-            .trigger_sync("OnResize", script_value)
-            .ok();
+        self.dispatch("OnResize", event.width);
     }
 
     pub fn dispatch_lifecycle_event(&self, event: &LifecycleEvent) {
-        let script_value = ScriptValue::from_int(event.state as i32);
-        self.callbacks
-            .lock()
-            .trigger_sync("OnLifecycle", script_value)
-            .ok();
+        self.dispatch("OnLifecycle", event.state as i32);
     }
 
     pub fn callbacks(&self) -> Arc<Mutex<CallbackRegistry>> {
@@ -69,8 +60,10 @@ impl Default for EventBus {
     }
 }
 
+/// # Safety
+/// 非空指针在调用期间须指向有效事件总线及对应类型的事件。
 #[unsafe(no_mangle)]
-pub extern "C" fn harmony_on_touch_event(bus: *mut EventBus, event: *const TouchEvent) {
+pub unsafe extern "C" fn harmony_on_touch_event(bus: *mut EventBus, event: *const TouchEvent) {
     if bus.is_null() || event.is_null() {
         return;
     }
@@ -79,8 +72,10 @@ pub extern "C" fn harmony_on_touch_event(bus: *mut EventBus, event: *const Touch
     event_bus.dispatch_touch_event(unsafe { &*event });
 }
 
+/// # Safety
+/// 非空指针在调用期间须指向有效事件总线及对应类型的事件。
 #[unsafe(no_mangle)]
-pub extern "C" fn harmony_on_key_event(bus: *mut EventBus, event: *const KeyEvent) {
+pub unsafe extern "C" fn harmony_on_key_event(bus: *mut EventBus, event: *const KeyEvent) {
     if bus.is_null() || event.is_null() {
         return;
     }
@@ -89,8 +84,10 @@ pub extern "C" fn harmony_on_key_event(bus: *mut EventBus, event: *const KeyEven
     event_bus.dispatch_key_event(unsafe { &*event });
 }
 
+/// # Safety
+/// 非空指针在调用期间须指向有效事件总线及对应类型的事件。
 #[unsafe(no_mangle)]
-pub extern "C" fn harmony_on_size_event(bus: *mut EventBus, event: *const SizeEvent) {
+pub unsafe extern "C" fn harmony_on_size_event(bus: *mut EventBus, event: *const SizeEvent) {
     if bus.is_null() || event.is_null() {
         return;
     }
@@ -99,8 +96,13 @@ pub extern "C" fn harmony_on_size_event(bus: *mut EventBus, event: *const SizeEv
     event_bus.dispatch_size_event(unsafe { &*event });
 }
 
+/// # Safety
+/// 非空指针在调用期间须指向有效事件总线及对应类型的事件。
 #[unsafe(no_mangle)]
-pub extern "C" fn harmony_on_lifecycle_event(bus: *mut EventBus, event: *const LifecycleEvent) {
+pub unsafe extern "C" fn harmony_on_lifecycle_event(
+    bus: *mut EventBus,
+    event: *const LifecycleEvent,
+) {
     if bus.is_null() || event.is_null() {
         return;
     }

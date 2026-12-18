@@ -7,11 +7,9 @@ The artifact layout follows the standard ar(5) container:
   data.tar.gz
 """
 import argparse
-import gzip
 import io
-import os
+import re
 import shutil
-import stat
 import tarfile
 import time
 from pathlib import Path
@@ -50,16 +48,27 @@ def add_file(tar: tarfile.TarFile, path: Path, arcname: str, mode: int = 0o644):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", default=str(ENGINE / "target/release/mono_editor_demo"))
-    ap.add_argument("--version", default="1.0.2")
+    ap.add_argument("--player", help="Player executable, defaults to hezhou-player next to the editor")
+    ap.add_argument("--version")
     ap.add_argument("--arch", default="amd64")
     ap.add_argument("--out", default=str(ROOT / "dist"))
     ap.add_argument("--mono-root", default="/usr")
     ap.add_argument("--no-bundle-mono", action="store_true")
     args = ap.parse_args()
+    if not args.version:
+        workspace = (ENGINE / "Cargo.toml").read_text().split("[workspace.package]", 1)[1]
+        args.version = re.search(r'^version\s*=\s*"([^"]+)"', workspace, re.M).group(1)
 
     binary = Path(args.binary)
     if not binary.is_file():
         raise SystemExit(f"Linux binary not found: {binary}\nBuild on Linux with: cargo build --release --features mono")
+    player = Path(args.player) if args.player else binary.with_name("hezhou-player")
+    if not player.is_file():
+        raise SystemExit(f"Player not found: {player}\nBuild with: cargo build --release -p hezhou-player --features mono-host")
+    script_src = ENGINE / "scripts"
+    dll = script_src / "bin" / "Mono" / "EditorScript.dll"
+    if not dll.is_file():
+        raise SystemExit(f"Editor assembly not found: {dll}\nRun installer/linux/build_deb.sh with mcs installed")
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -72,21 +81,15 @@ def main():
 
     # Application payload
     shutil.copy2(binary, app / "mono_editor_demo")
-    script_src = ENGINE / "scripts"
-    if script_src.exists():
-        dst_scripts = app / "scripts"
-        dst_scripts.mkdir(parents=True)
-        for cs in script_src.glob("*.cs"):
-            shutil.copy2(cs, dst_scripts / cs.name)
-        shutil.copy2(script_src / "editor-sources.rsp", dst_scripts)
-        dll = script_src / "bin" / "Mono" / "EditorScript.dll"
-        if dll.exists():
-            (dst_scripts / "bin" / "Mono").mkdir(parents=True)
-            shutil.copy2(dll, dst_scripts / "bin" / "Mono" / "EditorScript.dll")
-    for name in ("assets", "fonts"):
-        src = ENGINE / name
-        if src.exists():
-            shutil.copytree(src, app / name)
+    shutil.copy2(player, app / "hezhou-player")
+    dst_scripts = app / "scripts"
+    (dst_scripts / "bin" / "Mono").mkdir(parents=True)
+    for cs in script_src.glob("*.cs"):
+        shutil.copy2(cs, dst_scripts / cs.name)
+    shutil.copy2(script_src / "editor-sources.rsp", dst_scripts)
+    shutil.copy2(dll, dst_scripts / "bin" / "Mono" / "EditorScript.dll")
+    for name in ("assets", "fonts", "templates", "packages", "plugins"):
+        shutil.copytree(ENGINE / name, app / name)
     for p in app.rglob("*.pdb"):
         p.unlink(missing_ok=True)
 
@@ -97,12 +100,8 @@ def main():
     launcher.write_text(
         "#!/bin/sh\n"
         "cd /opt/hezhou/editor || exit 1\n"
-        "if [ -d /opt/hezhou/runtime/mono/bin ]; then\n"
-        "  export PATH=/opt/hezhou/runtime/mono/bin:$PATH\n"
-        "  export LD_LIBRARY_PATH=/opt/hezhou/runtime/mono/lib:${LD_LIBRARY_PATH:-}\n"
-        "  export MONO_PATH=/opt/hezhou/runtime/mono/lib/mono/4.5\n"
-        "  export MONO_CFG_DIR=/opt/hezhou/runtime/mono/etc\n"
-        "  export MONO_GAC_PREFIX=/opt/hezhou/runtime/mono\n"
+        "if [ -d runtime/mono/bin ]; then\n"
+        "  export LD_LIBRARY_PATH=\"$PWD/runtime/mono/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
         "fi\n"
         "exec ./mono_editor_demo \"$@\"\n",
         encoding="utf-8",
@@ -131,7 +130,8 @@ def main():
     bundle_mono = False
     mono_root = Path(args.mono_root)
     if not args.no_bundle_mono and (mono_root / "bin" / "mono").exists():
-        runtime = build / "opt" / "hezhou" / "runtime" / "mono"
+        # Match the path used by the editor, the hot-reload compiler and Player export.
+        runtime = app / "runtime" / "mono"
         rb = runtime / "bin"
         rl = runtime / "lib"
         rb.mkdir(parents=True)
@@ -142,24 +142,27 @@ def main():
             if src.exists():
                 shutil.copytree(src, runtime / "lib" / "mono" / asm)
         etc = mono_root / "etc" / "mono"
+        if not etc.is_dir():
+            etc = mono_root.parent / "etc" / "mono"
         if etc.exists():
             shutil.copytree(etc, runtime / "etc" / "mono")
         # Mono native runtime libraries (best effort; glibc/driver libs stay system)
-        for libdir in (mono_root / "lib" / "x86_64-linux-gnu", mono_root / "lib64"):
+        for libdir in (mono_root / "lib" / "x86_64-linux-gnu", mono_root / "lib64", mono_root / "lib"):
             if libdir.exists():
                 for so in libdir.glob("libmono*.so*"):
                     if so.is_file():
                         shutil.copy2(so, rl / so.name)
         mcs_exe = mono_root / "lib" / "mono" / "4.5" / "mcs.exe"
-        if mcs_exe.exists():
-            mcs = rb / "mcs"
-            mcs.write_text(
-                "#!/bin/sh\n"
-                "exec /opt/hezhou/runtime/mono/bin/mono "
-                "/opt/hezhou/runtime/mono/lib/mono/4.5/mcs.exe \"$@\"\n",
-                encoding="utf-8",
-            )
-            mcs.chmod(0o755)
+        if not mcs_exe.is_file() or not (runtime / "lib/mono/4.5/mscorlib.dll").is_file() or not any(rl.glob("libmonosgen-2.0.so*")):
+            raise SystemExit("Incomplete Mono SDK. Install mono-devel and libmono-2.0-dev or pass --no-bundle-mono")
+        mcs = rb / "mcs"
+        mcs.write_text(
+            "#!/bin/sh\n"
+            'bin=$(dirname "$0")\n'
+            'exec "$bin/mono" "$bin/../lib/mono/4.5/mcs.exe" "$@"\n',
+            encoding="utf-8",
+        )
+        mcs.chmod(0o755)
         bundle_mono = True
         print(f"Bundled Mono runtime from {mono_root}")
 
@@ -173,8 +176,8 @@ def main():
         f"Priority: optional\n"
         f"Architecture: {args.arch}\n"
         f"Installed-Size: {installed_kb}\n"
-        f"Depends: libc6, libvulkan1, libglfw3, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libfontconfig1"
-        + ("" if bundle_mono else ", mono-runtime, mono-mcs") + "\n"
+        f"Depends: libc6, libasound2, libvulkan1, libglfw3, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libfontconfig1"
+        + ("" if bundle_mono else ", mono-runtime, mono-mcs, libmonosgen-2.0-1") + "\n"
         f"Maintainer: Hezhou <dev@hezhou.local>\n"
         f"Homepage: https://github.com/MoonRiverHeart/hezhou\n"
         f"Description: Hezhou game editor\n"
@@ -216,7 +219,8 @@ def main():
             if p.is_dir():
                 add_dir(tar, p, rel)
             else:
-                mode = 0o755 if p.name in ("mono_editor_demo", "hezhou-editor") else 0o644
+                executable = p in (app / "mono_editor_demo", app / "hezhou-player", launcher)
+                mode = 0o755 if executable or p.parent == app / "runtime/mono/bin" else 0o644
                 add_file(tar, p, rel, mode)
 
     deb = out_dir / f"hezhou-editor_{args.version}_{args.arch}.deb"

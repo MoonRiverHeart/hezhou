@@ -92,8 +92,11 @@ my_project/
 
 - `uuid` 是资产身份的**唯一**来源；`.meta` 跟随文件移动，因此工程/目录移动不丢引用。
 - 首次扫描时若缺少 `.meta`，按扩展名推断类型并生成 UUID v4 并写盘。
-- 子资产 UUID：优先复用 `.meta` 里已有的 ID；新子资产由父 UUID 通过 **UUID v5**
-  （`kind:index` 命名）确定性派生——同一份 glTF 在任意机器导入得到相同 ID。
+- 子资产的 `kind:index` 指向当前文件中的位置。重导入先按同类型唯一名称保留 UUID，
+  再按同类型中唯一的导入内容摘要匹配改名、重名或匿名项。旧 `.meta` 没有摘要时只迁移唯一名称。
+- 全部名称、内容、位置均未变化时可重复导入。删除或无法确认归属的旧 UUID 会失效，
+  `AssetDatabase::warnings()` 和导入结果的 `scene.warnings` 列出文件、子资产键和旧 UUID。
+  新 UUID 由父 UUID、类型、`.meta` 中的递增序号和内容摘要通过 UUID v5 派生。
 - 未识别字段保存在内部 `extra` 中并在保存时原样写回（旧编辑器打开新工程不丢数据）。
 - `meta_version` 高于当前支持版本时加载报错（`AssetError::UnsupportedMetaVersion`）。
 

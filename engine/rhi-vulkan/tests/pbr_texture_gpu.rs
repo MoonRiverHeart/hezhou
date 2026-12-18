@@ -24,6 +24,7 @@ fn albedo_upload_retry_clear_and_cooked_mapping() -> Result<(), Box<dyn std::err
         .add_component(cube, RenderableComponent::new("builtin://cube".into()));
     let mut renderer = UIVulkanRenderer::new(320, 240, "Material textures")?;
     renderer.setup_ui_for_script();
+    renderer.set_editor_grid_visible(false);
     renderer.set_scene(&mut scene);
     renderer.set_camera_params(0., 0., 0., 0., 5.);
     let mut settings = RenderSettings::for_preset(RenderQualityPreset::Low);
@@ -61,6 +62,13 @@ fn albedo_upload_retry_clear_and_cooked_mapping() -> Result<(), Box<dyn std::err
     renderer.load_texture_from_file(key)?;
     let red = center(&mut renderer, Some(key))?;
     assert!(red[0] > 240 && red[1] < 5 && red[2] < 5);
+    // 同路径重新导入后，所有别名都应采样新版，旧描述符可以回收。
+    let alias = format!("asset://{key}");
+    assert_eq!(center(&mut renderer, Some(&alias))?, red);
+    RgbImage::from_pixel(17, 9, Rgb([0, 255, 0])).save(&source)?;
+    renderer.load_texture_from_file(key)?;
+    let green = center(&mut renderer, Some(&alias))?;
+    assert!(green[1] > 220 && green[0] < 30 && green[2] < 30);
     assert_eq!(center(&mut renderer, None)?, white);
 
     RgbImage::from_pixel(13, 7, Rgb([0, 0, 255])).save(root.join("cooked.png"))?;
@@ -72,6 +80,19 @@ fn albedo_upload_retry_clear_and_cooked_mapping() -> Result<(), Box<dyn std::err
     assert!(renderer.load_texture_from_file("../frame.png").is_err());
     let blue = center(&mut renderer, Some("assets/sky.png"))?;
     assert!(blue[2] > 240 && blue[0] < 5 && blue[1] < 5);
+    // 切换到光追后，仍应读取清单映射的蓝色贴图。
+    assert!(renderer.set_scene_view_mode(0));
+    assert!(renderer.switch_pipeline("ray_tracing"));
+    for _ in 0..4 {
+        assert!(renderer.draw_prepared_frame(16.)?);
+    }
+    renderer.capture_preview_screenshot(screenshot.to_str().unwrap())?;
+    let image = image::open(&screenshot)?.to_rgb8();
+    let [r, g, b] = image.get_pixel(image.width() / 2, image.height() / 2).0;
+    assert!(
+        b > r.saturating_add(50) && b > g.saturating_add(50),
+        "RT {r} {g} {b}"
+    );
     renderer.cleanup();
     std::fs::remove_dir_all(&root)?;
     Ok(())

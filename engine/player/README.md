@@ -6,7 +6,7 @@ Hezhou 0.2 **Player 导出构建器 + 最小运行时**（Windows / Linux）。
 §9 AI 并行工作流中的 Player 工作流。已完成六轮：
 
 1. **格式契约 + dry-run**：产物目录、`manifest.json`、跨平台路径规则、双平台清单；
-2. **真实产物构建**：按计划复制 exe/assets/scripts/runtime/manifest，staging 原子提交、
+2. **真实产物构建**：按计划复制 exe/assets/scripts/runtime/manifest，暂存并按目录提交、
    失败清理、大小/校验和/权限检查；最小 fixture 产出的包可通过 `hezhou-player --validate`；
 3. **asset cooker 集成**：直接读取 `hezhou-asset` 的 `cook_manifest.json`
    （`format_version=1`、`roots`、`entries`），按 `AssetId` 映射资产、复制
@@ -19,7 +19,7 @@ Hezhou 0.2 **Player 导出构建器 + 最小运行时**（Windows / Linux）。
    GLFW 窗口 + `UIVulkanRenderer`，跑固定帧数（或窗口关闭）后返回 `Running`（退出码 0）；
 6. **真实起始场景加载**：`scene_loader` 把 `manifest.start_scene` 对应的包内 Project JSON
    用 `hezhou_core::Project::restore_from_json` 恢复成 `Scene`（实体/层级/Transform），
-   WindowPlayerHost 渲染该场景；缺失/坏 JSON/空场景回退内置 cube+light 并 WARN；
+   WindowPlayerHost 渲染该场景；支持无实体的场景，缺失或损坏的场景使启动校验失败；
 7. **cook 导入资产 bundle**：解析包内 `assets/imported/*.json`（`hezhou_asset::ImportedScene`），
    建立 `AssetId → mesh/material/texture/skeleton/animation` 查询，严格核对
    `cook_manifest`（kind/index/数量/scene 数据一致性），启动打印加载统计；错误安全
@@ -28,7 +28,7 @@ Hezhou 0.2 **Player 导出构建器 + 最小运行时**（Windows / Linux）。
    `hezhou_animation::SkinnedVertex`，选择第一个 skeleton/animation，计算
    `world_joint * inverse_bind` joint palette；window host 通过 task-28
    `upload_skinned_mesh`/`upload_skin_palette` 上传真实网格并每帧更新 palette
-   （无动画时静态绑定姿态）；无蒙皮/失败回退已加载场景（内置 cube）并 WARN；
+   （无动画时静态绑定姿态）；无蒙皮/失败回退已加载场景并 WARN；
 9. **可选 C# 游戏逻辑入口**（`feature = "mono-host"`）：加载包内 `scripts/*.dll`，
    调用 `Hezhou.PlayerGame.Initialize(0)` / 每帧 `Update(dt)` / 结束 `Shutdown()`；
    Mono/加载/调用失败 → WARN 回退纯 Rust 渲染，不 panic；默认 feature 关闭；
@@ -66,7 +66,7 @@ engine/player/
 │   ├── animation_graph.rs# 9 状态动画图：ImportedScene→Skeleton/Clip、状态映射/过渡/palette
 │   ├── input_state.rs# 输入快照：WASD/方向键轴 + Space 按下沿（ABI v7）
 │   ├── camera_state.rs# 第三人称跟随相机：目标/距离/高/pitch → set_camera_params 位姿
-│   ├── scene_loader.rs# 起始场景：Project JSON → Scene（失败回退内置 cube+light）
+│   ├── scene_loader.rs# 起始场景：Project JSON → Scene（合法空场景保持为空）
 │   ├── host.rs       # PlayerHost trait / HostOutcome / DefaultPlayerHost
 │   ├── window_host.rs# （feature window-host）WindowPlayerHost：窗口+Vulkan 固定帧渲染
 │   ├── paths.rs      # 逻辑路径规则（分隔符/大小写/保留名/权限位）
@@ -278,6 +278,8 @@ cargo run -p hezhou-player --bin hezhou-player-build -- \
 
 `--plan-out`（别名 `--out`）写出 `<out>/windows/`、`<out>/linux/` 下的 `manifest.json`、
 `plan.json`、`file-list.txt`。**dry-run 不复制 exe/assets/scripts/runtime**。
+预演更新前会检查所有选中平台的目录。若其中已有正式包或用户额外保存的文件，
+预演会终止并保留原有内容。请将 `--plan-out` 和 `--build-out` 指向不同目录。
 
 错误示例：启动场景不在 cook 清单、缺少必检字体、路径仅大小写不同、脚本名逃逸
 `scripts/`、窗口尺寸越界、目标平台不受支持 —— 全部在计划阶段失败，不产生半成品。
@@ -300,8 +302,8 @@ println!("{}", output);                       // 已复制文件：大小/校验
 
 - **只构建当前平台**（`TargetPlatform::host()`）；双平台由 CI 在 Windows/Linux 分别执行；
 - 写盘前完整预检：源文件存在、大小与 cook/计划声明一致、`fnv1a64:` 校验和一致；
-- 先写入同父目录的 `.<name>.staging-<pid>-<n>`，成功后原子替换输出目录；
-  失败自动清理 staging，**不破坏已有产物、不留半成品**；
+- 先写入同父目录的 `.hezhou.staging-<pid>-<n>`。目标允许是空目录或带有可读 Player 清单的旧包。
+  拒绝替换符号链接、普通文件和其他非空目录。提交出错时还原旧包，若还原失败，错误信息会给出保留的备份路径。
 - 复制后逐文件校验大小/校验和，并核对文件集合与计划完全一致；
 - Linux 按计划设置权限：exe `0755`、数据 `0644`；Windows 无 Unix 权限位；
 - 产物 `manifest.json` 与 dry-run 计划同源生成，可直接被 `hezhou-player --validate` 读取。
@@ -441,27 +443,21 @@ index.len();                                  // 条目数
    legacy 包（无 cook 索引）退回 `manifest.start_scene` 相对 `assets/` 的路径；
 2. **恢复**：读取 JSON → `hezhou_core::Project::restore_from_json`（替换语义，保留实体 ID/
    层级/Transform/组件/方向光）；
-3. **安全回退**：文件缺失、JSON 非法、Project 格式不兼容、恢复 panic、或合法但 0 实体时，
-   使用内置测试场景（cube + directional light）并把可读原因写 WARN，**不 panic、不阻塞启动**；
-4. **结果**：`LoadedStartScene { scene, source, warnings }`，
-   `StartSceneSource::{Project { path, entities } | BuiltinFallback { reason }}`；
-   运行时摘要写入 `RuntimeReport.start_scene`，host 通过
-   `PlayerHostContext.start_scene: &mut Scene` 拿到场景；
-   `WindowPlayerHost` 直接渲染该场景（不再无条件自建 cube）。
-5. `--validate` 也会加载起始场景（只是不渲染），启动日志会记录实体数/回退原因。
+3. **校验**。有效的空场景保留 0 个实体。文件缺失、类型错误、JSON 损坏或恢复异常都会阻止启动，
+   `--validate` 和 `--run` 共用这条加载路径。
+4. **结果**。`LoadedStartScene.source` 记录场景文件与实体数量。运行时摘要写入
+   `RuntimeReport.start_scene`。窗口通过 `PlayerHostContext.start_scene: &mut Scene` 读取场景。
 
 ```rust
-pub fn load_start_scene(
+pub fn try_load_start_scene(
     root: &Path,
     manifest: &PlayerManifest,
     index: &PlayerAssetIndex,
-) -> LoadedStartScene; // 永远成功；失败时 source=BuiltinFallback + warnings
-
-pub fn builtin_test_scene() -> Scene; // cube + directional light
+) -> Result<LoadedStartScene, String>;
 ```
 
-已知限制：只加载**工程 Project JSON**（编辑器工程/快照格式）；cook `imported/*.json`
-资产内容、C# `Initialize()`、Gameplay/Animation 等运行时数据仍在后续 TODO。
+编辑器预演和真实构建通过 `scene_loader::load_project_scene` 提前检查源文件。
+旧版演示接口 `load_start_scene` 保留加载失败时返回内置测试场景的行为。
 
 ### 6.3 cook 导入资产 bundle（`imported_assets`）
 
@@ -611,8 +607,7 @@ hezhou-player --run --host headless --manifest <pkg>/manifest.json
 
 - 按 `manifest.window`（title/width/height）创建 GLFW 窗口 + `UIVulkanRenderer`
   （Vulkan device/swapchain/render pass/pipeline/FXAA）；
-- 使用运行时加载的起始场景（§6.2：`manifest.start_scene` 的 Project JSON → `Scene`；
-  失败时 loader 已回退内置 cube+light），host 不再无条件自建 cube；
+- 使用运行时加载的起始场景（§6.2），合法空场景不添加测试实体。
   `set_game_state(1)`（Running）+ 固定相机 + 天空盒；
 - 按 `manifest.quality` 设置渲染质量档（`set_render_quality_preset_u32`，low/medium/high；
   ultra 本轮映射 high）以激活 PBR draw path；
@@ -899,7 +894,7 @@ AssetId/kind/locator/output 查询、start_scene/font 解析、缺失 output、�
 manifest/索引不一致、legacy 空索引、`--run`/`--host` 退出码 3、未知 host、
 `--validate` 不回归）、**起始场景加载**
 （`hezhou_core::Project::restore_from_json`：实体/层级/Transform/方向光恢复、
-缺失文件/坏 JSON/空场景安全回退内置 cube+light、与 `PlayerAssetIndex.start_scene`
+缺失文件或坏 JSON 报错、合法空场景保持为空、与 `PlayerAssetIndex.start_scene`
 output 对接、runtime 摘要/日志）、**cook imported 资产 bundle**
 （`ImportedScene` 解析、AssetId→mesh/material/texture/skeleton/animation 查询、
 kind/index/数量严格校验、坏 JSON/越界/数量不匹配错误、未引用文件 WARN、runtime 统计）、
@@ -928,9 +923,8 @@ LD_LIBRARY_PATH/MONO_PATH 前置、无 runtime no-op、重复调用幂等、显�
 四肢摆动、相机跟随；e2e 断言位移/离地/相机高度；真窗口 30 帧 autopilot 冒烟）、
 真窗口 Scene 实体 3→4→3、日志时间戳。
 
-最小 fixture（`tests/fixtures/minimal/`）依赖零外部资产：空场景 3 字节、字体占位
-12 字节、假 C# 程序集 21 字节、占位 runtime 库 19 字节，用于无真实 cook 数据时
-验证"构建 → 打包目录 → 运行时启动校验"的完整链路（场景非 Project JSON，会走回退）。
+最小 fixture（`tests/fixtures/minimal/`）包含合法的空场景、字体占位文件、假 C# 程序集和运行时库。
+在无外部资产的环境下，也能验证构建、打包与启动校验的完整流程。
 
 真实 cook fixture（`tests/fixtures/cooked/`）模拟 `Cooker::cook_to_dir` 的
 `cook_manifest.json + imported/<uuid>.json + assets/<uuid>.<ext>` 布局
@@ -1106,7 +1100,7 @@ cook_manifest（scene + font）与 scripts/runtime 占位，用于 task-59 第�
 
 ## 9. 本轮未做 / TODO
 
-- [x] 真实复制 exe/assets/scripts/runtime（预检 + staging 原子提交 + 失败清理 + 权限）；
+- [x] 真实复制 exe/assets/scripts/runtime（预检 + 暂存并按目录提交 + 失败清理 + 权限）；
 - [x] 真实 asset cooker 输出对接（`cook_manifest.json` + `imported/` + `assets/`、
   AssetId/kind/locator/output 映射、cook 产物大小/哈希校验）；
 - [x] 运行时加载 `assets/cook_manifest.json`，建 `AssetId → output/kind/locator` 索引，
@@ -1115,7 +1109,7 @@ cook_manifest（scene + font）与 scripts/runtime 占位，用于 task-59 第�
 - [x] 可选窗口渲染 host（feature `window-host`）：GLFW 窗口 + `UIVulkanRenderer` +
   固定帧循环（`Running`，退出码 0）；
 - [x] 起始场景加载：`manifest.start_scene` 的 Project JSON → `Scene`（实体/层级/
-  Transform/方向光），缺失/坏 JSON/空场景回退内置 cube+light 并 WARN；
+  Transform/方向光），支持无实体的场景，缺失或损坏的场景使启动校验失败；
 - [x] cook 导入资产 bundle：解析 `assets/imported/*.json`（`ImportedScene`），
   AssetId→mesh/material/texture/skeleton/animation 查询，严格核对 cook manifest，
   启动统计 + 错误安全；

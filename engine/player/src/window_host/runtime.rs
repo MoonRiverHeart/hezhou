@@ -44,7 +44,8 @@ impl Runtime {
             &format!("蒙皮动画运行时：{}", animation.summary()),
         );
         let graph = match PlayerAnimationGraph::from_selected_asset(mesh.as_ref()) {
-            Ok(graph) => {
+            Ok(mut graph) => {
+                graph.bind_playback(&animation);
                 context.log.host_log(LogLevel::Info, &graph.summary());
                 Some(graph)
             }
@@ -62,11 +63,7 @@ impl Runtime {
         let gameplay = PlayerGameplayRuntime::new(context.start_scene);
         context.log.host_log(LogLevel::Info, &gameplay.summary());
 
-        let third_person = context
-            .manifest
-            .product_name
-            .to_ascii_lowercase()
-            .contains("third person");
+        let third_person = context.manifest.third_person_demo;
         if third_person {
             context.log.host_log(
                 LogLevel::Info,
@@ -121,11 +118,10 @@ impl Runtime {
         self.gameplay.update(dt);
         // 由场景调度 ECS 系统，渲染器和角色适配层都不再驱动 world。
         scene.update(dt);
-        if self.mesh.is_some() {
-            self.animation.advance(dt);
-        }
         if let Some(graph) = &mut self.graph {
-            graph.update(dt);
+            graph.advance_player(&mut self.animation, dt);
+        } else if self.mesh.is_some() {
+            self.animation.advance(dt);
         }
     }
 
@@ -156,7 +152,7 @@ impl Runtime {
                     .host_log(LogLevel::Warn, &format!("第 {index} 帧 {error}")),
             }
         }
-        if self.third_person && self.camera.target().is_some() {
+        if self.camera.target().is_some() {
             let scene_ref = &*context.start_scene;
             match self.camera.pose_for(scene_ref) {
                 Some(pose) => {

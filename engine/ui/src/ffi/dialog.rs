@@ -23,16 +23,9 @@ pub extern "C" fn ui_create_dialog(
         let mut tree = arc.lock();
         
         let content_scale = crate::thunk::ui_get_content_scale();
-        let screen_size = crate::thunk::ui_get_screen_size();
-        // Convert physical screen size to logical for centering in UI coordinate system
-        let logical_screen_w = screen_size.0 / content_scale;
-        let logical_screen_h = screen_size.1 / content_scale;
-        
         let mut dialog = crate::widgets::Dialog::new()
             .with_title(&title_str)
             .with_size(width, height);
-        // with_size() already computes centered position in logical coordinates
-        // No need to override layout — with_size() set correct logical x/y
         dialog.set_content_scale(content_scale);
         
         let id = dialog.id();
@@ -154,6 +147,10 @@ pub extern "C" fn ui_dialog_hide(
                 use crate::widgets::Dialog;
                 if let Some(dialog) = widget.as_any_mut().downcast_mut::<Dialog>() {
                     dialog.hide();
+                    let focus = WidgetId::from_raw(crate::thunk::ui_get_focused_input_field());
+                    if focus.is_valid() && tree.find_path(focus).contains(&id) {
+                        crate::thunk::ui_clear_focused_input_field();
+                    }
                 }
             }
         }

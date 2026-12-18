@@ -66,26 +66,35 @@ fn quaternion_to_yaw_degrees(qx: f32, qy: f32, qz: f32, qw: f32) -> f32 {
     sin_yaw.atan2(cos_yaw).to_degrees()
 }
 
+fn save_screenshot(path: &str, capture: extern "C" fn(*const c_char) -> i32) -> Result<String> {
+    let c_path = CString::new(path)?;
+    let code = capture(c_path.as_ptr());
+    if code != 0 {
+        bail!("Screenshot failed with code {code}");
+    }
+    Ok(path.to_owned())
+}
+
+#[test]
+fn screenshot_uses_editor_return_codes() {
+    extern "C" fn success(_: *const c_char) -> i32 { 0 }
+    extern "C" fn failure(_: *const c_char) -> i32 { -2 }
+    assert_eq!(save_screenshot("out.png", success).unwrap(), "out.png");
+    assert!(save_screenshot("out.png", failure).unwrap_err().to_string().contains("-2"));
+    assert!(save_screenshot("out\0.png", success).is_err());
+}
+
 impl EngineBridge for FfiBridge {
     fn get_scene_tree(&self) -> Result<Vec<SceneTreeNode>> {
         let scene = self.scene_ptr;
-        let entity_count = (self.ctx.scene_get_entity_count)(scene) as usize;
-        let mut tree = Vec::new();
-        for i in 0..entity_count {
-            let entity_id = (self.ctx.scene_get_entity_id)(scene, i as u64);
-            let name = read_entity_name(&self.ctx, scene, entity_id);
-            let child_count = (self.ctx.scene_get_child_count)(scene, entity_id);
-            let children = (0..child_count).map(|j| {
-                let child_id = (self.ctx.scene_get_child_id)(scene, entity_id, j);
-                SceneTreeNode {
-                    entity_id: SchemaU64(child_id),
-                    name: read_entity_name(&self.ctx, scene, child_id),
-                    children: Vec::new(),
-                }
-            }).collect();
-            tree.push(SceneTreeNode { entity_id: SchemaU64(entity_id), name, children });
-        }
-        Ok(tree)
+        let count = (self.ctx.scene_root_entity_count)(scene);
+        let roots = (0..count).map(|index| (self.ctx.scene_get_root_entity_id_at)(scene, index));
+        build_scene_tree(roots, |id| {
+            let name = read_entity_name(&self.ctx, scene, id);
+            let count = (self.ctx.scene_get_child_count)(scene, id);
+            let children = (0..count).map(|i| (self.ctx.scene_get_child_id)(scene, id, i)).collect();
+            (name, children)
+        })
     }
 
     fn list_entities(&self) -> Result<Vec<EntityInfo>> {
@@ -174,9 +183,7 @@ impl EngineBridge for FfiBridge {
     }
 
     fn capture_screenshot(&self, path: &str) -> Result<String> {
-        let c_path = CString::new(path).map_err(|e| anyhow::anyhow!("Invalid path: {}", e))?;
-        if (self.ctx.capture_screenshot_to_file)(c_path.as_ptr()) == 0 { bail!("Screenshot failed"); }
-        Ok(path.to_string())
+        save_screenshot(path, self.ctx.capture_screenshot_to_file)
     }
 
     fn set_camera(&self, _yaw: f32, _pitch: f32, _distance: f32, _target: [f32; 3]) -> Result<()> {

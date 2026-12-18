@@ -95,7 +95,7 @@ loop {
 
 ```text
 服务器游戏循环（60Hz）:
-  replication.tick(server_time_ms)          // 记录世界快照历史
+  replication.tick(server_time_ms)          // 推进时钟，首次成功构包时记录世界快照
   upsert/remove entities                    // 游戏逻辑写权威世界
   for player in clients:
       match replication.build_packet(player):
@@ -147,7 +147,7 @@ loop {
 | `max_snapshot_bytes` | 1024 | 单快照编码上限（适配 UDP 单包；超出 = 背压丢弃本 tick） |
 | `full_snapshot_interval_ticks` | 60 | 每隔 N tick 强制全量（至少 1） |
 | `max_entities` | 256 | 世界实体上限 |
-| `history_limit` | 64 | 历史快照数（ack baseline 查找） |
+| `history_limit` | 64 | 待确认帧保留的 tick 数，已确认基线单独持有 |
 
 编码/协议限制：快照默认 `MAX_SNAPSHOT_BYTES=64KiB`、`MAX_SNAPSHOT_ENTITIES=512`；
 UDP 实际路径由复制层 1024 字节上限 + 背压控制。RPC 方法名 ≤64、payload ≤512、
@@ -275,8 +275,11 @@ cargo fmt -p hezhou-net -- --check
   接收快照后本地应用/插值。客户端不修改权威状态。
 - **全量 + delta**：首次、`full_snapshot_interval_ticks` 到期、或 ack baseline 在历史中
   缺失时发全量；其余发变化实体 + 删除列表。客户端必须按 tick 顺序应用。
-- **baseline ack**：客户端应用后回传 tick（本 crate 用 RPC 示例），服务器用历史快照作为
-  下一 delta 的 baseline；丢包/ack 过期自动回退全量。
+- **确认与基线**。每个 tick 首次成功构包时冻结世界快照，所有客户端共享这一帧。
+  之后的游戏逻辑修改在下一 tick 生效。只有成功构包的接收方才能确认该帧，
+  过期、乱序或未发送的确认不会让基线回退。重连和强制全量会清除此前在途的确认资格。
+- 客户端另外保留最近 64 帧，按 delta 标记的基线 tick 恢复世界。丢包或确认延迟时，
+  多个 delta 可以引用同一旧帧。基线超过接收窗口时服务器自动发送全量。
 - **无预测/回滚**：没有客户端侧预测、服务器回滚、输入重放；高延迟下表现为"稍旧但一致"。
 - **插值**：客户端 `SnapshotBuffer` 保存最近 2 帧，按 `server_time_ms` 在 position 上
   lerp、rotation 上 slerp；早于最旧/晚于最新时钳制，丢包时回退到最新已收帧。

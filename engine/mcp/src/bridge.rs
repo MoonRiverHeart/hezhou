@@ -95,6 +95,63 @@ pub struct SceneTreeNode {
     pub children: Vec<SceneTreeNode>,
 }
 
+/// 两种桥接都从根节点展开完整层次，保持场景中的子节点顺序。
+#[cfg(any(feature = "rust-bridge", feature = "ffi-bridge"))]
+pub(crate) fn build_scene_tree(
+    roots: impl IntoIterator<Item = u64>,
+    describe: impl Fn(u64) -> (String, Vec<u64>),
+) -> Result<Vec<SceneTreeNode>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    let mut stack = Vec::new();
+    for root in roots {
+        let mut next = Some(root);
+        loop {
+            if let Some(id) = next.take() {
+                if id == 0 || !seen.insert(id) {
+                    anyhow::bail!("Invalid or repeated entity {id} in scene hierarchy");
+                }
+                let (name, children) = describe(id);
+                let node = SceneTreeNode {
+                    entity_id: SchemaU64(id),
+                    name,
+                    children: Vec::with_capacity(children.len()),
+                };
+                stack.push((node, children.into_iter()));
+            }
+            let Some((_, children)) = stack.last_mut() else { break };
+            next = children.next();
+            if next.is_none() {
+                let (node, _) = stack.pop().unwrap();
+                if let Some((parent, _)) = stack.last_mut() {
+                    parent.children.push(node);
+                } else {
+                    result.push(node);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(all(test, any(feature = "rust-bridge", feature = "ffi-bridge")))]
+#[test]
+fn scene_tree_preserves_hierarchy_order_and_rejects_cycles() {
+    let tree = build_scene_tree([1, 2], |id| {
+        let children = match id {
+            1 => vec![5, 4],
+            5 => vec![3],
+            _ => vec![],
+        };
+        (id.to_string(), children)
+    }).unwrap();
+    assert_eq!(tree.len(), 2);
+    assert_eq!(tree[0].children[0].children[0].entity_id.0, 3);
+    assert_eq!(tree[0].children[1].name, "4");
+    assert_eq!(tree[1].entity_id.0, 2);
+    assert!(build_scene_tree([1], |id| (String::new(), vec![id])).is_err());
+}
+
 /// 资产分类信息
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssetCategoryInfo {

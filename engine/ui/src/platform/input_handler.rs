@@ -163,7 +163,9 @@ impl UIInputHandler {
                         EventData::Mouse(MouseData::new(x, y, ui_button)),
                     );
                     self.event_dispatcher.lock().dispatch_event(&mut event);
-                    crate::thunk::ui_trigger_mouse_move_event(x, y, false);
+                    if !event.stopped && !event.immediate_stopped {
+                        crate::thunk::ui_trigger_mouse_move_event(x, y, false);
+                    }
                 }
             }
             MouseAction::Scroll => {
@@ -194,7 +196,20 @@ impl UIInputHandler {
             | KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down);
         let owned_by_input = pressed && local_key && crate::thunk::ui_get_focused_input_field() != 0;
         let repeat_toggle = key.action == KeyAction::Repeat && matches!(key.keycode, KeyCode::F | KeyCode::G);
-        if !owned_by_input && !repeat_toggle {
+        let modal = self.event_dispatcher.lock().modal_dialog();
+        if let Some(dialog) = modal {
+            if pressed && key.keycode == KeyCode::Escape {
+                // 关闭请求使用独立于所有按钮编号的值，不能误触确认操作。
+                if key.action == KeyAction::Press {
+                    crate::thunk::queue_callback(crate::thunk::PendingCallback::DialogResult {
+                        dialog_id: dialog.id,
+                        result: -1,
+                    });
+                }
+                return;
+            }
+        }
+        if !owned_by_input && !repeat_toggle && !(pressed && modal.is_some()) {
             crate::thunk::ui_trigger_key_event(key.keycode as u32, pressed, modifiers);
         }
 

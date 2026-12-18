@@ -169,31 +169,20 @@ namespace Hezhou
         /// <summary>把启用插件的声明命令追加到命令面板（action 白名单内）。</summary>
         private static void AppendPluginCommands()
         {
-            string projectRoot = System.IO.Directory.GetCurrentDirectory();
+            string projectRoot = ProjectRoot;
             string json = UI.PluginCommandsJson(projectRoot);
-            int start = json.IndexOf("\"commands\":[");
-            if (start < 0) return;
-            int pos = start + "\"commands\":[".Length;
             int appended = 0;
-            while (pos < json.Length)
+            foreach (var row in RegistryRow.Read(json, "commands"))
             {
-                int open = json.IndexOf('{', pos);
-                if (open < 0) break;
-                int close = json.IndexOf('}', open + 1);
-                if (close < 0) break;
-                string segment = json.Substring(open, close - open + 1);
-                string title = ParsePbrString(segment, "title");
-                string action = ParsePbrString(segment, "action");
-                string shortcut = ParsePbrString(segment, "shortcut");
+                string title = row.Get("title");
+                string action = row.Get("action");
+                string shortcut = row.Get("shortcut");
                 if (title.Length > 0 && action.Length > 0)
                 {
                     string label = "[插件] " + title + (shortcut.Length > 0 ? "    " + shortcut : "");
                     _pluginCommandActions[AddCommandButton(label)] = action;
                     appended++;
                 }
-                int nextOpen = json.IndexOf('{', close + 1);
-                if (nextOpen < 0) break;
-                pos = nextOpen;
             }
             if (appended > 0)
             {

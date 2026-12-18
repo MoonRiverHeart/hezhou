@@ -275,16 +275,17 @@ pub fn copy_dir_all(source: &Path, destination: &Path) {
 /// 在临时目录里铺一个完整可启动的 Player 包（用于运行时 CLI 测试）。
 pub fn write_player_package(temp: &TempDir, target: TargetPlatform) -> PathBuf {
     let config = PlayerBuildConfig::new("Demo Game", "1.0.0", "scenes/main.scene", target);
+    let scene = include_bytes!("../fixtures/minimal/assets/scenes/empty.scene");
     let manifest = PlayerManifest::new(
         &config,
         vec![
-            ManifestAsset::new("scenes/main.scene", "scene").with_size(8),
+            ManifestAsset::new("scenes/main.scene", "scene").with_size(scene.len() as u64),
             ManifestAsset::new(DEFAULT_FONT_ASSET, "font").with_size(8),
         ],
         vec!["Game.dll".to_string()],
     );
 
-    temp.write("assets/scenes/main.scene", b"scene-data");
+    temp.write("assets/scenes/main.scene", scene);
     temp.write("assets/fonts/HarmonyOS_Sans_SC.ttf", b"font-data");
     temp.write("scripts/Game.dll", b"script-data");
     temp.mkdir("runtime");

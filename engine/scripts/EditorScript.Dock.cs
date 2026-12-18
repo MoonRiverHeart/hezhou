@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 
@@ -79,11 +80,111 @@ namespace Hezhou
         private static readonly DockPane _project = new DockPane(0.38f, 0.15f, 0.5f, false);
         private static readonly UI.SplitViewRatioChangeCallbackDelegate _dockRatioChanged = OnDockRatioChanged;
 
+        // 布局文件只保存页面的语义名称。原生控件 ID 会随重启和主题切换改变。
+        private const string DefaultAssetOrder =
+            "models,materials,textures,scripts,scene,project,profiler,build,animation,packages,plugins";
+        private static readonly Dictionary<ulong, string> _dockPages = new Dictionary<ulong, string>();
+        private static string _assetOrder = DefaultAssetOrder;
+        private static string _activeAssetPage, _activePropPage;
+        private static readonly UI.TabSelectCallbackDelegate _assetPageSelected = OnAssetPageSelected;
+
+        private static void OnAssetPageSelected(ulong widget, ulong index)
+        {
+            // Luma 在选中和同区拖动排序后发出同一种通知。
+            if (_assetTabWidget != null && widget == _assetTabWidget.Id) SaveDockLayout();
+        }
+
+        private static void RegisterDockPage(string key, ulong id)
+        {
+            // 滚动页的内容可能包有多层布局，最终以 TabWidget 的直接子节点为准。
+            while (id != 0)
+            {
+                ulong parent = UI.WidgetGetParent(id);
+                if (parent == _assetTabWidget.Id || parent == _propsTabWidget.Id)
+                {
+                    _dockPages[id] = key;
+                    return;
+                }
+                id = parent;
+            }
+        }
+
+        private static void RegisterDockPages()
+        {
+            _dockPages.Clear();
+            RegisterDockPage("models", _modelTabContent);
+            RegisterDockPage("materials", Materials.Page);
+            RegisterDockPage("textures", _assetTextureTabContentId);
+            RegisterDockPage("scripts", _assetScriptTreeId);
+            RegisterDockPage("scene", _assetSceneTreeId);
+            RegisterDockPage("project", _assetScanButtonId);
+            RegisterDockPage("profiler", _profilerTabContentId);
+            RegisterDockPage("build", _buildSettingsPathLabelId);
+            RegisterDockPage("animation", _animStatusLabelId);
+            RegisterDockPage("packages", _packageStatusLabelId);
+            RegisterDockPage("plugins", _pluginListContainerId);
+            RegisterDockPage("object", _geometryTabContentId);
+            RegisterDockPage("transform", _positionTabContentId);
+            RegisterDockPage("render", _renderTabContentId);
+            RegisterDockPage("bindings", _motionTabContentId);
+            RegisterDockPage("physics", _physicsTabContentId);
+            _assetTabWidget.SetOnSelect(_assetPageSelected);
+        }
+
+        private static string PageKey(TabWidget tab, ulong index)
+        {
+            string key;
+            return _dockPages.TryGetValue(UI.WidgetGetChildId(tab.Id, (uint)index), out key) ? key : "";
+        }
+
+        private static List<string> AssetPages()
+        {
+            var pages = new List<string>();
+            ulong count = _assetTabWidget.GetTabCount();
+            for (ulong i = 0; i < count; i++) pages.Add(PageKey(_assetTabWidget, i));
+            return pages;
+        }
+
+        private static void RestoreDockPages()
+        {
+            RegisterDockPages();
+            var pages = AssetPages();
+            int next = 0;
+            // 跳过重复、缺失和未知页；新版增加的页依默认顺序接在末尾。
+            foreach (string key in (_assetOrder + "," + DefaultAssetOrder).Split(','))
+            {
+                if (key.Length == 0) continue;
+                int from = pages.IndexOf(key);
+                if (from < next) continue;
+                if (from != next)
+                {
+                    _assetTabWidget.MoveTab(from, next);
+                    pages.RemoveAt(from);
+                    pages.Insert(next, key);
+                }
+                next++;
+            }
+            RestoreDockPage(_assetTabWidget, _activeAssetPage, _dockAssetTab);
+            RestoreDockPage(_propsTabWidget, _activePropPage, _dockPropTab);
+        }
+
+        private static void RestoreDockPage(TabWidget tab, string key, ulong legacyIndex)
+        {
+            if (!string.IsNullOrEmpty(key))
+            {
+                foreach (var page in _dockPages)
+                    if (page.Value == key && UI.TabWidgetSelectContent(tab.Id, page.Key)) return;
+            }
+            if (legacyIndex < tab.GetTabCount()) tab.SetActive(legacyIndex);
+        }
+
         public static void LoadDockLayout()
         {
             try
             {
                 if (!File.Exists(DockLayoutPath)) return;
+                _assetOrder = DefaultAssetOrder;
+                _activeAssetPage = _activePropPage = null;
                 foreach (string raw in File.ReadAllLines(DockLayoutPath))
                 {
                     int eq = raw.IndexOf('=');
@@ -97,6 +198,9 @@ namespace Hezhou
                         case "inner": _project.Restore(value); break;
                         case "propTab": if (ulong.TryParse(value, out tab)) _dockPropTab = tab; break;
                         case "assetTab": if (ulong.TryParse(value, out tab)) _dockAssetTab = tab; break;
+                        case "propPage": _activePropPage = value; break;
+                        case "assetPage": _activeAssetPage = value; break;
+                        case "assetOrder": _assetOrder = value; break;
                         case "rightMax": _workspace.Collapsed = value == "1"; break;
                         case "projectCollapsed": _project.Collapsed = value == "1"; break;
                         case "assetCollapsed": _assets.Collapsed = value == "1"; break;
@@ -119,8 +223,7 @@ namespace Hezhou
             if (_propsTabWidget != null && _assetTabWidget != null)
             {
                 MoveTexture(_textureDockedRight);
-                if (_dockPropTab < _propsTabWidget.GetTabCount()) _propsTabWidget.SetActive(_dockPropTab);
-                if (_dockAssetTab < _assetTabWidget.GetTabCount()) _assetTabWidget.SetActive(_dockAssetTab);
+                RestoreDockPages();
             }
             if (_previewWindowId != 0)
             {
@@ -137,6 +240,12 @@ namespace Hezhou
             _project.Remember();
             if (_propsTabWidget != null) _dockPropTab = _propsTabWidget.GetActive();
             if (_assetTabWidget != null) _dockAssetTab = _assetTabWidget.GetActive();
+            if (_assetTabWidget != null && _propsTabWidget != null && _dockPages.Count != 0)
+            {
+                _activePropPage = PageKey(_propsTabWidget, _dockPropTab);
+                _activeAssetPage = PageKey(_assetTabWidget, _dockAssetTab);
+                _assetOrder = string.Join(",", AssetPages());
+            }
             try
             {
                 File.WriteAllLines(DockLayoutPath, new string[] {
@@ -144,6 +253,8 @@ namespace Hezhou
                     "leftCenter=" + _assets.Ratio.ToString("R", CultureInfo.InvariantCulture),
                     "inner=" + _project.Ratio.ToString("R", CultureInfo.InvariantCulture),
                     "propTab=" + _dockPropTab, "assetTab=" + _dockAssetTab,
+                    "propPage=" + _activePropPage, "assetPage=" + _activeAssetPage,
+                    "assetOrder=" + _assetOrder,
                     "rightMax=" + (_workspace.Collapsed ? "1" : "0"),
                     "projectCollapsed=" + (_project.Collapsed ? "1" : "0"),
                     "assetCollapsed=" + (_assets.Collapsed ? "1" : "0"),
@@ -196,7 +307,8 @@ namespace Hezhou
 
         private static void OnTabDragEnd(ulong widgetId, int index, float localX, float localY, string title)
         {
-            if (title != "纹理" || widgetId != UI.WidgetGetParent(_assetTextureTabContentId)) return;
+            if (index < 0 || _assetTextureTabContentId == 0
+                || UI.WidgetGetChildId(widgetId, (uint)index) != _assetTextureTabContentId) return;
             float[] source = UI.WidgetGetAbsoluteLayout(widgetId);
             if (source == null || source.Length < 4) return;
             ulong target = _textureDockedRight ? _assetPanel.Id : _rightPanel.Id;
@@ -231,6 +343,7 @@ namespace Hezhou
         {
             float[] from = UI.WidgetGetAbsoluteLayout(source.Id);
             float[] to = UI.WidgetGetAbsoluteLayout(target.Id);
+            UI.TabWidgetSelectContent(source.Id, _assetTextureTabContentId);
             OnTabDragEnd(source.Id, (int)source.GetActive(),
                 to[0] + to[2] / 2 - from[0], to[1] + to[3] / 2 - from[1], "纹理");
         }
@@ -251,6 +364,8 @@ namespace Hezhou
             _project.Reset();
             _textureDockedRight = false;
             _dockPropTab = _dockAssetTab = 0;
+            _assetOrder = DefaultAssetOrder;
+            _activeAssetPage = _activePropPage = null;
             _aspectMode = 0;
             _gridVisible = true;
             ApplyDockLayout();
@@ -264,6 +379,12 @@ namespace Hezhou
             UI.SetWidgetLayout(_rightMaxButtonId, Math.Max(0f, rightWidth - 34f), 8f, 26f, 22f);
             if (_inspectorTitleId != 0)
                 UI.SetWidgetLayout(_inspectorTitleId, 38f, 6f, Math.Max(0f, rightWidth - 82f), 28f);
+        }
+
+        public static string TestDockPage(bool assets)
+        {
+            var tab = assets ? _assetTabWidget : _propsTabWidget;
+            return PageKey(tab, tab.GetActive());
         }
 
         public static void TestSaveDockLayout() { SaveDockLayout(); }

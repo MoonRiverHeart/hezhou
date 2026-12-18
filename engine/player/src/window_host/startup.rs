@@ -42,7 +42,7 @@ pub(super) fn window(
         );
     }
 
-    let mut renderer = UIVulkanRenderer::new(window.width, window.height, &window.title)
+    let mut renderer = UIVulkanRenderer::for_player(window.width, window.height, &window.title)
         .map_err(|error| {
             HostError::new(format!(
                 "创建窗口/Vulkan 渲染器失败（{}x{}）：{error}，请检查显示环境、显卡驱动和 Vulkan 运行时",

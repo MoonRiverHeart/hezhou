@@ -1315,7 +1315,24 @@ mod tests {
         assert_eq!(parsed.tool, report.tool);
         assert_eq!(parsed.ticks, report.ticks);
         assert_eq!(parsed.passed, report.passed);
-        assert_eq!(parsed.memory, report.memory);
+        // serde_json's default parser can differ by one ULP for decimal
+        // percentages and elapsed seconds. Keep RSS bytes and counts exact.
+        let saved = parsed.memory.as_ref().expect("RSS samples in JSON");
+        let near = |a: f64, b: f64| {
+            assert!((a - b).abs() <= 2.0 * f64::EPSILON * b.abs().max(1.0),
+                    "JSON round-trip changed {b} to {a}");
+        };
+        assert_eq!(saved.source, memory.source);
+        assert_eq!(saved.start_mb, memory.start_mb);
+        assert_eq!(saved.end_mb, memory.end_mb);
+        assert_eq!(saved.peak_mb, memory.peak_mb);
+        assert_eq!(saved.growth_mb, memory.growth_mb);
+        near(saved.growth_percent, memory.growth_percent);
+        assert_eq!(saved.samples.len(), memory.samples.len());
+        for (actual, expected) in saved.samples.iter().zip(&memory.samples) {
+            assert_eq!(actual.rss_mb, expected.rss_mb);
+            near(actual.t_s, expected.t_s);
+        }
         assert_eq!(parsed.workloads, report.workloads);
     }
 

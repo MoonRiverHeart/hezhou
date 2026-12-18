@@ -176,3 +176,26 @@ fn cli_dry_run_still_works_and_writes_only_plan_metadata() {
     assert!(!plan_out.join("windows/minimal-fixture").exists());
     assert!(!plan_out.join("windows/minimal-fixture.exe").exists());
 }
+
+#[test]
+fn dry_run_preserves_real_packages_and_foreign_files() {
+    let temp = TempDir::new("fixture-cli-protect-output");
+    let fixture = fixture_dir();
+    let mut args = fixture_args(&fixture, &temp);
+    assert!(run_builder(&args).status.success());
+    let package = temp.join("dist").join(host().as_str());
+    let old = std::fs::read(package.join("manifest.json")).unwrap();
+    let flag = args.iter().position(|arg| arg == "--build-out").unwrap();
+    args[flag] = "--plan-out".into();
+    assert!(!run_builder(&args).status.success());
+    assert_eq!(std::fs::read(package.join("manifest.json")).unwrap(), old);
+    assert!(!package.join("plan.json").exists());
+    assert_eq!(std::fs::read_dir(temp.join("dist")).unwrap().count(), 1);
+
+    args[flag + 1] = temp.join("plans").into();
+    assert!(run_builder(&args).status.success());
+    assert!(run_builder(&args).status.success());
+    let file = temp.write("plans/windows/notes.txt", b"keep");
+    assert!(!run_builder(&args).status.success());
+    assert_eq!(std::fs::read(file).unwrap(), b"keep");
+}

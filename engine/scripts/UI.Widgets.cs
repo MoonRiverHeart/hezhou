@@ -466,6 +466,7 @@ public static ulong GetRootId()
             }
             var func = Marshal.GetDelegateForFunctionPointer<RemoveWidgetDelegate>(_ffi.ui_remove_widget);
             func(_widgetTree, widgetId);
+            _dialogCallbacks.Remove(widgetId);
         }
 
         public static void SetText(ulong widgetId, string text)

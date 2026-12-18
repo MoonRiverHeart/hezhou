@@ -11,12 +11,24 @@
       "name": "Cube",
       "transform": { "position": [0.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] },
       "mesh_type": "Cube",
-      "scripts": [],
+      "scripts": [
+        { "script_path": "scripts/RotatingEntity.cs", "class_name": "RotatingEntity", "enabled": true }
+      ],
       "components": {},
       "visible": true,
       "light": null,
       "parent_id": null,
-      "material": null
+      "material": null,
+      "pbr_material": {
+        "albedo": [0.85, 0.35, 0.2, 1.0],
+        "metallic": 0.25,
+        "roughness": 0.35,
+        "normal_scale": 1.0,
+        "ao": 1.0,
+        "emissive": [0.0, 0.0, 0.0],
+        "emissive_strength": 1.0,
+        "albedo_texture_path": null
+      }
     },
     {
       "id": 2,

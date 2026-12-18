@@ -1,5 +1,5 @@
 //! 起始场景加载（`load_start_scene`）测试：
-//! Project JSON → Scene、层级/Transform 恢复、缺失/坏 JSON/空场景回退、
+//! Project JSON → Scene、层级/Transform 恢复、缺失/坏 JSON 回退、空场景保留、
 //! 与 PlayerAssetIndex 的 start_scene output 对接。
 
 mod common;
@@ -147,7 +147,7 @@ fn bad_json_falls_back_to_builtin() {
 }
 
 #[test]
-fn empty_project_scene_falls_back_to_builtin() {
+fn empty_project_scene_remains_empty() {
     let temp = TempDir::new("scene-loader-empty");
     // 合法 Project JSON，但 0 实体。
     let empty = Project::snapshot_to_json(&Scene::new()).unwrap();
@@ -155,16 +155,9 @@ fn empty_project_scene_falls_back_to_builtin() {
     let index = PlayerAssetIndex::load(&root, &manifest).expect("legacy 空索引");
 
     let loaded = load_start_scene(&root, &manifest, &index);
-    assert!(loaded.source.is_fallback());
-    assert_eq!(loaded.entity_count(), 2);
-    assert!(
-        loaded
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("没有实体")),
-        "warnings: {:?}",
-        loaded.warnings
-    );
+    assert!(matches!(loaded.source, StartSceneSource::Project { entities: 0, .. }));
+    assert_eq!(loaded.entity_count(), 0);
+    assert!(loaded.warnings.is_empty());
 }
 
 #[test]

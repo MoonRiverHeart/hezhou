@@ -35,7 +35,6 @@ namespace Hezhou
     public class Scene
     {
         private IntPtr _scenePtr;
-        private Dictionary<ulong, Entity> _entities = new Dictionary<ulong, Entity>();
 
         public Scene()
         {
@@ -54,33 +53,6 @@ namespace Hezhou
                 throw new Exception("Scene pointer is null — cannot restore");
             }
             _scenePtr = existingPtr;
-            
-            // 同步Rust侧的root_entities到C# _entities字典
-            uint count = UI.SceneRootEntityCount(_scenePtr);
-            Log.Info("Editor", "Scene恢复: 同步 " + count + " 个root entities");
-            for (uint i = 0; i < count; i++)
-            {
-                ulong eid = UI.SceneGetRootEntityIdAt(_scenePtr, i);
-                if (eid != 0)
-                {
-                    string name = UI.SceneGetEntityName(_scenePtr, eid);
-                    var entity = new Entity { Id = eid, Name = name };
-                    _entities[eid] = entity;
-                    
-                    // 同步ScriptBindings
-                    int bindingCount = (int)UI.SceneGetScriptBindingCount(_scenePtr, eid);
-                    for (int b = 0; b < bindingCount; b++)
-                    {
-                        ScriptBindingInfo info = UI.SceneGetScriptBindingInfo(_scenePtr, eid, (ulong)b);
-                        entity.Scripts.Add(new ScriptBinding 
-                        {
-                            ScriptPath = info.ScriptPath,
-                            ClassName = info.ClassName,
-                            Enabled = info.Enabled
-                        });
-                    }
-                }
-            }
         }
 
         public IntPtr ScenePtr => _scenePtr;
@@ -94,171 +66,97 @@ namespace Hezhou
             }
         }
 
-        public ulong CreateCube()
-        {
-            ulong entityId = UI.SceneCreateCube(_scenePtr);
-            if (entityId != 0)
-            {
-                var entity = new Entity { Id = entityId, Name = "Cube" };
-                _entities[entityId] = entity;
-            }
-            return entityId;
-        }
+        // 实体生命期完全由 Rust Scene 管理。每次替换场景后指针可保持不变，
+        // 因此不能再通过一份独立的托管字典判断实体是否存在。
+        public ulong CreateCube() => UI.SceneCreateCube(_scenePtr);
+        public ulong CreatePlane() => UI.SceneCreatePlane(_scenePtr);
+        public ulong CreateCornellBox() => UI.SceneCreateCornellBox(_scenePtr);
+        public ulong CreateDirectionalLight() => UI.SceneCreateDirectionalLight(_scenePtr);
+        public ulong CreateMeshEntity(int meshType) => UI.AssetLibraryCreateMeshEntity(_scenePtr, meshType);
+        public ulong CreateEntity() => UI.SceneCreateEntity(_scenePtr);
 
-        public ulong CreatePlane()
-        {
-            ulong entityId = UI.SceneCreatePlane(_scenePtr);
-            if (entityId != 0)
-            {
-                var entity = new Entity { Id = entityId, Name = "Plane" };
-                _entities[entityId] = entity;
-            }
-            return entityId;
-        }
+        public int GetEntityCount() => (int)UI.SceneGetEntityCount(_scenePtr);
 
-        public ulong CreateCornellBox()
-        {
-            ulong entityId = UI.SceneCreateCornellBox(_scenePtr);
-            if (entityId != 0)
-            {
-                var entity = new Entity { Id = entityId, Name = "CornellBox" };
-                _entities[entityId] = entity;
-            }
-            return entityId;
-        }
-
-        public ulong CreateDirectionalLight()
-        {
-            ulong entityId = UI.SceneCreateDirectionalLight(_scenePtr);
-            if (entityId != 0)
-            {
-                var entity = new Entity { Id = entityId, Name = "DirectionalLight" };
-                _entities[entityId] = entity;
-            }
-            return entityId;
-        }
-        
-        public ulong CreateMeshEntity(int meshType)
-        {
-            ulong entityId = UI.AssetLibraryCreateMeshEntity(_scenePtr, meshType);
-            if (entityId != 0)
-            {
-                var entity = new Entity { Id = entityId, Name = $"Mesh_{entityId}" };
-                _entities[entityId] = entity;
-            }
-            return entityId;
-        }
-        
-        public ulong CreateEntity()
-        {
-            ulong entityId = UI.SceneCreateEntity(_scenePtr);
-            if (entityId != 0)
-            {
-                var entity = new Entity { Id = entityId, Name = $"Entity_{entityId}" };
-                _entities[entityId] = entity;
-            }
-            return entityId;
-        }
-        
-        public Entity GetEntity(ulong entityId)
-        {
-            if (_entities.TryGetValue(entityId, out var entity))
-            {
-                return entity;
-            }
-            return null;
-        }
-        
-        public Dictionary<ulong, Entity>.ValueCollection GetAllEntities()
-        {
-            return _entities.Values;
-        }
-        
-        public int GetEntityCount()
-        {
-            return _entities.Count;
-        }
-        
         public ulong GetEntityId(int index)
         {
-            if (index < 0 || index >= _entities.Count)
-                return 0;
-            
-            int i = 0;
-            foreach (var key in _entities.Keys)
-            {
-                if (i == index)
-                    return key;
-                i++;
-            }
-            return 0;
+            return index < 0 ? 0 : UI.SceneGetEntityId(_scenePtr, (ulong)index);
         }
-        
+
+        // 遍历期间可能增删实体的操作先取 ID 快照。普通逐帧只读遍历无需分配。
+        internal ulong[] EntityIds()
+        {
+            var ids = new ulong[GetEntityCount()];
+            for (int i = 0; i < ids.Length; i++) ids[i] = GetEntityId(i);
+            return ids;
+        }
+
+        public Entity GetEntity(ulong entityId)
+        {
+            if (entityId == 0) return null;
+            int count = GetEntityCount();
+            for (int i = 0; i < count; i++)
+                if (GetEntityId(i) == entityId) return ReadEntity(entityId);
+            return null;
+        }
+
+        private Entity ReadEntity(ulong id)
+        {
+            var entity = new Entity { Id = id, Name = UI.SceneGetEntityName(_scenePtr, id) };
+            int count = GetScriptBindingCount(id);
+            for (int i = 0; i < count; i++)
+            {
+                var info = GetScriptBindingInfo(id, i);
+                entity.Scripts.Add(new ScriptBinding
+                {
+                    ScriptPath = info.ScriptPath,
+                    ClassName = info.ClassName,
+                    Enabled = info.Enabled
+                });
+            }
+            return entity;
+        }
+
+        public Dictionary<ulong, Entity>.ValueCollection GetAllEntities()
+        {
+            var snapshot = new Dictionary<ulong, Entity>();
+            foreach (ulong id in EntityIds())
+                if (id != 0) snapshot[id] = ReadEntity(id);
+            return snapshot.Values;
+        }
+
         public void RemoveEntity(ulong entityId)
         {
-            if (_entities.ContainsKey(entityId))
-            {
-                UI.SceneRemoveEntity(_scenePtr, entityId);
-                _entities.Remove(entityId);
-            }
+            if (entityId != 0) UI.SceneRemoveEntity(_scenePtr, entityId);
         }
 
         public void AttachScript(ulong entityId, string scriptPath, string className)
         {
             UI.SceneAttachScript(_scenePtr, entityId, scriptPath, className);
-            
-            if (_entities.TryGetValue(entityId, out var entity))
-            {
-                var binding = new ScriptBinding { ScriptPath = scriptPath, ClassName = className, Enabled = true };
-                entity.Scripts.Add(binding);
-            }
         }
-        
+
         public void AttachScriptBinding(ulong entityId, string scriptPath, string className)
         {
             UI.SceneAttachScriptBinding(_scenePtr, entityId, scriptPath, className);
-            
-            if (_entities.TryGetValue(entityId, out var entity))
-            {
-                var binding = new ScriptBinding { ScriptPath = scriptPath, ClassName = className, Enabled = true };
-                entity.Scripts.Add(binding);
-            }
         }
-        
+
         public void RemoveScriptBinding(ulong entityId, int index)
         {
             UI.SceneRemoveScriptBinding(_scenePtr, entityId, (ulong)index);
-            
-            if (_entities.TryGetValue(entityId, out var entity))
-            {
-                if (index >= 0 && index < entity.Scripts.Count)
-                {
-                    entity.Scripts.RemoveAt(index);
-                }
-            }
         }
-        
+
         public int GetScriptBindingCount(ulong entityId)
         {
             return (int)UI.SceneGetScriptBindingCount(_scenePtr, entityId);
         }
-        
+
         public ScriptBindingInfo GetScriptBindingInfo(ulong entityId, int index)
         {
             return UI.SceneGetScriptBindingInfo(_scenePtr, entityId, (ulong)index);
         }
-        
+
         public void SetScriptBindingEnabled(ulong entityId, int index, bool enabled)
         {
             UI.SceneSetScriptBindingEnabled(_scenePtr, entityId, (ulong)index, enabled);
-            
-            if (_entities.TryGetValue(entityId, out var entity))
-            {
-                if (index >= 0 && index < entity.Scripts.Count)
-                {
-                    entity.Scripts[index].Enabled = enabled;
-                }
-            }
         }
 
         public void SetGameState(GameState state)
@@ -278,12 +176,13 @@ namespace Hezhou
 
         public void SelectEntity(ulong entityId)
         {
-UI.SceneSelectEntity(_scenePtr, entityId);
+            UI.SceneSelectEntity(_scenePtr, entityId);
             UI.SetSelectedEntity(entityId, true);
         }
 
         public void ClearSelection()
         {
+            UI.SceneSelectEntity(_scenePtr, 0);
             UI.SetSelectedEntity(0, false);
         }
 

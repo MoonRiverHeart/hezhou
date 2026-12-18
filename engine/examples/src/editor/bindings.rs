@@ -315,8 +315,8 @@ ui_widget_get_layout: unsafe { std::mem::transmute(ui_ffi::ui_widget_get_layout 
         asset_library_create_mesh_entity: scene_ffi_impl::asset_library_create_mesh_entity_editor,
         asset_library_load_texture: hezhou_core::asset_library_load_texture,
         asset_library_load_mesh: hezhou_core::asset_library_load_mesh,
-        project_create_new: hezhou_core::project_create_new,
-        project_load: hezhou_core::project_load,
+        project_create_new: prefab_scene_player_ffi::documents::project_create_new,
+        project_load: prefab_scene_player_ffi::documents::project_load,
         project_save: hezhou_core::project_save,
         project_get_name: hezhou_core::project_get_name,
         project_get_path: hezhou_core::project_get_path,
@@ -329,13 +329,9 @@ ui_widget_get_layout: unsafe { std::mem::transmute(ui_ffi::ui_widget_get_layout 
         project_get_entity_info: hezhou_core::project_get_entity_info,
         project_add_entity: hezhou_core::project_add_entity,
         project_remove_entity: hezhou_core::project_remove_entity,
-        scene_snapshot_json: unsafe {
-            std::mem::transmute(hezhou_core::scene_snapshot_json as *const std::ffi::c_void)
-        },
+        scene_snapshot_json: prefab_scene_player_ffi::documents::scene_snapshot_json,
         scene_free_json: hezhou_core::scene_free_json,
-        scene_restore_json: unsafe {
-            std::mem::transmute(hezhou_core::scene_restore_json as *const std::ffi::c_void)
-        },
+        scene_restore_json: prefab_scene_player_ffi::documents::scene_restore_json,
         ui_theme_get_mode: hezhou_ui::ffi::ui_theme_get_mode,
         ui_theme_set_mode: hezhou_ui::ffi::ui_theme_set_mode,
         ui_theme_color: hezhou_ui::ffi::ui_theme_color,

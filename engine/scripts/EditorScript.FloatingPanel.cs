@@ -32,6 +32,8 @@ namespace Hezhou
             ulong root = UI.GetRootId();
             _floatingPanelId = UI.CreateDialog(root, "浮动资产面板", 560f, 360f);
 
+            // 资产面板是可拖动的非模态浮窗，不应拦截场景和停靠区的输入。
+            UI.SetWidgetLayer(_floatingPanelId, 2);
             ulong content = UI.CreateVStack(_floatingPanelId, 8f);
             var browser = new AssetBrowser(content, AssetType.EntityTemplate, "模型", "点击模型添加到场景");
             _browsers[FloatingAssetSlot] = browser;

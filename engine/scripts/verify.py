@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -14,9 +15,10 @@ import sys
 import tempfile
 import time
 
+from check_autotest_report import MODES, read_report
+
 SCRIPTS = Path(__file__).resolve().parent
 ENGINE = SCRIPTS.parent
-MODES = {"intent": "Intent Test", "visual": "Visual Check"}
 SUITES = ("contract", "rust", "luma", "text", "gpu", *MODES)
 PAYLOAD = ("scripts", "assets", "fonts", "plugins", "packages", "templates", "shaders")
 
@@ -34,25 +36,32 @@ def plan(requested: list[str]) -> list[str]:
             if key in selected]
 
 
+# 自动化沙箱内各组应实际执行的断言下限。新增断言不要求冻结汇总计数。
+STARTUP_CHECKS = {
+    "ReflectProperties": 20, "GetSetFieldValue": 5, "ModifyScriptSourceFile": 3,
+    "SaveRestore": 7, "RendererFFI": 9, "AudioAsset": 13, "PrefabScene": 11,
+    "PlayerBuild": 3, "PbrMaterial": 6, "Profiler": 3, "BuildSettings": 4,
+    "Animation": 4, "MaterialTexture": 3, "AnimStateMachine": 5, "EngineApi": 6,
+    "Templates": 4, "Package": 6, "Plugin": 5,
+}
+
+
 def check_result(directory: Path, mode: str) -> dict:
-    report = directory / "autotest"
-    if (report / "DONE").read_text(encoding="utf-8-sig").strip() != "pass":
-        raise ValueError("编辑器未确认测试完成")
-    result = json.loads((report / "report.json").read_text(encoding="utf-8-sig"))
-    if result["mode"] != MODES[mode]:
-        raise ValueError(f"执行了错误的测试模式 {result['mode']}")
-    steps = result["steps"]
-    if not steps or len(steps) != result["steps_total"] or any(
-        step["n"] != i or step["success"] is not True for i, step in enumerate(steps, 1)
-    ):
-        raise ValueError("用例明细缺失、失败或与汇总不一致")
-    if len({step["path"] for step in steps}) != len(steps):
-        raise ValueError("用例名称重复")
+    result = read_report(directory / "autotest", MODES[mode])
     log = (directory / "editor.log").read_text(encoding="utf-8", errors="replace")
-    startup = re.search(r"\[TestRunner\].*PASS=(\d+), FAIL=(\d+)", log)
-    if not startup or int(startup[1]) <= 0 or int(startup[2]):
-        raise ValueError("启动自检缺失或失败")
-    return {"startup": int(startup[1]), "cases": len(steps), "frames": result["metrics"]["frames"]}
+    startup = re.findall(r"\[TestRunner\][^\n]*PASS=(\d+), FAIL=(\d+)", log)
+    checks = Counter(re.findall(r"\[TestRunner\] PASS: (\w+) -", log))
+    total = sum(checks.values())
+    if startup != [(str(total), "0")] or "[TestRunner] FAIL:" in log:
+        raise ValueError("启动自检缺失、失败或与明细不符")
+    for name, count in STARTUP_CHECKS.items():
+        if checks[name] < count:
+            raise ValueError(f"启动自检 {name} 至少应有 {count} 个断言，实际 {checks[name]} 个")
+    tag = "IntentTest" if mode == "intent" else "VisualCheck"
+    records = re.findall(rf"\[{tag}\] (PASS|FAIL) (\S+) -", log)
+    if records != [("PASS", step["path"]) for step in result["steps"]]:
+        raise ValueError(f"{tag} 日志与测试明细不一致")
+    return {"startup": total, "cases": len(records), "frames": result["metrics"]["frames"]}
 
 
 class Verification:
@@ -115,6 +124,9 @@ class Verification:
                                "window_host", "--", "--ignored", "--test-threads=1"])
 
     def build(self):
+        # TestRunner 的真实打包自检依赖与编辑器同目录的 Player。
+        self.run(self.cargo + ["build", "-p", "hezhou-player", "--bin", "hezhou-player",
+                               "--features", "mono-host"])
         self.run(self.cargo + ["build", "--bin", "mono_editor_demo", "--features", "mono"])
         mcs = self.options.mcs or shutil.which("mcs")
         if not mcs:

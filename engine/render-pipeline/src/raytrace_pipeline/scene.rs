@@ -8,33 +8,8 @@ use hezhou_core::{
     Mat4, MeshType, Vec3,
 };
 use hezhou_geometry::{MeshData, Vertex};
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
-
-fn file_path(path: &str) -> &str {
-    path.strip_prefix("asset://")
-        .or_else(|| path.strip_prefix("custom://"))
-        .unwrap_or(path)
-}
-
-/// 文件被替换时即使纹理路径没有改变，也要重新采样并清除累积。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Texture {
-    path: String,
-    modified: Option<SystemTime>,
-    size: u64,
-}
-
-impl Texture {
-    fn new(path: &str) -> Self {
-        let path = file_path(path);
-        let metadata = std::fs::metadata(path).ok();
-        Self {
-            path: path.to_owned(),
-            modified: metadata.as_ref().and_then(|m| m.modified().ok()),
-            size: metadata.map_or(0, |m| m.len()),
-        }
-    }
-}
+use crate::AssetVersion;
+use std::{collections::HashMap, sync::Arc};
 
 enum Geometry {
     Builtin(MeshType),
@@ -57,7 +32,7 @@ pub(super) struct Instance {
     geometry: Geometry,
     model: [[f32; 4]; 4],
     material: PbrMaterial,
-    texture: Option<Texture>,
+    texture: Option<AssetVersion>,
     cast_shadow: bool,
     receive_shadow: bool,
 }
@@ -92,8 +67,8 @@ pub(super) fn instances(ctx: &RenderContext) -> Vec<Instance> {
             let geometry = match crate::mesh_type_from_path(&render.mesh_path) {
                 MeshType::Custom => {
                     let mesh = scene.mesh(&render.mesh_path).or_else(|| {
-                        let (_, mesh) =
-                            scene_draw::load_obj_mesh(file_path(&render.mesh_path)).ok()?;
+                        let path = ctx.asset_sources.resolve(&render.mesh_path).ok()?;
+                        let (_, mesh) = scene_draw::load_obj_mesh(path.to_str()?).ok()?;
                         scene
                             .register_mesh(&render.mesh_path, mesh.clone())
                             .then_some(mesh)
@@ -106,7 +81,10 @@ pub(super) fn instances(ctx: &RenderContext) -> Vec<Instance> {
                 geometry,
                 model: item.model.data,
                 material: material.sanitized(),
-                texture: texture.filter(|p| !p.is_empty()).map(Texture::new),
+                texture: texture
+                    .filter(|p| !p.is_empty())
+                    .and_then(|path| ctx.asset_sources.resolve(path).ok())
+                    .map(AssetVersion::new),
                 cast_shadow: render.cast_shadow,
                 receive_shadow: render.receive_shadow,
             })
@@ -307,8 +285,8 @@ fn normal_transform(model: &Mat4) -> impl Fn([f32; 3]) -> [f32; 3] {
     move |[a, b, c]| ((x * a + y * b + z * c) * sign).normalized().into()
 }
 
-fn append_texture(texels: &mut Vec<u32>, texture: &Texture) -> [u32; 3] {
-    let Ok(image) = image::open(&texture.path) else {
+fn append_texture(texels: &mut Vec<u32>, texture: &AssetVersion) -> [u32; 3] {
+    let Ok(image) = image::open(texture.path()) else {
         return [0; 3];
     };
     let pixels = image.into_rgba8();

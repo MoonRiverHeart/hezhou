@@ -261,7 +261,7 @@ fn successful_build_replaces_existing_output() {
     let builder = PlayerBuilder::new(sample_input(&temp, host()));
     let sources = sample_build_sources(&temp);
     let output_dir = temp.join("dist/player");
-    std::fs::create_dir_all(&output_dir).unwrap();
+    builder.build(host(), &sources, &output_dir).expect("生成旧包");
     std::fs::write(output_dir.join("stale.txt"), b"stale").unwrap();
 
     builder
@@ -318,4 +318,63 @@ fn output_path_that_is_a_file_is_rejected() {
         matches!(error, BuildError::OutputPathNotDirectory { .. }),
         "实际错误：{error}"
     );
+}
+
+#[test]
+fn real_build_refuses_to_overwrite_unrelated_directory() {
+    let temp = TempDir::new("real-build-unrelated");
+    let builder = PlayerBuilder::new(sample_input(&temp, host()));
+    let sources = sample_build_sources(&temp);
+    let user_file = temp.write("dist/player/save.dat", b"keep");
+    let target = temp.join("dist/player");
+    builder.build(host(), &sources, &target).expect_err("不能替换用户目录");
+    assert_eq!(std::fs::read(user_file).unwrap(), b"keep");
+    assert!(!target.join("manifest.json").exists());
+    assert!(staging_entries(&temp.join("dist")).is_empty());
+}
+
+#[test]
+fn second_publish_failure_restores_both_outputs() {
+    use hezhou_player::builder::StagedBuild;
+    let temp = TempDir::new("real-publish-rollback");
+    let stage = StagedBuild::new(temp.path()).unwrap();
+    for name in ["cooked", "linux"] {
+        temp.write(&format!("{name}/original"), b"old");
+        std::fs::create_dir(stage.path().join(name)).unwrap();
+    }
+
+    // 第二个暂存目录在预检后丢失，模拟最终交付中途失败。
+    let missing = stage.path().join("linux");
+    let result = stage.publish(&["cooked".as_ref(), "linux".as_ref()], |target| {
+        if target.ends_with("linux") {
+            std::fs::remove_dir(&missing).unwrap();
+        }
+        true
+    });
+    assert!(result.is_err());
+    for name in ["cooked", "linux"] {
+        assert_eq!(std::fs::read(temp.join(name).join("original")).unwrap(), b"old");
+    }
+    assert!(staging_entries(temp.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_symlink_to_another_release_or_its_manifest() {
+    use std::os::unix::fs::symlink;
+    let temp = TempDir::new("real-build-other-release");
+    let builder = PlayerBuilder::new(sample_input(&temp, host()));
+    let sources = sample_build_sources(&temp);
+    let other = temp.join("other");
+    let target = temp.join("dist");
+    builder.build(host(), &sources, &other).unwrap();
+    symlink(&other, &target).unwrap();
+    builder.build(host(), &sources, &target).unwrap_err();
+    assert!(target.is_symlink());
+    std::fs::remove_file(&target).unwrap();
+    let user_file = temp.write("dist/save.dat", b"keep");
+    symlink(other.join("manifest.json"), target.join("manifest.json")).unwrap();
+    builder.build(host(), &sources, &target).unwrap_err();
+    assert_eq!(std::fs::read(user_file).unwrap(), b"keep");
+    assert!(other.join("manifest.json").is_file());
 }

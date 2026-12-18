@@ -27,6 +27,37 @@ fn compile(data: &[RenderData]) -> UiRenderPlan {
 }
 
 #[test]
+fn window_scene_tracks_framebuffer_without_widgets_and_precedes_hud() {
+    let mut tree = WidgetTree::new();
+    let mut atlas = get_font_atlas().lock();
+    let mut plan = UiRenderPlan::new(ScenePlacement::Window);
+    for extent in [[960, 540], [377, 509]] {
+        assert_eq!(plan.prepare(&mut tree, &mut atlas, extent), Some(extent));
+        assert_eq!(plan.batches().len(), 1);
+        let scene = &plan.batches()[0];
+        assert_eq!(scene.texture, UiTexture::Preview);
+        assert_eq!([scene.clip.width, scene.clip.height], extent);
+        assert_eq!(scene.vertex_count, 6);
+        let corner = plan.vertices()[4];
+        assert_eq!(corner[..2], extent.map(|dim| dim as f32));
+        assert_eq!(corner[6..], [1., 1.]);
+    }
+    plan.compile(
+        &[panel(RenderLayer::Overlay), panel(RenderLayer::Background)],
+        &atlas,
+        [377, 509],
+    );
+    assert_eq!(plan.batches()[0].texture, UiTexture::Preview);
+    assert_eq!(plan.batches()[1].phase, UiPhase::Background);
+    assert_eq!(plan.batches()[2].phase, UiPhase::Overlay);
+    assert_eq!(plan.prepare(&mut tree, &mut atlas, [0, 0]), None);
+    assert!(plan.batches().is_empty());
+    let mut editor = UiRenderPlan::default();
+    assert_eq!(editor.prepare(&mut tree, &mut atlas, [960, 540]), None);
+    assert!(editor.batches().is_empty());
+}
+
+#[test]
 fn luma_and_hezhou_share_one_triangle_batch() {
     let mut canvas = Canvas::new();
     luma::controls::checkbox(

@@ -31,7 +31,7 @@ version = "1.0.2"
 edition = "2021"
 
 [workspace.dependencies]
-luma-ui = { git = "https://github.com/MoonRiverHeart/luma-ui.git", rev = "ef7288167b216e141d6332ebb207519fc63912a4", default-features = false }
+luma-ui = { git = "https://github.com/MoonRiverHeart/luma-ui.git", rev = "5bce4c12eb4565a126662814719f62c69b9f6963", default-features = false }
 parking_lot = "0.12"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 wrapped_mono = "0.3.1"

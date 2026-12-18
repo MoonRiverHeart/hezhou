@@ -176,3 +176,63 @@ fn menu_has_separate_caption_and_shortcut_bounds() {
     assert_eq!(labels[1].text, "Ctrl+Shift+S");
     assert!(labels[0].rect.x + labels[0].rect.width < labels[1].rect.x);
 }
+
+#[test]
+fn high_dpi_asset_pages_keep_captions_readable_and_selectable() {
+    let mut atlas = get_font_atlas().lock();
+    let titles = [
+        "模型", "材质", "纹理", "脚本", "场景", "工程", "性能", "构建", "动画", "包库", "插件",
+    ];
+    for scale in [1., 1.5, 2.] {
+        for ch in titles.concat().chars() {
+            atlas.rasterize_char_with_fallback(0, ch, 15. * scale);
+        }
+        let mut tabs = TabWidget::new().with_layout(0., 0., 496., 220.);
+        tabs.set_content_scale(scale);
+        for title in titles {
+            tabs.add_tab(title, WidgetId::new(), false);
+        }
+        let labels = captions(&mut tabs, &atlas);
+        assert!(!labels.is_empty());
+        assert!(
+            labels.iter().all(|c| titles.contains(&c.text.as_str())),
+            "scale={scale} labels={:?}",
+            labels
+                .iter()
+                .map(|c| (&c.text, c.rect.width, c.size))
+                .collect::<Vec<_>>()
+        );
+        if scale == 2. {
+            assert!(labels.len() < titles.len());
+            for ty in [EventType::TouchBegin, EventType::TouchEnd] {
+                tabs.on_event(
+                    &Event::new(ty, 0).with_data(EventData::Touch(TouchData::new(480., 24., 0))),
+                );
+            }
+            assert_eq!(tabs.active_index(), labels.len());
+        }
+        tabs.set_active(10);
+        assert_eq!(captions(&mut tabs, &atlas).last().unwrap().text, "插件");
+    }
+}
+
+#[test]
+fn sole_text_editor_tracks_its_split_pane() {
+    let mut tree = WidgetTree::new();
+    let mut split = SplitView::new(1280., 600., SplitOrientation::Horizontal);
+    split.set_split_ratio(0.5);
+    let root = split.id();
+    tree.set_root(Box::new(split));
+    tree.add_widget(Box::new(Panel::new()), root);
+    let panel = Panel::new();
+    let pane = panel.id();
+    tree.add_widget(Box::new(panel), root);
+    let mut editor = TextEdit::with_size(1004., 550.);
+    editor.set_layout(Layout::new(10., 10., 1004., 550.));
+    let id = editor.id();
+    tree.add_widget(Box::new(editor), pane);
+    tree.perform_layout(&get_font_atlas().lock());
+    let p = tree.get_absolute_layout(pane).unwrap();
+    let e = tree.get_absolute_layout(id).unwrap();
+    assert_eq!((e.width, e.height), (p.width - 20., p.height - 20.));
+}

@@ -98,6 +98,42 @@ fn obj_objects_keep_uv_and_relative_indices_and_register_for_picking() {
 }
 
 #[test]
+fn trace_uses_the_same_project_and_packaged_sources_as_rasterization() {
+    use crate::AssetSources;
+    use image::{Rgb, RgbImage};
+    let root = std::env::temp_dir().join(format!("hezhou-rt-sources-{}", std::process::id()));
+    let mut scene = Scene::new();
+    let cube = scene.create_cube();
+    let key = "assets/sky.png";
+    scene.set_entity_pbr_material(
+        cube,
+        Some(hezhou_core::PbrMaterial {
+            albedo_texture_path: Some(key.into()),
+            ..Default::default()
+        }),
+    );
+    let mut ctx = context(&mut scene);
+    for (folder, color) in [("a", [255, 0, 0]), ("b", [0, 0, 255])] {
+        let project = root.join(folder);
+        std::fs::create_dir_all(project.join("assets")).unwrap();
+        RgbImage::from_pixel(1, 1, Rgb(color)).save(project.join(key)).unwrap();
+        ctx.asset_sources = AssetSources::project(&project).into();
+        let data = TraceScene::build(&scene::instances(&ctx));
+        let [r, g, b] = color;
+        assert_eq!(data.texels, [u32::from_le_bytes([r, g, b, 255])]);
+    }
+
+    ctx.asset_sources = AssetSources::packaged(
+        &root,
+        [(key.to_owned(), "a/assets/sky.png".into())].into(),
+    ).into();
+    assert!(ctx.asset_sources.resolve("../other-project.png").is_err());
+    let data = TraceScene::build(&scene::instances(&ctx));
+    assert_eq!(data.texels, [u32::from_le_bytes([255, 0, 0, 255])]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn shader_layout_and_surface_emitters_are_consistent() {
     assert_eq!(size_of::<RayTracePushConstant>(), 40);
     assert_eq!(size_of::<Environment>(), 96);

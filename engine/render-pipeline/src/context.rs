@@ -93,6 +93,8 @@ impl ViewportExtent {
 pub struct RenderContext {
     /// 场景指针（renderer持有Scene所有权，管线只读取）
     pub scene: *mut Scene,
+    /// 当前工程或包的只读资产映射。所有管线共享一份，避免逐帧复制清单。
+    pub asset_sources: std::sync::Arc<crate::AssetSources>,
     /// 当前渲染模式
     pub mode: RenderMode,
     /// 摄像机参数
@@ -131,6 +133,7 @@ impl Default for RenderContext {
     fn default() -> Self {
         Self {
             scene: std::ptr::null_mut(),
+            asset_sources: Default::default(),
             mode: RenderMode::Editing,
             camera: CameraParams::default(),
             viewport_extent: ViewportExtent::new(1280, 720),

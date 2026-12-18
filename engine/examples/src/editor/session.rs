@@ -34,17 +34,25 @@ fn run_startup_checks(executor: &MonoUIExecutor) -> Result<(), String> {
     // 模板自检会加载临时工程后删除它。隔离工程状态，调用 Mono 期间释放工程锁。
     let project = hezhou_core::project::get_project();
     let active = std::mem::take(&mut *project.lock().unwrap());
-    let checks =
-        executor.call_static_void_namespace("Hezhou", "EditorScript", "RunStartupChecks", &[]);
+    let checks = audio_asset_ffi::with_startup_assets(|| {
+        prefab_scene_player_ffi::documents::with_startup_documents(|| {
+            executor.call_static_void_namespace("Hezhou", "EditorScript", "RunStartupChecks", &[])
+        })
+    });
     *project.lock().unwrap() = active;
     checks.map_err(|e| format!("执行启动自检失败 {e:?}"))
 }
 
 impl Session {
     fn start(log_path: &str) -> Result<Self, String> {
-        if !hot_reload::compile_editor_script() {
+        // Installed hosts must use the assembly shipped with their FFI layout.
+        // A user directory may still contain edited sources from an older build.
+        let install = std::env::var_os("HEZHOU_INSTALL_DIR");
+        if install.is_none() && !hot_reload::compile_editor_script() {
             return Err("编辑器脚本编译失败".into());
         }
+        let dll = std::path::PathBuf::from(install.unwrap_or_default())
+            .join("scripts/bin/Mono/EditorScript.dll");
         let mut renderer = Box::new(
             UIVulkanRenderer::new(1280, 720, "Hezhou Game Editor")
                 .map_err(|e| format!("创建窗口失败 {e}"))?,
@@ -67,8 +75,8 @@ impl Session {
             &mut *events,
             std::ptr::from_mut(&mut *log).cast(),
         ));
-        let executor = MonoUIExecutor::new("scripts/bin/Mono/EditorScript.dll")
-            .map_err(|e| format!("加载脚本失败 {e:?}"))?;
+        let executor = MonoUIExecutor::new(&dll.to_string_lossy())
+            .map_err(|e| format!("加载脚本失败 {} {e:?}", dll.display()))?;
 
         // FFI 注册只在主线程生效。Box 保证窗口和两个 Arc 句柄在会话移动时地址稳定。
         RENDERER.set(Some(std::ptr::from_mut(&mut *renderer)));

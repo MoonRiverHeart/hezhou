@@ -102,7 +102,7 @@ fn cache() -> &'static mut HashMap<PathBuf, CacheEntry> {
     }
 }
 
-/// 解析 glTF 资产路径：绝对路径 / 相对 cwd / 相对 cwd/assets。
+/// 解析 glTF 资产路径：绝对路径、工程相对路径或 assets/ 下的相对路径。
 fn resolve_asset_path(input: &str) -> Result<PathBuf, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -112,19 +112,15 @@ fn resolve_asset_path(input: &str) -> Result<PathBuf, String> {
     if direct.is_absolute() {
         return Ok(direct);
     }
-    let cwd = std::env::current_dir().map_err(|error| format!("获取当前目录失败: {error}"))?;
-    let candidates = [
-        cwd.join(trimmed),
-        cwd.join("assets").join(trimmed),
-        cwd.join("assets").join(trimmed.trim_start_matches("assets/")),
-    ];
+    let root = super::audio_asset_ffi::current_project_root();
+    let candidates = [root.join(trimmed), root.join("assets").join(trimmed)];
     for candidate in candidates {
         if candidate.is_file() {
             return Ok(candidate);
         }
     }
     Err(format!(
-        "资产不存在: {}（尝试 cwd / cwd/assets）",
+        "资产不存在: {}（已检查工程根目录和 assets）",
         trimmed
     ))
 }

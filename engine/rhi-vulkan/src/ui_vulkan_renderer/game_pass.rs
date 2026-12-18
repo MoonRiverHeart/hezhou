@@ -40,6 +40,7 @@ impl UIVulkanRenderer {
         let scene = self.scene_ptr.unwrap_or(std::ptr::null_mut());
         RenderContext {
             scene,
+            asset_sources: self.material_textures.sources.clone(),
             fallback_model,
             mode: RenderMode::from_game_state(state),
             camera: self.camera_params(),

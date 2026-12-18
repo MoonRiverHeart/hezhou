@@ -25,6 +25,9 @@ pub struct TabWidget {
 
 impl TabWidget {
     pub fn new() -> Self {
+        let mut tabs = Tabs::default();
+        // Reserve enough logical space for two CJK glyphs plus the side insets.
+        tabs.min_width = 44.;
         Self {
             id: WidgetId::new(),
             parent_id: WidgetId::invalid(),
@@ -33,7 +36,7 @@ impl TabWidget {
             style: Style::new().with_background(crate::theme::colors().tab_bg),
             state: WidgetState::Normal,
             flags: crate::widget::WidgetFlags::default(),
-            tabs: Tabs::default(),
+            tabs,
             hovered: None,
             content_scale: 1.0,
             all_text: String::new(),

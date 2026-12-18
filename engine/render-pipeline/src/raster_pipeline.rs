@@ -296,8 +296,6 @@ pub struct RasterPipeline {
 
     /// Light UBO buffer
     light_ubo: vk::Buffer,
-    /// Light UBO memory
-    light_ubo_memory: vk::DeviceMemory,
     /// Light descriptor set（set 0，光照数据）
     light_descriptor_set: vk::DescriptorSet,
     /// 默认纹理descriptor set（set 1，无纹理时的fallback）
@@ -372,7 +370,7 @@ impl RasterPipeline {
         sky_pipeline: vk::Pipeline,
         sky_pipeline_layout: vk::PipelineLayout,
         light_ubo: vk::Buffer,
-        light_ubo_memory: vk::DeviceMemory,
+        _light_ubo_memory: vk::DeviceMemory,
         light_descriptor_set: vk::DescriptorSet,
         default_texture_descriptor_set: vk::DescriptorSet,
         texture_descriptor_set_layout: vk::DescriptorSetLayout,
@@ -406,7 +404,6 @@ impl RasterPipeline {
             sky_pipeline,
             sky_pipeline_layout,
             light_ubo,
-            light_ubo_memory,
             light_descriptor_set,
             default_texture_descriptor_set,
             texture_descriptor_set_layout,
@@ -444,23 +441,6 @@ impl RasterPipeline {
         self.primitive_ranges = primitive_ranges;
         self.custom_meshes = custom_meshes;
         self.texture_cache = texture_cache;
-    }
-
-    /// 上传light UBO数据到GPU
-    ///
-    /// 将LightUboData（32 bytes）映射到light_ubo_memory并上传。
-    fn upload_light_ubo(&self, light_data: &LightUboData) {
-        unsafe {
-            let data_ptr = self.device
-                .map_memory(self.light_ubo_memory, 0, 32, vk::MemoryMapFlags::empty())
-                .expect("上传light UBO数据失败: map_memory失败");
-            std::ptr::copy_nonoverlapping(
-                light_data as *const LightUboData as *const u8,
-                data_ptr as *mut u8,
-                32,
-            );
-            self.device.unmap_memory(self.light_ubo_memory);
-        }
     }
 
     /// 获取实体的纹理descriptor set
@@ -520,25 +500,8 @@ impl RenderPipeline for RasterPipeline {
         }
     }
 
-    /// CPU侧数据准备阶段
-    ///
-    /// 在此阶段:
-    /// 1. 收集light数据并上传到GPU UBO
-    /// 2. 更新texture_cache（新纹理上传）
-    /// 3. 更新custom_meshes（新mesh buffer上传）
-    /// 4. 准备push constant数据（模型矩阵、摄像机参数等）
-    fn prepare(&mut self, ctx: &RenderContext, _resources: &mut PipelineResources) {
-        // 1. 收集light数据并上传到GPU
-        let light_data = crate::scene_draw::scene_light(unsafe { ctx.scene.as_ref() }).into();
-        self.upload_light_ubo(&light_data);
-
-        // 2-3. texture_cache和custom_meshes的更新
-        // 在Phase 3集成时，UIVulkanRenderer会在prepare前更新这些数据
-        // RasterPipeline只读取已更新的数据，不自己创建Vulkan资源
-
-        // 4. push constant数据在record阶段按entity计算
-        // prepare阶段只做全局数据准备（light UBO等）
-    }
+    // 动态资源由宿主准备，光照与当前帧一起录制。
+    fn prepare(&mut self, _ctx: &RenderContext, _resources: &mut PipelineResources) {}
 
     /// GPU侧命令录制阶段
     ///
@@ -562,6 +525,19 @@ impl RenderPipeline for RasterPipeline {
         resources: &PipelineResources,
         cmd_buffer: vk::CommandBuffer,
     ) -> RenderPassOutput {
+        let light = LightUboData::from(crate::scene_draw::scene_light(unsafe { ctx.scene.as_ref() }));
+        unsafe {
+            crate::resource::record_shader_updates(
+                &self.device, cmd_buffer, [(self.light_ubo, bytemuck::bytes_of(&light))],
+            );
+        }
+        // OBJ 扩容会替换共享缓冲。按当前帧资源绑定，避免继续使用创建管线时的旧句柄。
+        if let Some(buffer) = resources.vertex_buffer {
+            self.game_mesh_buffer = buffer;
+        }
+        if let Some(buffer) = resources.index_buffer {
+            self.game_index_buffer = buffer;
+        }
         // 获取offscreen framebuffer和extent
         let framebuffer = resources.offscreen_framebuffer
             .expect("RasterPipeline::record: offscreen_framebuffer未分配");

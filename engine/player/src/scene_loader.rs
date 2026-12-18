@@ -7,11 +7,8 @@
 //!   相对 `assets/` 的路径；
 //! - 读取 JSON → [`hezhou_core::Project::restore_from_json`]（替换语义，保留实体 ID/层级/
 //!   Transform/组件）；
-//! - 文件缺失、JSON 非法、Project 格式不兼容、恢复 panic、或场景 0 实体时，
-//!   **回退到内置测试场景**（cube + directional light）并记录 WARN，不 panic、不中断启动。
-//!
-//! 已知限制：当前只加载 Project JSON（编辑器工程/快照格式），cook `imported/*.json`
-//! 的资产内容与 C# 脚本初始化留给后续 game host（见 README TODO）。
+//! - 正常运行与启动校验均采用严格加载。空工程保持为空。
+//! - 仅主动调用兼容接口 [`load_start_scene`] 的演示方允许回退到内置场景。
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -66,7 +63,7 @@ impl StartSceneSource {
     }
 }
 
-/// 起始场景加载结果（永远成功；失败时使用内置回退场景并给出 warnings）。
+/// 起始场景加载结果。
 pub struct LoadedStartScene {
     /// 已恢复的场景（回退时为内置 cube + light）。
     pub scene: Scene,
@@ -88,7 +85,7 @@ impl LoadedStartScene {
     }
 }
 
-/// 内置测试场景：cube + directional light（供回退/空场景使用）。
+/// 内置测试场景，供演示显式使用。
 pub fn builtin_test_scene() -> Scene {
     let mut scene = Scene::new();
     scene.create_cube();
@@ -97,52 +94,74 @@ pub fn builtin_test_scene() -> Scene {
     scene
 }
 
-/// 加载 `manifest.start_scene` 对应的真实场景。
-///
-/// 永远返回 [`LoadedStartScene`]：成功时 `source = Project`；任何失败都回退到
-/// [`builtin_test_scene`] 并在 `warnings` 中给出可读原因（调用方负责 WARN 日志）。
+/// 保留原有演示接口，正式运行与校验使用 [`try_load_start_scene`]。
 pub fn load_start_scene(
     root: &Path,
     manifest: &PlayerManifest,
     index: &PlayerAssetIndex,
 ) -> LoadedStartScene {
-    let assets_dir = manifest.assets_dir(root);
-    let path = match index.start_scene() {
-        Some(entry) => assets_dir.join(to_native_path(&entry.output, manifest.target)),
-        // legacy 包（无 cook manifest/索引）：start_scene 本身就相对 assets/。
-        None => manifest.start_scene_path(root),
-    };
-
-    match load_project_scene(&path) {
-        Ok(scene) => {
-            let entities = scene.get_all_entities().len();
-            if entities == 0 {
-                let reason = format!(
-                    "起始场景 {} 是合法 Project JSON 但没有实体",
-                    path.display()
-                );
-                return fallback(reason);
-            }
-            LoadedStartScene {
-                scene,
-                source: StartSceneSource::Project { path, entities },
-                warnings: Vec::new(),
-            }
-        }
-        Err(error) => fallback(format!("读取起始场景 {} 失败：{error}", path.display())),
-    }
+    try_load_start_scene(root, manifest, index).unwrap_or_else(fallback)
 }
 
-/// 读取并恢复单个 Project JSON 文件（失败返回可读原因）。
-fn load_project_scene(path: &Path) -> Result<Scene, String> {
-    let json = std::fs::read_to_string(path).map_err(|error| format!("{error}"))?;
+/// 解析打包后的场景资产。存在但损坏的启动场景不得以演示内容替代。
+pub fn try_load_start_scene(
+    root: &Path,
+    manifest: &PlayerManifest,
+    index: &PlayerAssetIndex,
+) -> Result<LoadedStartScene, String> {
+    let path = match index.start_scene() {
+        Some(entry) => {
+            if entry.kind != hezhou_asset::AssetKind::Scene {
+                return Err(format!("启动资产 {} 的类型不是场景", entry.output));
+            }
+            manifest
+                .assets_dir(root)
+                .join(to_native_path(&entry.output, manifest.target))
+        }
+        None => {
+            let start = manifest
+                .normalized_start_scene()
+                .map_err(|e| e.to_string())?;
+            let asset = manifest
+                .assets
+                .iter()
+                .find(|asset| {
+                    crate::paths::normalize_logical_path(&asset.path)
+                        .ok()
+                        .as_ref()
+                        == Some(&start)
+                })
+                .ok_or_else(|| format!("清单中找不到启动场景 {start}"))?;
+            // 旧包允许省略 kind，此时仍必须通过下方的完整场景解析。
+            if !asset.kind.eq_ignore_ascii_case("scene") && asset.kind != "other" {
+                return Err(format!("启动资产 {start} 的类型不是场景"));
+            }
+            manifest.start_scene_path(root)
+        }
+    };
+    let scene = load_project_scene(&path)?;
+    let entities = scene.get_all_entities().len();
+    Ok(LoadedStartScene {
+        scene,
+        source: StartSceneSource::Project { path, entities },
+        warnings: Vec::new(),
+    })
+}
+
+/// 编辑器导出预检与实际加载共用场景解析逻辑。
+pub fn load_project_scene(path: &Path) -> Result<Scene, String> {
+    let json = std::fs::read_to_string(path)
+        .map_err(|error| format!("读取起始场景 {} 失败：{error}", path.display()))?;
     let mut scene = Scene::new();
     match catch_unwind(AssertUnwindSafe(|| {
         Project::restore_from_json(&json, &mut scene)
     })) {
         Ok(Ok(())) => Ok(scene),
-        Ok(Err(error)) => Err(format!("Project JSON 解析/恢复失败：{error}")),
-        Err(_) => Err("Project JSON 恢复时发生 panic（已捕获）".to_string()),
+        Ok(Err(error)) => Err(format!(
+            "起始场景 {} Project JSON 解析失败：{error}",
+            path.display()
+        )),
+        Err(_) => Err(format!("起始场景 {} Project JSON 恢复异常", path.display())),
     }
 }
 
@@ -153,7 +172,9 @@ fn fallback(reason: String) -> LoadedStartScene {
         source: StartSceneSource::BuiltinFallback {
             reason: reason.clone(),
         },
-        warnings: vec![format!("{reason}；回退内置测试场景（cube + directional light）")],
+        warnings: vec![format!(
+            "{reason}；回退内置测试场景（cube + directional light）"
+        )],
     }
 }
 

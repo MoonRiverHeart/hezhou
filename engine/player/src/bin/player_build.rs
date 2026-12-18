@@ -24,7 +24,7 @@ use std::process::exit;
 
 use hezhou_player::builder::{
     BuildSources, CookManifest, PlayerBuildInput, PlayerBuildPlan, PlayerBuilder, RuntimePayload,
-    ScriptAssembly,
+    ScriptAssembly, StagedBuild,
 };
 use hezhou_player::config::PlayerBuildConfig;
 use hezhou_player::cook_bridge::CookedAssets;
@@ -181,10 +181,16 @@ fn dry_run(builder: &PlayerBuilder, args: &BuildArgs) -> Result<(), String> {
         println!("{plan}");
     }
     if let Some(plan_out) = &args.plan_out {
+        let stage = StagedBuild::new(plan_out).map_err(|error| error.to_string())?;
+        let mut names = Vec::new();
         for plan in &plans {
-            plan.write_plan(&plan_out.join(plan.target.as_str()))
+            let name = plan.target.as_str();
+            plan.write_plan(&stage.path().join(name))
                 .map_err(|error| error.to_string())?;
+            names.push(name.as_ref());
         }
+        stage.publish(&names, PlayerBuildPlan::is_plan_directory)
+            .map_err(|error| format!("提交计划失败：{error}"))?;
         eprintln!("计划已写入 {}", plan_out.display());
     }
     if args.json {

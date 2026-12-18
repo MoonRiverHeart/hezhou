@@ -1,6 +1,7 @@
 use super::storage::ComponentPools;
 use super::{Component, Entity, EntityId, System, SystemScheduler};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 #[derive(Default)]
 struct HierarchyNode {
@@ -20,6 +21,7 @@ pub(super) enum WorldChange {
 pub struct World {
     next_entity_id: EntityId,
     entities: BTreeMap<Entity, HierarchyNode>,
+    entity_index: OnceLock<Vec<Entity>>,
     components: ComponentPools,
     scheduler: SystemScheduler,
     changes: Option<Vec<WorldChange>>,
@@ -30,6 +32,7 @@ impl World {
         Self {
             next_entity_id: 1,
             entities: BTreeMap::new(),
+            entity_index: OnceLock::new(),
             components: ComponentPools::default(),
             scheduler: SystemScheduler::new(),
             changes: None,
@@ -75,6 +78,7 @@ impl World {
             self.next_entity_id = id.checked_add(1).unwrap_or(self.next_entity_id);
         }
         self.entities.insert(entity, HierarchyNode::default());
+        self.entity_index.take();
         self.record(WorldChange::Created(entity));
         Some(entity)
     }
@@ -83,6 +87,7 @@ impl World {
         let Some(node) = self.entities.remove(&entity) else {
             return;
         };
+        self.entity_index.take();
         if let Some(parent) = node.parent {
             self.detach_child(parent, entity);
         } else {
@@ -259,6 +264,14 @@ impl World {
         self.entities.keys().copied()
     }
 
+    /// 与 entities() 顺序一致。FFI 逐项读取时按需建立索引，重挂父级无需重建。
+    pub fn entity_at(&self, index: usize) -> Option<Entity> {
+        self.entity_index
+            .get_or_init(|| self.all_entities())
+            .get(index)
+            .copied()
+    }
+
     pub fn all_entities(&self) -> Vec<Entity> {
         self.entities().collect()
     }
@@ -266,6 +279,7 @@ impl World {
     /// 清空实体、组件和层级，保留 ID 游标，避免自动分配时立即复用旧引用。
     pub fn clear(&mut self) {
         self.entities.clear();
+        self.entity_index.take();
         self.components = ComponentPools::default();
         if let Some(changes) = &mut self.changes {
             changes.clear();
@@ -277,5 +291,32 @@ impl World {
 impl Default for World {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_index_tracks_membership_independently_of_hierarchy() {
+        let mut world = World::new();
+        assert_eq!(world.entity_at(0), None);
+        let parent = world.create_entity_with_id(12).unwrap();
+        let child = world.create_entity_with_id(7).unwrap();
+        assert_eq!(world.entity_at(0), Some(child));
+        let leaf = world.create_entity();
+        world.set_parent(child, Some(parent));
+        world.set_parent(leaf, Some(child));
+        for (index, id) in world.entities().enumerate() {
+            assert_eq!(world.entity_at(index), Some(id));
+        }
+        assert_eq!(world.entity_at(world.entity_count()), None);
+        world.destroy_entity(child);
+        assert_eq!(world.entity_at(0), Some(parent));
+        assert_eq!(world.entity_at(1), Some(leaf));
+        world.clear();
+        assert_eq!(world.entity_at(0), None);
+        assert_eq!(world.create_entity_with_id(7), world.entity_at(0));
     }
 }

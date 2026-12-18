@@ -385,7 +385,7 @@ impl PbrForwardPass {
             &device,
             &memory_properties,
             PBR_FRAME_UBO_BYTES,
-            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
         )?;
 
         // === 5. Shadow 资源（按质量档） ===
@@ -1010,7 +1010,7 @@ impl PbrForwardPass {
     /// 上传 PbrFrameUbo（含阴影级联数据）
     ///
     /// # Safety
-    /// 需要 UBO 内存可映射（本模块创建时使用 HOST_VISIBLE|HOST_COHERENT）
+    /// 仅在 GPU 已完成对该 UBO 的使用时调用。并行渲染须将 view_data 录入本帧命令。
     pub unsafe fn update_frame_ubo(
         &self,
         light: &PbrLight,
@@ -1019,23 +1019,7 @@ impl PbrForwardPass {
         camera_pos: [f32; 3],
         shadow: Option<&ShadowFrameData>,
     ) -> Result<PbrFrameUbo, String> {
-        self.update_view_ubo(light, view, proj, camera_pos, shadow, 0)
-    }
-
-    pub(crate) unsafe fn update_view_ubo(
-        &self,
-        light: &PbrLight,
-        view: [[f32; 4]; 4],
-        proj: [[f32; 4]; 4],
-        camera_pos: [f32; 3],
-        shadow: Option<&ShadowFrameData>,
-        mode: u32,
-    ) -> Result<PbrFrameUbo, String> {
-        let mut ubo = PbrFrameUbo::from_light(light, view, proj, camera_pos);
-        ubo.camera_pos[3] = mode as f32;
-        if let (Some(frame), Some(config)) = (shadow, self.settings.shadow_config()) {
-            frame.write_into_ubo(&config, &mut ubo);
-        }
+        let (_, ubo) = self.view_data(light, view, proj, camera_pos, shadow, 0);
         let ptr = self
             .device
             .map_memory(
@@ -1051,8 +1035,25 @@ impl PbrForwardPass {
             PBR_FRAME_UBO_BYTES as usize,
         );
         self.device.unmap_memory(self.pbr_frame_ubo_memory);
-        *self.view_z.lock() = view.map(|column| column[2]);
         Ok(ubo)
+    }
+
+    pub(crate) fn view_data(
+        &self,
+        light: &PbrLight,
+        view: [[f32; 4]; 4],
+        proj: [[f32; 4]; 4],
+        camera_pos: [f32; 3],
+        shadow: Option<&ShadowFrameData>,
+        mode: u32,
+    ) -> (vk::Buffer, PbrFrameUbo) {
+        let mut ubo = PbrFrameUbo::from_light(light, view, proj, camera_pos);
+        ubo.camera_pos[3] = mode as f32;
+        if let (Some(frame), Some(config)) = (shadow, self.settings.shadow_config()) {
+            frame.write_into_ubo(&config, &mut ubo);
+        }
+        *self.view_z.lock() = view.map(|column| column[2]);
+        (self.pbr_frame_ubo, ubo)
     }
 
     /// 录制阴影深度 pass（每个 cascade 一遍）
@@ -1862,7 +1863,7 @@ impl SkinnedPipelineState {
             &device,
             &memory_properties,
             JOINT_PALETTE_BUFFER_BYTES as u64,
-            vk::BufferUsageFlags::STORAGE_BUFFER,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
         )?;
 
         // 白色占位贴图
@@ -2034,10 +2035,14 @@ impl SkinnedPipelineState {
         self.skinned_index_count
     }
 
+    pub(crate) fn synthetic_palette_buffer(&self) -> vk::Buffer {
+        self.palette_buffer
+    }
+
     /// 上传动画化 palette（2 关节，绕 Y 轴摆动；用于合成 skinned draw）
     ///
     /// # Safety
-    /// palette buffer 为 HOST_VISIBLE|HOST_COHERENT
+    /// 调用方须等待 GPU 完成对该 palette 的使用。
     pub unsafe fn update_palette_animated(&self, time: f32) -> Result<usize, String> {
         let bytes = synthetic_skin_palette(time);
         self.upload_joint_palette(&bytes)
@@ -2089,7 +2094,7 @@ impl SkinnedPipelineState {
     /// 上传 joint palette（`JointPalette::to_le_bytes()` 输出）— 合成 mesh 专用
     ///
     /// # Safety
-    /// palette buffer 为 HOST_VISIBLE|HOST_COHERENT
+    /// 调用方须等待 GPU 完成对该 palette 的使用。
     pub unsafe fn upload_joint_palette(&self, bytes: &[u8]) -> Result<usize, String> {
         if bytes.len() > JOINT_PALETTE_BUFFER_BYTES {
             return Err(format!(

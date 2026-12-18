@@ -17,7 +17,12 @@ if (-not $Version) {
 }
 if (-not $SkipBuild) {
     Push-Location $Engine
-    try { cargo build -j 1 --release --features mono; if ($LASTEXITCODE -ne 0) { throw "cargo build failed" } } finally { Pop-Location }
+    try {
+        cargo build -j 1 --release --features mono
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+        cargo build -j 1 -p hezhou-player --release --bin hezhou-player --features mono-host
+        if ($LASTEXITCODE -ne 0) { throw "Player build failed" }
+    } finally { Pop-Location }
     if (Get-Command mcs -ErrorAction SilentlyContinue) {
         & powershell -ExecutionPolicy Bypass -File (Join-Path $Engine "scripts\build_mono.ps1")
         if ($LASTEXITCODE -ne 0) { throw "C# build failed" }
@@ -27,14 +32,16 @@ if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force $App | Out-Null
 Copy-Item (Join-Path $Engine "target\release\mono_editor_demo.exe") $App
 Copy-Item (Join-Path $Engine "target\release\hezhou_launcher.exe") $App
+Copy-Item (Join-Path $Engine "target\release\hezhou-player.exe") $App
 $scriptsStage = Join-Path $App "scripts"; New-Item -ItemType Directory -Force $scriptsStage | Out-Null
 Copy-Item (Join-Path $Engine "scripts\*.cs") $scriptsStage
 Copy-Item (Join-Path $Engine "scripts\editor-sources.rsp") $scriptsStage
 $dll = Join-Path $Engine "scripts\bin\Mono\EditorScript.dll"
-if (Test-Path $dll) { New-Item -ItemType Directory -Force (Join-Path $scriptsStage "bin\Mono") | Out-Null; Copy-Item $dll (Join-Path $scriptsStage "bin\Mono\EditorScript.dll") }
-Copy-Item (Join-Path $Engine "assets") (Join-Path $App "assets") -Recurse
-$fonts = Join-Path $Engine "fonts"
-if (Test-Path $fonts) { Copy-Item $fonts (Join-Path $App "fonts") -Recurse }
+New-Item -ItemType Directory -Force (Join-Path $scriptsStage "bin\Mono") | Out-Null
+Copy-Item $dll (Join-Path $scriptsStage "bin\Mono\EditorScript.dll") -Force
+foreach ($payload in @("assets", "fonts", "templates", "packages", "plugins")) {
+    Copy-Item (Join-Path $Engine $payload) (Join-Path $App $payload) -Recurse
+}
 foreach ($dllName in @("vulkan-1.dll","vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll")) {
     $src = Join-Path $env:WINDIR "System32\$dllName"
     if (Test-Path $src) { Copy-Item $src (Join-Path $App $dllName) }

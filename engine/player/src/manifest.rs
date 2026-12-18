@@ -158,6 +158,9 @@ pub struct PlayerManifest {
     pub engine_version: String,
     /// 产品显示名。
     pub product_name: String,
+    /// Explicit opt-in for the bundled third-person sample. Product titles are display metadata.
+    #[serde(default)]
+    pub third_person_demo: bool,
     /// 游戏版本（`major.minor.patch`）。
     pub version: String,
     /// 启动场景，相对 `assets/`。
@@ -220,6 +223,7 @@ impl PlayerManifest {
             format_version: MANIFEST_FORMAT_VERSION,
             engine_version: RUNTIME_ENGINE_VERSION.to_string(),
             product_name: config.product_name.clone(),
+            third_person_demo: config.third_person_demo,
             version: config.version.clone(),
             start_scene: start_scene.into(),
             target: config.target,
@@ -297,6 +301,7 @@ impl PlayerManifest {
         // 复用构建配置校验（产品名/版本/启动场景/窗口/字体/日志目录）。
         let config = PlayerBuildConfig {
             product_name: self.product_name.clone(),
+            third_person_demo: self.third_person_demo,
             executable_name: default_executable_stem(&self.product_name),
             start_scene: self.start_scene.clone(),
             version: self.version.clone(),

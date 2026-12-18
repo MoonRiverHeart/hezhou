@@ -1,114 +1,96 @@
-use hezhou_scripting::{MonoExecutor, ScriptExecutor};
+//! 在同一 Mono 域中重新加载两版脚本，校验同一输入下的实际运行结果。
+use hezhou_scripting::MonoUIExecutor;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::{env, fs};
 
-fn main() {
-    println!("=== Mono JIT 热更新自动测试 ===\n");
-
-    println!("[1] 创建 MonoExecutor...");
-    let mut executor = MonoExecutor::new("HezhouScripts", "RotationController")
-        .expect("Failed to create MonoExecutor");
-
-    println!("[2] 加载 C# DLL...");
-    let dll_path = std::env::current_dir()
-        .map(|p| {
-            if p.ends_with("examples") {
-                p.parent()
-                    .unwrap()
-                    .join("scripts/bin/Mono/Release/net8.0/RotationScript.Mono.dll")
-            } else {
-                p.join("scripts/bin/Mono/Release/net8.0/RotationScript.Mono.dll")
-            }
-        })
-        .expect("Failed to get current dir");
-
-    executor
-        .load(dll_path.to_str().expect("Invalid path"))
-        .expect("Failed to load DLL");
-
-    println!("[3] 读取初始值...");
-    let initial_speed = executor.get_rotation_speed().expect("Failed to get speed");
-    println!("    初始速度: {}°/s\n", initial_speed);
-    assert_eq!(initial_speed, 90.0, "初始速度应为 90");
-
-    println!("[4] 修改 C# 源码...");
-    let scripts_dir = std::env::current_dir()
-        .map(|p| {
-            if p.ends_with("examples") {
-                p.parent().unwrap().join("scripts")
-            } else {
-                p.join("scripts")
-            }
-        })
-        .expect("Failed to get scripts dir");
-
-    let cs_file = scripts_dir.join("RotationScript.cs");
-    let original_content = std::fs::read_to_string(&cs_file).expect("Failed to read C# file");
-
-    let modified_content = original_content.replace(
-        "private static float _rotationSpeed = 90.0f;",
-        "private static float _rotationSpeed = 180.0f;",
+fn compile(dir: &Path, version: &str, speed: u32) -> Result<PathBuf, String> {
+    let source = format!(
+        "public static class RotationController {{
+            public static float UpdateRotation(float dt) {{ return dt * {speed}.0f; }}
+        }}"
     );
+    let cs = format!("{version}.cs");
+    let dll = format!("{version}.dll");
+    fs::write(dir.join(&cs), source).map_err(|e| format!("写入临时脚本失败 {e}"))?;
 
-    std::fs::write(&cs_file, modified_content).expect("Failed to write C# file");
-    println!("    修改 _rotationSpeed: 90 -> 180\n");
+    let compiler = if cfg!(windows) { "mcs.bat" } else { "mcs" };
+    let status = Command::new(compiler)
+        .current_dir(dir)
+        .args(["-target:library", &format!("-out:{dll}"), &cs])
+        .status()
+        .map_err(|e| format!("无法启动 {compiler}，请安装 Mono SDK 并检查 PATH。{e}"))?;
+    let path = dir.join(dll);
+    if !status.success() || !path.is_file() {
+        return Err(format!("{version} 编译失败（{status}）"));
+    }
+    Ok(path)
+}
 
-    println!("[5] 重新编译...");
-    let build_script = scripts_dir.join("build_mono.ps1");
-    let output = std::process::Command::new("powershell")
-        .arg("-ExecutionPolicy")
-        .arg("Bypass")
-        .arg("-File")
-        .arg(&build_script)
-        .current_dir(&scripts_dir)
-        .output()
-        .expect("Failed to run build script");
+fn verify(executor: &MonoUIExecutor, expected: f32) -> Result<(), String> {
+    let actual = executor
+        .call_static_with_args("RotationController", "UpdateRotation", &[], &[0.5])
+        .map_err(|e| e.to_string())?
+        .get_float()
+        .ok_or("UpdateRotation 未返回浮点数")?;
+    if actual != expected {
+        return Err(format!("预期旋转 {expected}°，实际旋转 {actual}°"));
+    }
+    println!("UpdateRotation(0.5) = {actual}°");
+    Ok(())
+}
 
-    if !output.status.success() {
-        println!("[Error] 编译失败");
-        std::fs::write(&cs_file, original_content).ok();
+// 独立示例没有编辑器的启动器，Linux 上从 mcs 所在的 Mono SDK 找基础程序集。
+#[cfg(target_os = "linux")]
+fn setup_mono_path() {
+    if env::var_os("MONO_PATH").is_some() {
         return;
     }
-    println!("    编译成功!\n");
-
-    println!("[6] 触发热更新...");
-    executor.reload().expect("Reload failed");
-
-    println!("[7] 测试新 DLL 是否生效...");
-    executor
-        .call("ResetAll", hezhou_scripting::ScriptValue::from_int(0))
-        .expect("ResetAll failed");
-
-    let after_reset = executor.get_rotation_speed().expect("Failed to get speed");
-    println!("    ResetAll 后速度: {}°/s (硬编码初始值)\n", after_reset);
-
-    println!("[8] 验证新 DLL 中的修改...");
-    executor
-        .set_rotation_speed(180.0)
-        .expect("Failed to set speed");
-    let modified_speed = executor.get_rotation_speed().expect("Failed to get speed");
-    println!("    SetRotationSpeed(180) 后: {}°/s\n", modified_speed);
-    assert_eq!(modified_speed, 180.0, "新 DLL 应能正确设置速度");
-
-    println!("[9] 恢复原始 C# 源码...");
-    std::fs::write(&cs_file, original_content).expect("Failed to restore C# file");
-    println!("    恢复成功!\n");
-
-    println!("[10] 重新编译恢复后的 DLL...");
-    let output = std::process::Command::new("powershell")
-        .arg("-ExecutionPolicy")
-        .arg("Bypass")
-        .arg("-File")
-        .arg(&build_script)
-        .current_dir(&scripts_dir)
-        .output()
-        .expect("Failed to run build script");
-
-    if output.status.success() {
-        println!("    编译成功!\n");
+    let Some(path) = env::var_os("PATH") else {
+        return;
+    };
+    for bin in env::split_paths(&path) {
+        if !bin.join("mcs").is_file() {
+            continue;
+        }
+        let assemblies = bin.join("../lib/mono/4.5");
+        if assemblies.join("mscorlib.dll").is_file() {
+            env::set_var("MONO_PATH", assemblies);
+            return;
+        }
     }
+}
 
-    executor.unload();
+fn run() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    setup_mono_path();
+    let temp = tempfile::tempdir().map_err(|e| format!("创建临时目录失败 {e}"))?;
+    let root = temp.path();
+    // ScriptManager 热重载时还会复制一份 DLL，令副本也随本次测试清理。
+    env::set_var(if cfg!(windows) { "TMP" } else { "TMPDIR" }, root);
+    let first = compile(root, "RotationV1", 90)?;
+    let second = compile(root, "RotationV2", 180)?;
+    let mut executor = MonoUIExecutor::new(first.to_str().ok_or("临时路径不是 UTF-8")?)
+        .map_err(|e| format!("加载第一版失败 {e}"))?;
+    verify(&executor, 45.0)?;
+    executor.unload_current();
+    executor
+        .reload_from(second.to_str().ok_or("临时路径不是 UTF-8")?)
+        .map_err(|e| format!("热重载第二版失败 {e}"))?;
+    verify(&executor, 90.0)?;
+    executor.shutdown();
+    Ok(())
+}
 
-    println!("=== 测试通过! DLL 热更新加载成功 ===");
-    println!("注意: Mono 静态变量在 Assembly reload 后可能保留旧值");
-    println!("解决方案: 使用 SetRotationSpeed 或 ResetAll 方法重新初始化");
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => {
+            println!("Mono 热重载测试通过");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Mono 热重载测试失败，{error}");
+            ExitCode::FAILURE
+        }
+    }
 }

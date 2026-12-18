@@ -163,38 +163,24 @@ namespace Hezhou
         }
 
         // ===== Test 3: .cs源文件写回 =====
-        // 验证ModifyScriptSourceFile能修改[Expose]参数并写回.cs源文件
+        // Exercise the exact write path in memory. Startup tests must never
+        // change actual user scripts, even briefly.
         private static void TestModifyScriptSourceFile()
         {
-            Log.Info("TestRunner", "--- TestModifyScriptSourceFile ---");
-
-            // 通过反射调用EditorScript.ModifyScriptSourceFile (private static方法)
-            MethodInfo modifyMethod = typeof(EditorScript).GetMethod("ModifyScriptSourceFile",
-                BindingFlags.Static | BindingFlags.NonPublic);
-            AssertTrue("ModifyScriptSourceFile", modifyMethod != null, "ModifyScriptSourceFile方法可找到");
-
-            if (modifyMethod == null) return;
-
-            // 读取原始文件内容（用于安全恢复）
-            string filePath = Path.Combine("scripts", "RotatingEntity.cs");
-            AssertTrue("ModifyScriptSourceFile", File.Exists(filePath), "RotatingEntity.cs文件存在");
-
-            if (!File.Exists(filePath)) return;
-
-            string originalContent = File.ReadAllText(filePath);
-
-            // 调用ModifyScriptSourceFile: 将rotationSpeed的Max写回为50
-            modifyMethod.Invoke(null, new object[] { "RotatingEntity", "rotationSpeed", "Max", 50f });
-
-            // 读取修改后的文件，验证Max参数变化
-            string modifiedContent = File.ReadAllText(filePath);
-            bool maxChanged = modifiedContent.Contains("Max = 50");
-            AssertTrue("ModifyScriptSourceFile", maxChanged, "Max参数已写回为50");
-
-            // 恢复原始内容（保留用户可能已修改的值，如Max=300而非硬编码400）
-            File.WriteAllText(filePath, originalContent);
-            EditorScript.TestClearSourceModifiedFlag();
-            Log.Info("TestRunner", "ModifyScriptSourceFile: 已恢复原始文件内容（保留用户修改）");
+            const string other = "class Other {\n[Expose(Initial = 1)] private float rotationSpeed = 1f;\n}\n";
+            const string prefix = other + "class RotationScript {\nprivate float _rotationSpeed;\n"
+                + "[Expose(Initial = 3)] private float rotationSpeedMax = 3f;\n";
+            const string field = "[Expose(Min = 0,\r\n Max = 180, Initial = 45)]\r\nprivate float rotationSpeed = 45.0f;\r\n}";
+            string source = prefix + field;
+            string updated = EditorScript.EditExposedField(source, "RotationScript", "rotationSpeed", "Initial", 82f);
+            AssertTrue("ModifyScriptSourceFile", updated == prefix + field.Replace("45.0f", "82f").Replace("45", "82f"),
+                "初始值和属性同时修改，保留相似字段、其他类和原有换行");
+            AssertTrue("ModifyScriptSourceFile",
+                EditorScript.EditExposedField(source, "RotationScript", "rotation", "Max", 3f) == null,
+                "拒绝不完整字段名");
+            AssertTrue("ModifyScriptSourceFile",
+                EditorScript.EditExposedField(source, "RotationScript", "rotationSpeed", "Max", 50f)
+                    == prefix + field.Replace("180", "50f"), "Max 写回不影响初始值");
         }
 
         // ===== Test 4: 值保存与恢复 =====
@@ -476,32 +462,41 @@ namespace Hezhou
             AssertTrue("PrefabScene", unloadRc == 0,
                 "SceneManagerUnload 返回 0 (rc=" + unloadRc + ")");
 
-            // --- Player 导出 dry-run（输出到 logs/，不污染工程 assets） ---
-            string rootDir = System.IO.Directory.GetCurrentDirectory();
-            string outputDir = System.IO.Path.Combine(rootDir, "logs", "player_dry_run_selftest");
-            string requestJson = "{"
-                + "\"project_root\":\"" + rootDir.Replace("\\", "\\\\") + "\","
-                + "\"output_dir\":\"" + outputDir.Replace("\\", "\\\\") + "\","
-                + "\"product_name\":\"HezhouSelfTest\","
-                + "\"version\":\"0.1.0\","
-                + "\"start_scene\":\"scenes/main.scene.json\","
-                + "\"scripts_dir\":\"" + System.IO.Path.Combine(rootDir, "scripts").Replace("\\", "\\\\") + "\","
-                + "\"runtime_dir\":\"" + System.IO.Path.Combine(rootDir, "runtime", "mono").Replace("\\", "\\\\") + "\","
-                + "\"required_font\":\"fonts/HarmonyOS_Sans_SC.ttf\""
-                + "}";
-            int exportRc = UI.PlayerExportDryRun(requestJson);
-            AssertTrue("PrefabScene", exportRc == 0,
-                "PlayerExportDryRun 返回 0 (rc=" + exportRc + ")");
-            string exportSummary = UI.PlayerExportSummary();
-            AssertTrue("PrefabScene", exportSummary.IndexOf("Player 导出 dry-run") >= 0,
-                "导出摘要包含 dry-run (" + exportSummary.Replace('\n', ' ') + ")");
-            bool windowsPlan = System.IO.File.Exists(
-                System.IO.Path.Combine(outputDir, "windows", "plan.json"));
-            bool linuxPlan = System.IO.File.Exists(
-                System.IO.Path.Combine(outputDir, "linux", "plan.json"));
-            AssertTrue("PrefabScene", windowsPlan && linuxPlan,
-                "双平台 plan.json 已生成 (win=" + windowsPlan + ", linux=" + linuxPlan + ")");
-            try { System.IO.Directory.Delete(outputDir, true); } catch (Exception) { }
+            // 用独立工程和可加载的场景，避免预演覆盖任何现有发行包。
+            string rootDir = Path.Combine(Directory.GetCurrentDirectory(), "logs", "dry-run-" + Guid.NewGuid().ToString("N"));
+            string outputDir = Path.Combine(rootDir, "build");
+            try
+            {
+                WriteFixtureScene(rootDir);
+                string requestJson = "{"
+                    + "\"project_root\":\"" + rootDir.Replace("\\", "\\\\") + "\","
+                    + "\"output_dir\":\"" + outputDir.Replace("\\", "\\\\") + "\","
+                    + "\"product_name\":\"HezhouSelfTest\","
+                    + "\"version\":\"0.1.0\","
+                    + "\"start_scene\":\"scenes/main.scene\""
+                    + "}";
+                int exportRc = UI.PlayerExportDryRun(requestJson);
+                AssertTrue("PrefabScene", exportRc == 0,
+                    "PlayerExportDryRun 返回 0 (rc=" + exportRc + ")");
+                string exportSummary = UI.PlayerExportSummary();
+                AssertTrue("PrefabScene", exportSummary.IndexOf("Player 导出 dry-run") >= 0,
+                    "导出摘要包含 dry-run (" + exportSummary.Replace('\n', ' ') + ")");
+                bool windowsPlan = File.Exists(Path.Combine(outputDir, "plans", "windows", "plan.json"));
+                bool linuxPlan = File.Exists(Path.Combine(outputDir, "plans", "linux", "plan.json"));
+                AssertTrue("PrefabScene", windowsPlan && linuxPlan,
+                    "双平台 plan.json 已生成 (win=" + windowsPlan + ", linux=" + linuxPlan + ")");
+            }
+            finally
+            {
+                if (Directory.Exists(rootDir)) Directory.Delete(rootDir, true);
+            }
+        }
+
+        private static void WriteFixtureScene(string root)
+        {
+            string scenes = Path.Combine(root, "assets", "scenes");
+            Directory.CreateDirectory(scenes);
+            File.WriteAllText(Path.Combine(scenes, "main.scene"), UI.SceneSnapshotJson(EditorScript.TestGetScenePtr()));
         }
 
         /// <summary>
@@ -511,37 +506,38 @@ namespace Hezhou
         /// </summary>
         private static void TestPlayerBuildFfi()
         {
-            string exeDir = "";
-            try
+            string installDir = Environment.GetEnvironmentVariable("HEZHOU_INSTALL_DIR");
+            string exeDir = installDir;
+            if (string.IsNullOrEmpty(exeDir))
             {
-                exeDir = System.IO.Path.GetDirectoryName(
-                    System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName);
+                try
+                {
+                    exeDir = Path.GetDirectoryName(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName);
+                }
+                catch (Exception) { }
             }
-            catch (Exception) { }
-            if (string.IsNullOrEmpty(exeDir)) exeDir = ".";
-            bool playerExePresent = System.IO.File.Exists(System.IO.Path.Combine(exeDir, "hezhou-player.exe"))
-                || System.IO.File.Exists(System.IO.Path.Combine(exeDir, "hezhou-player"));
-            if (!playerExePresent)
+            string player = Path.DirectorySeparatorChar == '\\' ? "hezhou-player.exe" : "hezhou-player";
+            if (!string.IsNullOrEmpty(exeDir) && !File.Exists(Path.Combine(exeDir, player)))
             {
-                AssertTrue("PlayerBuild", true,
-                    "未找到 hezhou-player 可执行文件，跳过真实构建自检（先 cargo build -p hezhou-player）");
+                if (!string.IsNullOrEmpty(installDir))
+                    AssertTrue("PlayerBuild", false, "安装目录缺少 " + player);
+                else
+                    Log.Warn("PlayerBuild", "缺少 " + player + "，跳过开发环境真实构建自检");
                 return;
             }
 
             string cwd = System.IO.Directory.GetCurrentDirectory();
-            string fixture = System.IO.Path.Combine(cwd, "logs", "player_build_fixture");
-            string outputDir = System.IO.Path.Combine(cwd, "logs", "player_build_selftest");
+            string fixture = Path.Combine(cwd, "logs", "player-build-" + Guid.NewGuid().ToString("N"));
+            string outputDir = Path.Combine(fixture, "build");
             try
             {
-                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(fixture, "assets", "scenes"));
+                WriteFixtureScene(fixture);
                 System.IO.Directory.CreateDirectory(System.IO.Path.Combine(fixture, "assets", "fonts"));
                 System.IO.Directory.CreateDirectory(System.IO.Path.Combine(fixture, "assets", "audio"));
                 System.IO.Directory.CreateDirectory(System.IO.Path.Combine(fixture, "runtime"));
                 System.IO.File.WriteAllText(
                     System.IO.Path.Combine(fixture, "runtime", "README.txt"),
                     "self-test runtime marker");
-                System.IO.File.WriteAllText(
-                    System.IO.Path.Combine(fixture, "assets", "scenes", "main.scene"), "{}");
                 System.IO.File.WriteAllBytes(
                     System.IO.Path.Combine(fixture, "assets", "fonts", "HarmonyOS_Sans_SC.ttf"),
                     new byte[] { 0, 1, 2, 3 });
@@ -587,8 +583,7 @@ namespace Hezhou
             }
             finally
             {
-                try { if (System.IO.Directory.Exists(fixture)) System.IO.Directory.Delete(fixture, true); } catch (Exception) { }
-                try { if (System.IO.Directory.Exists(outputDir)) System.IO.Directory.Delete(outputDir, true); } catch (Exception) { }
+                if (Directory.Exists(fixture)) Directory.Delete(fixture, true);
             }
         }
 
@@ -672,17 +667,18 @@ namespace Hezhou
         /// <summary>
         /// 0.3 Build Settings 自检（task-41）：
         /// 快照字段 → 校验有效设置 → 保存 build.settings.json → Player dry-run 使用设置；
-        /// 结束后恢复原设置文件/清理导出产物。
+        /// 结束后恢复资产数据库，清理临时工程与导出产物。
         /// </summary>
         private static void TestBuildSettingsFfi()
         {
-            string root = System.IO.Directory.GetCurrentDirectory();
-            string settingsPath = System.IO.Path.Combine(root, "build.settings.json");
-            bool existed = System.IO.File.Exists(settingsPath);
-            string original = existed ? System.IO.File.ReadAllText(settingsPath) : null;
-            string outputDir = System.IO.Path.Combine(root, "logs", "build_settings_selftest");
+            string cwd = Directory.GetCurrentDirectory();
+            string root = Path.Combine(cwd, "logs", "build-settings-" + Guid.NewGuid().ToString("N"));
+            string settingsPath = Path.Combine(root, "build.settings.json");
+            string outputDir = Path.Combine(root, "build");
             try
             {
+                WriteFixtureScene(root);
+                if (UI.AssetOpenProject(root) != 0) throw new IOException("无法打开构建设置测试工程");
                 string snapshot = UI.BuildSettingsSnapshotJson();
                 bool hasFields = snapshot.IndexOf("\"product_name\"") >= 0
                     && snapshot.IndexOf("\"start_scene\"") >= 0
@@ -692,26 +688,7 @@ namespace Hezhou
                 AssertTrue("BuildSettings", hasFields,
                     "Build Settings 快照包含必要字段（len=" + snapshot.Length + "）");
 
-                // 用工程内第一个真实资产作为 start_scene（满足“存在”校验）。
-                string firstAsset = "";
-                string assetsDir = System.IO.Path.Combine(root, "assets");
-                if (System.IO.Directory.Exists(assetsDir))
-                {
-                    string[] files = System.IO.Directory.GetFiles(
-                        assetsDir, "*", System.IO.SearchOption.AllDirectories);
-                    for (int i = 0; i < files.Length; i++)
-                    {
-                        if (!files[i].EndsWith(".meta"))
-                        {
-                            firstAsset = files[i].Substring(assetsDir.Length)
-                                .TrimStart('\\', '/')
-                                .Replace('\\', '/');
-                            break;
-                        }
-                    }
-                }
-                if (firstAsset.Length == 0) firstAsset = "scenes/main.scene.json";
-
+                const string firstAsset = "scenes/main.scene";
                 string settingsJson = "{"
                     + "\"product_name\":\"HezhouSettingsSelfTest\","
                     + "\"executable_name\":\"hezhousettingstest\","
@@ -754,20 +731,8 @@ namespace Hezhou
             }
             finally
             {
-                try
-                {
-                    if (System.IO.Directory.Exists(outputDir))
-                    {
-                        System.IO.Directory.Delete(outputDir, true);
-                    }
-                }
-                catch (Exception) { }
-                try
-                {
-                    if (existed) System.IO.File.WriteAllText(settingsPath, original);
-                    else if (System.IO.File.Exists(settingsPath)) System.IO.File.Delete(settingsPath);
-                }
-                catch (Exception) { }
+                if (UI.AssetOpenProject(cwd) != 0) throw new IOException("无法恢复工作目录的资产库");
+                if (Directory.Exists(root)) Directory.Delete(root, true);
             }
         }
 

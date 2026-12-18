@@ -31,7 +31,7 @@ fn write_c_string(buffer: *mut c_char, buffer_size: usize, text: &str) -> usize 
 fn project_root_from(text: &str) -> std::path::PathBuf {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+        super::audio_asset_ffi::current_project_root()
     } else {
         std::path::PathBuf::from(trimmed)
     }

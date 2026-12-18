@@ -124,6 +124,9 @@ impl WindowConfig {
 pub struct PlayerBuildConfig {
     /// 产品显示名（窗口标题/包名/日志目录的来源）。
     pub product_name: String,
+    /// Explicit opt-in for the bundled third-person sample. Product titles are display metadata.
+    #[serde(default)]
+    pub third_person_demo: bool,
     /// 可执行文件名（不含平台后缀，仅 ASCII 字母数字、`-`、`_`）。
     pub executable_name: String,
     /// 启动场景，相对 `assets/` 的逻辑路径。
@@ -164,6 +167,7 @@ impl PlayerBuildConfig {
         Self {
             executable_name: default_executable_stem(&product_name),
             product_name,
+            third_person_demo: false,
             start_scene: start_scene.into(),
             version: version.into(),
             target,

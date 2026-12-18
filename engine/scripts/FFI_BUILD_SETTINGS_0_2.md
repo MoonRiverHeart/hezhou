@@ -31,9 +31,9 @@
 - `quality`：`low`/`medium`/`high`/`ultra`；`window.mode`：`windowed`/`borderless_fullscreen`/`fullscreen`；
   `targets` 仅 `windows`/`linux`。
 - `start_scene`/`required_font` 相对 `assets/`；`required_font` 为 `null` 表示不检查字体。
-- **缺失文件时自动推断**：`project_name` 优先读 `project.json` 的 `name`；`start_scene` 优先第一个
-  `.scene`/`.hzscene` 资产，否则第一个文件资产（告警），`assets/` 为空时用
-  `scenes/main.scene.json`（导出 dry-run 会生成合成条目）。
+- 缺少配置文件时，`product_name` 优先读 `project.json` 的 `name`。
+  默认启动场景优先使用 `scenes/main.scene`，其次按路径排序选择 `.scene` 或 `.hzscene`。
+  工程没有可用的场景时保留空值，请先保存场景再导出。
 
 ## 2. 校验规则（错误=拒绝保存）
 
@@ -43,7 +43,7 @@
 - `quality` 在支持列表内；
 - `window.width` 320..=7680、`window.height` 240..=4320、`window.mode` 合法；
 - `targets` 非空且只含 `windows`/`linux`；
-- `start_scene` 非空、安全相对路径，且 **`assets/<start_scene>` 文件存在**；
+- `start_scene` 为安全相对路径，指向 `assets/` 下已有的 `.scene` 或 `.hzscene` 文件；
 - `log_dir` 非空安全相对路径；`required_font` 若给出须为安全相对路径（存在性由导出时告警处理）。
 
 ## 3. FFI（新增 3，FfiContext 322）
@@ -72,28 +72,24 @@ C# 包装：`UI.BuildSettingsSnapshotJson()`、`UI.BuildSettingsSaveJson(json)`�
 
 - C# 导出请求的产品名/版本/启动场景/必检字体来自 Build Settings 面板字段；未填字段由 Rust
   侧从 `build.settings.json` 补齐（request 显式字段优先）。
-- 输出目录留空时默认 `<project_root>/exports/<product_name>/<platform>/`（dry-run 与真实构建共用）。
-- `quality/window/executable_name/log_dir` 映射到 `hezhou_player::PlayerBuildConfig`
-  （`with_quality`/`with_window`/`with_executable_name`/`log_dir`）。
-- 真实构建前校验 `targets` 是否包含当前平台，不包含则返回错误（只日志/摘要）。
-- 启动场景/字体缺失时沿用既有降级：字体缺失关闭必检并告警；场景由 dry-run 合成条目兜底。
+- 输出目录留空时默认使用 `<project_root>/exports/<product_name>/`。预演更新 `plans/<platform>/`，
+  真实构建通过启动校验后再发布 `<platform>/` 和 `cooked/`。
+- `quality/window/executable_name/log_dir/third_person_demo` 映射到 `hezhou_player::PlayerBuildConfig`。
+- 真实构建前校验 `targets` 是否包含当前平台。
+- 启动场景必须通过工程场景解析，允许 0 个实体。缺失的字体会触发警告并关闭字体必检。
 
-## 6. 测试证据
+## 6. 回归测试
 
-- Rust 单元测试（`build_settings` 4 项）：JSON roundtrip、默认推断有效、坏值校验拒绝、JSON 解析失败；
-  `cargo test -p hezhou-examples --bin mono_editor_demo --features mono build_settings` → **4 passed**。
-- 编辑器启动自检：**PASS=84, FAIL=0**（task-39 的 80 + Build Settings 4 项）：
-  - `Build Settings 快照包含必要字段`
-  - `校验有效设置返回 0`
-  - `保存 build.settings.json 成功`（自检结束已恢复/删除，不污染仓库）
-  - `Player dry-run 使用 Build Settings (start_scene=icons/check.svg)`（产品/版本/启动场景来自设置）
-- 契约 **322/322/322 OK**；`build_mono.ps1` exit 0 部署 DLL；
-  `ci_local.ps1 -SkipBuild`（若 physics 等并发改动完成则全绿）。
+- Rust 单测覆盖配置读写、默认推断、无场景工程和校验失败路径。
+- 编辑器启动自检使用独立临时工程，校验并保存配置，随后通过预演确认
+  产品名、版本和启动场景 `scenes/main.scene` 来自该工程。
+- 可用 `cargo test -p hezhou-examples --bin mono_editor_demo -- build_settings` 复查配置，
+  用 `cargo test -p hezhou-examples --bin mono_editor_demo -- prefab_scene_player_ffi` 复查导出。
 
 ## 7. 限制 / 后续
 
 1. 只支持单一项目配置，未做多 profile / 命令行覆盖（后续可加 `--settings <file>`）。
 2. `targets` 目前只用于校验/提示，跨平台真实构建仍需在对应平台执行（PlayerBuilder 限制）。
-3. Build Settings 与 Project 文件分离；加载工程目录变化时以当前工作目录为准（编辑器暂用 cwd）。
+3. Build Settings 与 Project 文件分离，设置随活动工程切换。
 4. `required_font` 存在性未作为保存错误（构建时告警），避免新工程必须已有字体资产。
 5. 未把窗口标题独立于 product_name；未支持自定义图标/启动参数。

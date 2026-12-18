@@ -119,3 +119,21 @@ fn missing_start_scene_file_exits_nonzero() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("缺少必需文件"));
 }
+
+#[test]
+fn invalid_start_scene_blocks_validation_and_run() {
+    let temp = TempDir::new("runtime-invalid-scene");
+    let root = write_player_package(&temp, TargetPlatform::host());
+    std::fs::write(root.join("assets/scenes/main.scene"), b"{}").unwrap();
+    for mode in ["--validate", "--run"] {
+        let result = run_player(&[
+            arg(mode),
+            arg("--manifest"),
+            root.join("manifest.json").display().to_string(),
+            arg("--log-dir"),
+            temp.join("logs").display().to_string(),
+        ]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("启动场景无效"));
+    }
+}

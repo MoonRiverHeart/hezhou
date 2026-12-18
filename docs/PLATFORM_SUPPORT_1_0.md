@@ -54,7 +54,7 @@ sudo apt-get install -y build-essential cmake ninja-build pkg-config python3 \
   libxcb-xinerama0-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev \
   mono-devel libmono-2.0-dev
 ```
-运行时：Vulkan 1.1+ 驱动、桌面会话（X11/Wayland）、系统音频（可选）；DEB 内置 Mono 到 `/opt/hezhou/runtime/mono`。
+运行需要 Vulkan 1.1+ 驱动和桌面会话（X11/Wayland），系统音频可选。DEB 将 Mono 安装到 `/opt/hezhou/editor/runtime/mono`。
 
 **Player 产物**
 - 编辑器导出：`exports/<product>/linux/`（无后缀 exe、assets/scripts/runtime/manifest）。

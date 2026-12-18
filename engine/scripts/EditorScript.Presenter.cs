@@ -1,4 +1,5 @@
 using System;
+using ScriptValues = System.Collections.Generic.Dictionary<System.Tuple<ulong, int, string, string>, float>;
 using System.IO;
 using System.Globalization;
 using System.Diagnostics;
@@ -14,55 +15,6 @@ namespace Hezhou
         // =====================================================
         // PRESENTER: Event Handlers and Business Logic
         // =====================================================
-
-        // === Working Directory Dialog Handlers ===
-
-        private static void OnWorkingDirectoryDialogResult(ulong dialogId, int result)
-        {
-            Log.Info("Editor", "OnWorkingDirectoryDialogResult: dialogId=" + dialogId + " result=" + result);
-            if (result == 1)
-            {
-                string selectedPath = UI.FileBrowserGetSelectedPath(_workingDirectoryFileBrowserId);
-                if (!string.IsNullOrEmpty(selectedPath) && Directory.Exists(selectedPath))
-                {
-                    _currentDirectory = selectedPath;
-                    _workingDirectorySet = true;
-                }
-                else
-                {
-                    string currentPath = UI.FileBrowserGetCurrentPath(_workingDirectoryFileBrowserId);
-                    if (!string.IsNullOrEmpty(currentPath) && Directory.Exists(currentPath))
-                    {
-                        _currentDirectory = currentPath;
-                        _workingDirectorySet = true;
-                    }
-                    else
-                    {
-                        _currentDirectory = "scripts";
-                        _workingDirectorySet = true;
-                    }
-                }
-            }
-            else if (result == 2)
-            {
-                _currentDirectory = "scripts";
-                _workingDirectorySet = true;
-            }
-            
-            UI.DialogHide(_workingDirectoryDialogId);
-            
-            if (_workingDirectorySet)
-            {
-                ScanScripts();            // Populate scripts BEFORE building UI
-                CreateEditorLayout();
-                ApplyDockLayout();
-            }
-        }
-        
-        private static void OnFileBrowserSelect(ulong browserId, string path)
-        {
-            // File browser selection — UI feedback only, no log needed
-        }
 
         /// <summary>
         /// 文件浏览器中可能只进入了目录而没有选中文件。
@@ -214,6 +166,12 @@ namespace Hezhou
             _shiftPressed = shift;
             _altPressed = (modifiers & 4) != 0;
 
+            if (_deleteConfirmDialogId != 0 && pressed)
+            {
+                if (keycode == KEY_ESC) CancelPendingDelete();
+                return;
+            }
+
             if (pressed && ctrl && !shift && keycode == KEY_G)
             {
                 TestGizmoCycleMode();
@@ -246,6 +204,7 @@ namespace Hezhou
                 if (keycode == KEY_S)
                 {
                     if (shift) ShowSaveAsDialog();
+                    else if (_scriptEditorVisible) SaveScriptDocument();
                     else SaveCurrentProject();
                     return;
                 }
@@ -310,25 +269,7 @@ namespace Hezhou
             {
                 if (currentState == GameState.Running || currentState == GameState.Paused)
                 {
-                    _gameScene.SetGameState(GameState.Editing);
-                    UI.SetRendererGameState(0);
-                    UI.SetPreviewWindowEditMode(_previewWindowId, true);
-                    UI.SetPreviewWindowSelected(_previewWindowId, false);
-                    UI.SetText(_runButtonId, "运行");
-                    LayoutToolbar();
-                    // Reset preview border
-                    UI.ThemeSetBackground(_previewWindowId, ThemeRole.Canvas);
-                    _cameraX = _savedCameraX;
-                    _cameraY = _savedCameraY;
-                    _cameraZ = _savedCameraZ;
-                    _cameraYaw = _savedCameraYaw;
-                    _cameraPitch = _savedCameraPitch;
-                    _keyLeftPressed = false;
-                    _keyRightPressed = false;
-                    _keyUpPressed = false;
-                    _keyDownPressed = false;
-                    _statusItem.Text = "状态: 就绪";
-                    Log.Info("Editor", "ESC: Running/Paused → Editing");
+                    StopPlay();
                 }
                 else if (selected)
                 {
@@ -385,7 +326,7 @@ namespace Hezhou
             if (_inspectorTitleId == 0) return;
             string title = "属性检查器";
             if (_selectedEntityIds.Count > 1)
-                title += "  /  已选 " + _selectedEntityIds.Count + " 个实体";
+                title = _selectedEntityIds.Count + " 项 · 材质、脚本、操作轴仅主项";
             else if (_gameScene != null && _selectedEntityId != 0)
                 title += "  /  " + UI.SceneGetEntityName(_gameScene.ScenePtr, _selectedEntityId);
             UI.SetText(_inspectorTitleId, title);
@@ -446,9 +387,24 @@ namespace Hezhou
                         continue;
                     }
                     string format = desc.Name == "rotation" ? "F0" : "F2";
-                    SetInspectorValue(desc, 0, x.ToString(format, CultureInfo.InvariantCulture));
-                    SetInspectorValue(desc, 1, y.ToString(format, CultureInfo.InvariantCulture));
-                    SetInspectorValue(desc, 2, z.ToString(format, CultureInfo.InvariantCulture));
+                    bool mx = false, my = false, mz = false;
+                    foreach (ulong other in _selectedEntityIds)
+                    {
+                        if (other == entityId) continue;
+                        if (!UI.EntityGetPropertyValueFloat3(_gameScene.ScenePtr, other, desc.Name,
+                            out float ox, out float oy, out float oz))
+                        {
+                            mx = my = mz = true;
+                            break;
+                        }
+                        mx |= ox != x;
+                        my |= oy != y;
+                        mz |= oz != z;
+                        if (mx && my && mz) break;
+                    }
+                    SetInspectorValue(desc, 0, mx ? "—" : x.ToString(format, CultureInfo.InvariantCulture));
+                    SetInspectorValue(desc, 1, my ? "—" : y.ToString(format, CultureInfo.InvariantCulture));
+                    SetInspectorValue(desc, 2, mz ? "—" : z.ToString(format, CultureInfo.InvariantCulture));
                 }
                 else if (desc.Kind == PropertyKind.Float)
                 {
@@ -468,19 +424,8 @@ namespace Hezhou
             UpdateScriptBindingsList(entityId);
             _lastPropertiesEntityId = entityId;
 
-            // Bug1 fix: 如果刚添加了新脚本绑定（scriptCount > 0），强制切换到运动标签页(index=3)
-            // 不能仅恢复savedActiveTab，因为首次启动时savedActiveTab=0(几何)
-            int currentScriptCount = _gameScene.GetScriptBindingCount(entityId);
-            if (currentScriptCount > 0)
-            {
-                _propsTabWidget.SetActive(3); // 运动 = index 3
-                Log.Info("Editor", "[UpdatePropertiesPanel] forced SetActive(3) because scriptCount=" + currentScriptCount);
-            }
-            else
-            {
-                Log.Info("Editor", "[UpdatePropertiesPanel] EXIT: restoring savedActiveTab=" + savedActiveTab + " (no scripts)");
-                _propsTabWidget.SetActive(savedActiveTab);
-            }
+            // Selection changes keep the tab the developer was inspecting.
+            _propsTabWidget.SetActive(savedActiveTab);
         }
         
         // === 脚本属性runtime值→UI同步 (每5帧执行一次) ===
@@ -577,12 +522,12 @@ namespace Hezhou
 
         private static void ClearPropertiesPanel()
         {
-            if (_propsTabWidget == null) return;
-            
             _selectedEntityId = 0;
             // 清空字段后若再次选中同一个实体，必须重新读取参数和脚本绑定。
             _lastPropertiesEntityId = 0;
             _selectedEntityIds.Clear();
+            _selectionAnchorEntityId = 0;
+            if (_propsTabWidget == null) return;
             UpdateSelectionStatus();
             RefreshPbrMaterialPanel(0);
             UI.SetWidgetVisible(_inspectorLightGroup, false);
@@ -941,15 +886,26 @@ namespace Hezhou
 
         private static void PerformHierarchyDrop(ulong source, ulong target)
         {
-            if (_gameScene == null || source == 0 || target == 0 || source == target) return;
+            if (target != 0 && SetHierarchyParent(source, target)) SelectEntity(source);
+        }
+
+        private static bool SetHierarchyParent(ulong source, ulong target)
+        {
+            if (_gameScene == null || source == 0 || source == target
+                || _gameScene.GetGameState() != GameState.Editing) return false;
+            if (_gameScene.GetParent(source) == target) return true;
+            string snapshot = UI.SceneSnapshotJson(_gameScene.ScenePtr);
+            if (string.IsNullOrEmpty(snapshot)) return false;
             _gameScene.SetParent(source, target);
-            bool ok = _gameScene.GetParent(source) == target;
-            RefreshEntityTree();
-            SelectEntity(source);
-            if (_statusItem != null)
+            if (_gameScene.GetParent(source) != target)
             {
-                _statusItem.Text = ok ? "已拖拽设置父子层级" : "拖拽失败：不能形成循环层级";
+                if (_statusItem != null) _statusItem.Text = "层级设置失败，请检查是否形成循环";
+                return false;
             }
+            PushUndoSnapshot(snapshot, "修改层级");
+            RefreshEntityTree();
+            if (_statusItem != null) _statusItem.Text = target == 0 ? "已脱离父级" : "已设置父子层级";
+            return true;
         }
 
         private static void UpdateSelectionStatus()
@@ -967,6 +923,7 @@ namespace Hezhou
             _selectedEntityIds.Add(entityId);
             UpdateSelectionStatus();
             SyncEntityNodeSelection();
+            _propertiesDirty = true;
             UpdatePropertiesPanel(entityId);
         }
 
@@ -1007,6 +964,7 @@ namespace Hezhou
 
             UpdateSelectionStatus();
             SyncEntityNodeSelection();
+            _propertiesDirty = true;
             UpdatePropertiesPanel(_selectedEntityId);
             _statusItem.Text = "已选中 " + _selectedEntityIds.Count + " 个实体";
         }
@@ -1279,109 +1237,88 @@ namespace Hezhou
             }
         }
 
+        private static ulong _entityMenuId;
+        private static ulong _fileMenuPopupId;
         private static ulong _contextMenuId;
         private static ulong _contextMenuTargetNodeId;
         private static ulong _contextMenuTargetEntityId;
-        private static UI.PopupMenuClickCallbackDelegate _contextMenuClickCallback;
+        private static readonly UI.PopupMenuClickCallbackDelegate _contextMenuClickCallback = OnContextMenuClick;
+
+        private static void CloseTreeMenu()
+        {
+            if (_contextMenuId != 0) UI.PopupMenuHide(_contextMenuId);
+            _contextMenuId = 0;
+            _contextMenuTargetNodeId = 0;
+            _contextMenuTargetEntityId = 0;
+        }
+
+        private static bool IsFileNode(ulong node)
+        {
+            return _projectScriptNodes.ContainsKey(node) || _assetScriptNodes.ContainsKey(node)
+                || _fileItemPaths.ContainsKey(node);
+        }
 
         private static void OnTreeNodeRightClick(ulong widgetId, float x, float y)
         {
+            CloseTreeMenu();
             ulong entityId = EntityForNode(widgetId);
-
-            // Also check _fileItemPaths for script tree nodes
-            if (_fileItemPaths.ContainsKey(widgetId))
+            if (IsFileNode(widgetId))
             {
-                _contextMenuId = UI.CreatePopupMenu(0);
-                UI.PopupMenuAddItem(_contextMenuId, "Delete", "", 0);
-                _contextMenuTargetNodeId = widgetId;
-                _contextMenuTargetEntityId = 0;
-                
-                if (_contextMenuClickCallback == null)
+                if (_fileMenuPopupId == 0)
                 {
-                    _contextMenuClickCallback = new UI.PopupMenuClickCallbackDelegate(OnContextMenuClick);
+                    _fileMenuPopupId = UI.CreatePopupMenu(0);
+                    UI.PopupMenuAddItem(_fileMenuPopupId, "打开脚本", "", 0);
+                    UI.PopupMenuSetOnClick(_fileMenuPopupId, _contextMenuClickCallback);
                 }
-                UI.PopupMenuSetOnClick(_contextMenuId, _contextMenuClickCallback);
-                UI.PopupMenuShow(_contextMenuId, x, y);
-                return;
+                _contextMenuId = _fileMenuPopupId;
             }
-
-            // Show entity context menu if this is an entity node
-            if (entityId != 0)
+            else if (entityId != 0 && _gameScene != null && _gameScene.GetGameState() == GameState.Editing)
             {
-                _contextMenuId = UI.CreatePopupMenu(0);
-                UI.PopupMenuAddItem(_contextMenuId, "Delete Entity", "", 0);
-                UI.PopupMenuAddSeparator(_contextMenuId);
-                UI.PopupMenuAddItem(_contextMenuId, "设为选中实体的子级", "", 1);
-                UI.PopupMenuAddItem(_contextMenuId, "脱离父级", "", 2);
-                _contextMenuTargetNodeId = widgetId;
-                _contextMenuTargetEntityId = entityId;
-                
-                if (_contextMenuClickCallback == null)
+                if (_entityMenuId == 0)
                 {
-                    _contextMenuClickCallback = new UI.PopupMenuClickCallbackDelegate(OnContextMenuClick);
+                    _entityMenuId = UI.CreatePopupMenu(0);
+                    UI.PopupMenuAddItem(_entityMenuId, "删除实体…", "Delete", 0);
+                    UI.PopupMenuAddSeparator(_entityMenuId);
+                    UI.PopupMenuAddItem(_entityMenuId, "设为选中实体的子级", "", 1);
+                    UI.PopupMenuAddItem(_entityMenuId, "脱离父级", "", 2);
+                    UI.PopupMenuSetOnClick(_entityMenuId, _contextMenuClickCallback);
                 }
-                UI.PopupMenuSetOnClick(_contextMenuId, _contextMenuClickCallback);
-                UI.PopupMenuShow(_contextMenuId, x, y);
+                _contextMenuId = _entityMenuId;
             }
+            if (_contextMenuId == 0) return;
+            _contextMenuTargetNodeId = widgetId;
+            _contextMenuTargetEntityId = entityId;
+            UI.PopupMenuShow(_contextMenuId, x, y);
         }
 
         private static void OnContextMenuClick(ulong popupMenuId, int actionId)
         {
-            if (actionId == 0) // Delete
+            if (popupMenuId == 0 || popupMenuId != _contextMenuId) return;
+            ulong node = _contextMenuTargetNodeId;
+            ulong target = _contextMenuTargetEntityId;
+            CloseTreeMenu();
+            if (popupMenuId == _fileMenuPopupId)
             {
-                if (_contextMenuTargetEntityId != 0)
-                {
-                    // 与 Delete 键保持一致：先选中目标实体，再弹出确认对话框。
-                    if (_gameScene != null)
-                    {
-                        _selectedEntityId = _contextMenuTargetEntityId;
-                        _gameScene.SelectEntity(_contextMenuTargetEntityId);
-                        UpdatePropertiesPanel(_contextMenuTargetEntityId);
-                        ShowDeleteConfirmDialog();
-                    }
-                }
-                else if (_fileItemPaths.ContainsKey(_contextMenuTargetNodeId))
-                {
-                    // Delete file node from tree
-                    string filePath;
-                    if (_fileItemPaths.TryGetValue(_contextMenuTargetNodeId, out filePath))
-                    {
-                        _fileItemPaths.Remove(_contextMenuTargetNodeId);
-                        UI.TreeViewRemoveNode(_projectTreeViewId, _contextMenuTargetNodeId);
-                    }
-                }
+                if (actionId == 0 && IsFileNode(node)) OnTreeNodeSelect(node, 0);
+                return;
             }
-            else if (actionId == 1)
+            if (_gameScene == null || _deleteConfirmDialogId != 0 || target == 0
+                || _gameScene.GetGameState() != GameState.Editing || EntityForNode(node) != target) return;
+
+            if (actionId == 0)
             {
-                // 将右键目标设为当前选中实体的子级。
-                if (_gameScene != null && _contextMenuTargetEntityId != 0 && _selectedEntityId != 0
-                    && _contextMenuTargetEntityId != _selectedEntityId)
+                // 右键点选区外的对象时只能删除该对象，点选区内则保留整组选区。
+                if (!_selectedEntityIds.Contains(target))
                 {
-                    CaptureUndoSnapshot();
-                    _gameScene.SetParent(_contextMenuTargetEntityId, _selectedEntityId);
-                    RefreshEntityTree();
-                    if (_gameScene.GetParent(_contextMenuTargetEntityId) == _selectedEntityId)
-                    {
-                        _statusItem.Text = "已设置父子层级";
-                    }
-                    else
-                    {
-                        _statusItem.Text = "层级设置失败（不能形成循环）";
-                    }
+                    SelectEntity(target);
+                    _selectionAnchorEntityId = target;
                 }
+                ShowDeleteConfirmDialog();
             }
+            else if (actionId == 1 && _selectedEntityId != 0)
+                SetHierarchyParent(target, _selectedEntityId);
             else if (actionId == 2)
-            {
-                // 从父级脱离，回到根层级。
-                if (_gameScene != null && _contextMenuTargetEntityId != 0)
-                {
-                    CaptureUndoSnapshot();
-                    _gameScene.SetParent(_contextMenuTargetEntityId, 0);
-                    RefreshEntityTree();
-                    _statusItem.Text = "已脱离父级";
-                }
-            }
-            UI.PopupMenuHide(popupMenuId);
+                SetHierarchyParent(target, 0);
         }
 
         private static void AssignMaterial(ulong entityId, string materialName)
@@ -1451,6 +1388,13 @@ namespace Hezhou
             var currentState = _gameScene.GetGameState();
             if (currentState == GameState.Editing)
             {
+                string snapshot = UI.SceneSnapshotJson(_gameScene.ScenePtr);
+                if (string.IsNullOrEmpty(snapshot))
+                {
+                    if (_statusItem != null) _statusItem.Text = "无法备份当前场景，已取消运行";
+                    return;
+                }
+                _playSnapshot = new HistoryEntry(snapshot, "试玩");
                 _savedCameraX = _cameraX;
                 _savedCameraY = _cameraY;
                 _savedCameraZ = _cameraZ;
@@ -1459,7 +1403,7 @@ namespace Hezhou
                 _gameScene.SetGameState(GameState.Running);
                 UI.SetRendererGameState(1);
                 UI.SetPreviewWindowEditMode(_previewWindowId, false);
-                UI.SetText(_runButtonId, "编辑");
+                UI.SetText(_runButtonId, "停止");
                 LayoutToolbar();
                 UI.SetText(_pauseButtonId, "暂停");
                 // Set preview border blue for Running
@@ -1468,26 +1412,36 @@ namespace Hezhou
             }
             else if (currentState == GameState.Running || currentState == GameState.Paused)
             {
-                _gameScene.SetGameState(GameState.Editing);
-                UI.SetRendererGameState(0);
-                UI.SetPreviewWindowEditMode(_previewWindowId, true);
-                UI.SetText(_runButtonId, "运行");
-                LayoutToolbar();
-                // Reset preview border to default
-                UI.ThemeSetBackground(_previewWindowId, ThemeRole.Canvas);
-                _cameraX = _savedCameraX;
-                _cameraY = _savedCameraY;
-                _cameraZ = _savedCameraZ;
-                _cameraYaw = _savedCameraYaw;
-                _cameraPitch = _savedCameraPitch;
-                _keyLeftPressed = false;
-                _keyRightPressed = false;
-                _keyUpPressed = false;
-                _keyDownPressed = false;
-                _statusItem.Text = "状态: 就绪";
+                StopPlay();
             }
         }
-        
+
+        private static void StopPlay()
+        {
+            if (_playSnapshot != null && !RestoreSceneSnapshot(_playSnapshot))
+            {
+                if (_statusItem != null) _statusItem.Text = "恢复编辑场景失败，请重试停止";
+                return;
+            }
+            _playSnapshot = null;
+            _gameScene.SetGameState(GameState.Editing);
+            UI.SetRendererGameState(0);
+            UI.SetPreviewWindowEditMode(_previewWindowId, true);
+            UI.SetPreviewWindowSelected(_previewWindowId, false);
+            UI.SetText(_runButtonId, "运行");
+            UI.SetText(_pauseButtonId, "暂停");
+            LayoutToolbar();
+            UI.ThemeSetBackground(_previewWindowId, ThemeRole.Canvas);
+            _cameraX = _savedCameraX;
+            _cameraY = _savedCameraY;
+            _cameraZ = _savedCameraZ;
+            _cameraYaw = _savedCameraYaw;
+            _cameraPitch = _savedCameraPitch;
+            _keyLeftPressed = _keyRightPressed = _keyUpPressed = _keyDownPressed = false;
+            UI.SetCameraParams(_cameraYaw, _cameraPitch, _cameraX, _cameraY, _cameraZ);
+            _statusItem.Text = "已恢复编辑场景";
+        }
+
         private static void OnToggleEditorClick(ulong widgetId)
         {
             if (_isTransitioning) return;
@@ -1673,6 +1627,7 @@ namespace Hezhou
         {
             try
             {
+                if (!CanLeaveScript()) return;
                 string content = File.ReadAllText(filePath);
                 string fileName = Path.GetFileName(filePath);
                 
@@ -1685,10 +1640,13 @@ namespace Hezhou
                 if (_scriptTextEditId != 0)
                 {
                     UI.TextEditSetText(_scriptTextEditId, content);
+                    _scriptFilePath = Path.GetFullPath(filePath);
+                    _scriptLoadedText = UI.TextEditGetText(_scriptTextEditId);
+                    _scriptDiskText = content;
                     
                     if (_scriptEditorLabel != null)
                     {
-                        _scriptEditorLabel.Text = "Script Editor - " + fileName;
+                        _scriptEditorLabel.Text = "脚本编辑器 · " + fileName;
                     }
                 }
                 else
@@ -1714,7 +1672,7 @@ namespace Hezhou
                 UI.TreeViewRemoveNode(tree, node);
             nodes.Clear();
 
-            var files = new List<string>(_availableScripts);
+            var files = new List<string>(_scriptFiles);
             files.Sort(StringComparer.OrdinalIgnoreCase);
             foreach (string file in files)
             {
@@ -1723,25 +1681,32 @@ namespace Hezhou
                 ulong id = UI.TreeViewAddNode(tree, parent, file, 0, false);
                 if (id == 0) continue;
                 UI.TreeNodeSetIcon(id, IconId.File);
-                nodes[id] = Path.Combine("scripts", file);
+                nodes[id] = Path.Combine(ProjectScripts, file);
             }
         }
 
         private static void ScanScripts()
         {
             _availableScripts.Clear();
+            _scriptFiles.Clear();
+            foreach (var type in _scriptTypeRegistry.Keys)
+            {
+                if (_compiledProject == ProjectRoot || type == "RotatingEntity" || type == "RotationScript")
+                    _availableScripts.Add(type + ".cs");
+            }
+            _availableScripts.Sort(StringComparer.Ordinal);
             
             try
             {
-                if (Directory.Exists("scripts"))
+                if (Directory.Exists(ProjectScripts))
                 {
-                    string[] files = Directory.GetFiles("scripts", "*.cs");
+                    string[] files = Directory.GetFiles(ProjectScripts, "*.cs");
                     foreach (string file in files)
                     {
                         string fileName = Path.GetFileName(file);
                         if (fileName != "UI.cs" && fileName != "DFX.cs" && fileName != "EditorScript.cs")
                         {
-                            _availableScripts.Add(fileName);
+                            _scriptFiles.Add(fileName);
                         }
                     }
                 }
@@ -1765,22 +1730,16 @@ namespace Hezhou
         
         private static void OnBindScriptClick(ulong widgetId)
         {
-            Log.Info("Editor", "[OnBindScriptClick] _selectedEntityId=" + _selectedEntityId + ", _gameScene=" + (_gameScene != null ? "ptr=" + _gameScene.ScenePtr.ToInt64() : "null") + ", _sourceFilesModified=" + _sourceFilesModified);
-            if (_selectedEntityId == 0 || _gameScene == null)
+            if (!CanChangeDocument() || _selectedEntityId == 0) return;
+            if (_selectedScriptIndex < 0 || _selectedScriptIndex >= _availableScripts.Count)
             {
-                Log.Error("Editor", "未选中Entity!");
+                _statusItem.Text = "请先编译并选择有效的脚本类型";
                 return;
             }
-            
-            if (_availableScripts.Count == 0 || _selectedScriptIndex >= _availableScripts.Count)
-            {
-                Log.Error("Editor", "无可用脚本!");
-                return;
-            }
-
             string scriptName = _availableScripts[_selectedScriptIndex];
             string scriptPath = "scripts/" + scriptName;
             string className = Path.GetFileNameWithoutExtension(scriptName);
+            if (!_scriptTypeRegistry.TryGetValue(className, out Type scriptType)) return;
 
             // 重复绑定检查
             int existingCount = _gameScene.GetScriptBindingCount(_selectedEntityId);
@@ -1793,35 +1752,31 @@ namespace Hezhou
                 }
             }
 
-            CaptureUndoSnapshot("绑定脚本 " + className);
-
-            // 关键：binding 必须在 hot reload 之前写入 Rust Scene。
-            // 旧实现只保存 pending 字段再 reload，而 reload 会重建 C# assembly，
-            // pending 静态字段被重置为 0，导致“点击绑定没反应”。
-            _gameScene.AttachScriptBinding(_selectedEntityId, scriptPath, className);
-
-            // 立即创建 C# 实例并刷新 UI，不再依赖 hot reload 的 pending 状态。
-            // pending 字段会在 Initialize 重建 assembly 时丢失，导致“点击没反应”。
-            int bindingIndex = _gameScene.GetScriptBindingCount(_selectedEntityId) - 1;
-            Type scriptType;
-            if (_scriptTypeRegistry.TryGetValue(className, out scriptType) && scriptType != null)
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            IntPtr instance;
+            try
             {
-                MethodInfo setScenePtr = scriptType.GetMethod("SetScenePtr",
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                if (setScenePtr != null) setScenePtr.Invoke(null, new object[] { _gameScene.ScenePtr });
-
-                MethodInfo createInstance = scriptType.GetMethod("CreateInstance",
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                if (createInstance != null)
-                {
-                    IntPtr instancePtr = (IntPtr)createInstance.Invoke(null, null);
-                    UI.SceneSetScriptBindingInstanceId(
-                        _gameScene.ScenePtr,
-                        _selectedEntityId,
-                        (ulong)bindingIndex,
-                        (ulong)instancePtr.ToInt64());
-                }
+                var setScene = scriptType.GetMethod("SetScenePtr", flags, null, new[] { typeof(IntPtr) }, null);
+                if (setScene != null) setScene.Invoke(null, new object[] { _gameScene.ScenePtr });
+                instance = (IntPtr)scriptType.GetMethod("CreateInstance", flags, null, Type.EmptyTypes, null).Invoke(null, null);
+                if (instance == IntPtr.Zero) throw new InvalidOperationException("实例 ID 为 0");
             }
+            catch (Exception ex)
+            {
+                _statusItem.Text = className + " 实例化失败";
+                Log.Error("Editor", _statusItem.Text + " " + ex);
+                return;
+            }
+            CaptureUndoSnapshot("绑定脚本 " + className);
+            _gameScene.AttachScriptBinding(_selectedEntityId, scriptPath, className);
+            if (_gameScene.GetScriptBindingCount(_selectedEntityId) != existingCount + 1)
+            {
+                scriptType.GetMethod("DestroyInstance", flags).Invoke(null, new object[] { instance });
+                _statusItem.Text = "无法添加脚本绑定";
+                return;
+            }
+            UI.SceneSetScriptBindingInstanceId(_gameScene.ScenePtr, _selectedEntityId,
+                (ulong)existingCount, (ulong)instance.ToInt64());
 
             _propertiesDirty = true;
             _lastScriptBindingCount = -1;
@@ -1855,6 +1810,7 @@ namespace Hezhou
             
             if (_removeScriptBtnIndices.TryGetValue(widgetId, out int index))
             {
+                CaptureUndoSnapshot("解绑脚本");
                 // 销毁C#脚本实例（如果已注册且有有效instance_id）
                 var info = _gameScene.GetScriptBindingInfo(_selectedEntityId, index);
                 if (_scriptTypeRegistry.TryGetValue(info.ClassName, out Type scriptType))
@@ -1881,7 +1837,6 @@ namespace Hezhou
                     }
                 }
                 
-                CaptureUndoSnapshot();
                 _gameScene.RemoveScriptBinding(_selectedEntityId, index);
                 
                 // 强制刷新属性面板 — 必须设_propertiesDirty=true才能绕过UpdatePropertiesPanel自身的缓存检查
@@ -1893,70 +1848,52 @@ namespace Hezhou
         
         // === 热重载属性值保存/恢复机制 ===
 
-        private static void SaveAllScriptPropertyValues()
+        // 面板只显示当前选中实体。按实际的场景绑定取值，不能用旧面板或实例 ID 恢复。
+        private static ScriptValues CaptureScriptValues()
         {
-            if (_gameScene == null) return;
-            if (_scriptPropertyInfoMap.Count == 0) return;
-
-            try
+            var values = new ScriptValues();
+            if (_gameScene == null) return values;
+            var fields = new Dictionary<Type, ScriptPropertyDescriptor[]>();
+            int count = _gameScene.GetEntityCount();
+            for (int i = 0; i < count; i++)
             {
-                // 清空内存存储
-                _savedScriptPropertyValues.Clear();
-
-                // 遍历_scriptPropertyInfoMap → 读取runtime值 → 保存到_savedScriptPropertyValues
-                // mcs兼容: 用foreach遍历Dictionary(避免Dictionary<K,V>.Enumerator)
-                foreach (KeyValuePair<ulong, ScriptPropertyInfo> entry in _scriptPropertyInfoMap)
+                ulong entity = _gameScene.GetEntityId(i);
+                int bindings = _gameScene.GetScriptBindingCount(entity);
+                for (int b = 0; b < bindings; b++)
                 {
-                    ulong mainWidgetId = entry.Key;
-                    ScriptPropertyInfo propInfo = entry.Value;
-
-                    // 如果instanceId==0(尚未创建C#实例)，跳过(无法读取runtime值)
-                    if (propInfo.InstanceId == 0) continue;
-
-                    // 获取scriptType — 如果未注册类型，跳过
-                    if (!_scriptTypeRegistry.TryGetValue(propInfo.ClassName, out Type scriptType)) continue;
-                    if (scriptType == null) continue;
-
-                    IntPtr instancePtr = new IntPtr(propInfo.InstanceId);
-                    if (instancePtr == IntPtr.Zero) continue;
-
-                    // 用ScriptEntityHelper.GetFieldValue读取runtime值
-                    float runtimeValue = HezhouScripts.ScriptEntityHelper.GetFieldValue(instancePtr, propInfo.PropertyName, scriptType);
-
-                    SavedScriptPropertyValue saved = new SavedScriptPropertyValue();
-                    saved.EntityId = propInfo.EntityId;
-                    saved.BindingIndex = propInfo.BindingIndex;
-                    saved.ClassName = propInfo.ClassName;
-                    saved.PropertyName = propInfo.PropertyName;
-                    saved.RuntimeValue = runtimeValue;
-                    saved.MainWidgetId = mainWidgetId;
-                    _savedScriptPropertyValues.Add(saved);
+                    ulong id = UI.SceneGetScriptBindingInstanceId(_gameScene.ScenePtr, entity, (ulong)b);
+                    if (id == 0) continue;
+                    string name = _gameScene.GetScriptBindingInfo(entity, b).ClassName;
+                    Type type;
+                    if (!_scriptTypeRegistry.TryGetValue(name, out type) || type == null) continue;
+                    ScriptPropertyDescriptor[] properties;
+                    if (!fields.TryGetValue(type, out properties))
+                    {
+                        properties = HezhouScripts.ScriptEntityHelper.ReflectProperties(type);
+                        fields.Add(type, properties);
+                    }
+                    foreach (var property in properties)
+                    {
+                        if (property.Type != 0) continue;
+                        float value = HezhouScripts.ScriptEntityHelper.GetFieldValue(
+                            new IntPtr((long)id), property.Name, type);
+                        values[Tuple.Create(entity, b, name, property.Name)] = value;
+                    }
                 }
-
-                // 写入临时文件 — 格式: entityId|bindingIndex|className|propertyName|runtimeValue|mainWidgetId
-                // mcs兼容: 使用StringWriter逐行写入(不使用LINQ)
-                string tempFile = ".hezhou_hotreload_property";
-                StringWriter writer = new StringWriter();
-                for (int i = 0; i < _savedScriptPropertyValues.Count; i++)
-                {
-                    SavedScriptPropertyValue sv = _savedScriptPropertyValues[i];
-                    writer.WriteLine(sv.EntityId + "|" + sv.BindingIndex + "|" + sv.ClassName + "|" + sv.PropertyName + "|" + sv.RuntimeValue + "|" + sv.MainWidgetId);
-                }
-                File.WriteAllText(tempFile, writer.ToString());
-                writer.Close();
-
-                Log.Info("Editor", "保存脚本属性值: " + _savedScriptPropertyValues.Count + " 条记录 → " + tempFile);
             }
-            catch (Exception ex)
-            {
-                Log.Error("Editor", "SaveAllScriptPropertyValues失败: " + ex.Message);
-                // 保存失败时删除临时文件+清空内存
-                try { File.Delete(".hezhou_hotreload_property"); } catch {}
-                _savedScriptPropertyValues.Clear();
-            }
+            return values;
         }
 
-        private static void RecreateAllScriptInstances()
+        // MonoUIExecutor 卸载程序集时保留 AppDomain。只在域内交接系统类型，
+        // 避免旧程序集对象、文件系统权限、语言环境与其他编辑器进程的影响。
+        private const string ReloadValuesKey = "Hezhou.Editor.ExposedFields.v1";
+
+        private static void SaveAllScriptPropertyValues()
+        {
+            AppDomain.CurrentDomain.SetData(ReloadValuesKey, CaptureScriptValues());
+        }
+
+        private static void RecreateAllScriptInstances(ScriptValues values = null, bool reloaded = false)
         {
             if (_gameScene == null) return;
 
@@ -1998,11 +1935,24 @@ namespace Hezhou
                         for (int id = 0; id < initDescs.Length; id++)
                         {
                             ExposeConfigValues csCfg = ReadExposeConfigFromCsFile(info.ClassName, initDescs[id].Name);
-                            float csInitial = csCfg.HasInitial ? csCfg.Initial : initDescs[id].Initial;
-                            HezhouScripts.ScriptEntityHelper.SetFieldValue(instancePtr, initDescs[id].Name, csInitial, scriptType);
+                            var field = initDescs[id];
+                            float value = csCfg.HasInitial ? csCfg.Initial : field.Initial;
+                            float previous;
+                            if (values != null && values.TryGetValue(
+                                Tuple.Create(eid, b, info.ClassName, field.Name), out previous))
+                            {
+                                value = previous;
+                                if (reloaded)
+                                {
+                                    float min = csCfg.HasMin ? csCfg.Min : field.Min;
+                                    float max = csCfg.HasMax ? csCfg.Max : field.Max;
+                                    if (min <= max) value = Math.Max(min, Math.Min(max, value));
+                                }
+                            }
+                            HezhouScripts.ScriptEntityHelper.SetFieldValue(instancePtr, field.Name, value, scriptType);
                         }
 
-                        Log.Info("Editor", "热重载后重建实例: className=" + info.ClassName + ", entityId=" + eid + ", bindingIndex=" + b + ", instanceId=" + newInstanceId);
+                        Log.Info("Editor", "重建实例: className=" + info.ClassName + ", entityId=" + eid + ", bindingIndex=" + b + ", instanceId=" + newInstanceId);
                     }
                 }
             }
@@ -2010,183 +1960,29 @@ namespace Hezhou
 
         private static void RestoreAllScriptPropertyValues()
         {
-            if (_gameScene == null) return;
-
-            // Bug2 fix: 设置flag阻止InputFieldSetText触发的onChange回调写回.cs文件
+            var domain = AppDomain.CurrentDomain;
+            var values = domain.GetData(ReloadValuesKey) as ScriptValues;
+            domain.SetData(ReloadValuesKey, null);
             _isRestoringPropertyValues = true;
-
-            string tempFile = ".hezhou_hotreload_property";
-
             try
             {
-                // 从临时文件读取_savedScriptPropertyValues
-                // 格式: entityId|bindingIndex|className|propertyName|runtimeValue|mainWidgetId
-                _savedScriptPropertyValues.Clear();
-
-                if (File.Exists(tempFile))
-                {
-                    string[] lines = File.ReadAllLines(tempFile);
-                    for (int i = 0; i < lines.Length; i++)
-                    {
-                        string line = lines[i];
-                        if (string.IsNullOrEmpty(line)) continue;
-
-                        string[] parts = line.Split('|');
-                        if (parts.Length < 6) continue;
-
-                        SavedScriptPropertyValue sv = new SavedScriptPropertyValue();
-                        sv.EntityId = ulong.Parse(parts[0]);
-                        sv.BindingIndex = int.Parse(parts[1]);
-                        sv.ClassName = parts[2];
-                        sv.PropertyName = parts[3];
-                        sv.RuntimeValue = float.Parse(parts[4]);
-                        sv.MainWidgetId = ulong.Parse(parts[5]);
-                        _savedScriptPropertyValues.Add(sv);
-                    }
-                }
-
-                if (_savedScriptPropertyValues.Count == 0)
-                {
-                    Log.Info("Editor", "无保存的属性值，跳过恢复");
-                    // 删除临时文件 — 确保无残留
-                    try { File.Delete(tempFile); } catch {}
-                    // Bug2 fix: 必须在return前清除flag，否则_isRestoringPropertyValues卡在true
-                    _isRestoringPropertyValues = false;
-                    return;
-                }
-
-                int restoredCount = 0;
-
-                for (int i = 0; i < _savedScriptPropertyValues.Count; i++)
-                {
-                    try
-                    {
-                        SavedScriptPropertyValue savedValue = _savedScriptPropertyValues[i];
-
-                        // 获取当前instanceId（已被RecreateAllScriptInstances重建）
-                        ulong instId = UI.SceneGetScriptBindingInstanceId(_gameScene.ScenePtr, savedValue.EntityId, (ulong)savedValue.BindingIndex);
-                        if (instId == 0) continue; // 尚未创建C#实例 → 跳过
-
-                        if (!_scriptTypeRegistry.TryGetValue(savedValue.ClassName, out Type scriptType)) continue;
-                        if (scriptType == null) continue; // scriptType为null → 跳过
-
-                        IntPtr instancePtr = new IntPtr((long)instId);
-                        if (instancePtr == IntPtr.Zero) continue; // instancePtr为Zero → 跳过
-
-                        // 从新assembly的descriptor读取config值(Min/Max/Step/Initial)
-                        ScriptPropertyDescriptor[] descriptors = HezhouScripts.ScriptEntityHelper.ReflectProperties(scriptType);
-                        ScriptPropertyDescriptor descriptor = new ScriptPropertyDescriptor();
-                        bool foundDescriptor = false;
-                        for (int d = 0; d < descriptors.Length; d++)
-                        {
-                            if (descriptors[d].Name == savedValue.PropertyName)
-                            {
-                                descriptor = descriptors[d];
-                                foundDescriptor = true;
-                                break;
-                            }
-                        }
-                        if (!foundDescriptor) continue; // 找不到descriptor → 跳过
-
-                        // 从.cs文件读取config值（覆盖stale descriptor，因为Mono缓存导致descriptor可能是旧值）
-                        ExposeConfigValues csConfig = ReadExposeConfigFromCsFile(savedValue.ClassName, savedValue.PropertyName);
-                        float effectiveMin = csConfig.HasMin ? csConfig.Min : descriptor.Min;
-                        float effectiveMax = csConfig.HasMax ? csConfig.Max : descriptor.Max;
-                        float effectiveStep = csConfig.HasStep ? csConfig.Step : descriptor.Step;
-                        float effectiveInitial = csConfig.HasInitial ? csConfig.Initial : descriptor.Initial;
-
-                        // clamp越界: runtime值不能超出新.cs的Min/Max范围
-                        float clampedValue = savedValue.RuntimeValue;
-                        if (clampedValue > effectiveMax) clampedValue = effectiveMax;
-                        if (clampedValue < effectiveMin) clampedValue = effectiveMin;
-
-                        // 恢复runtime值到新实例
-                        HezhouScripts.ScriptEntityHelper.SetFieldValue(instancePtr, savedValue.PropertyName, clampedValue, scriptType);
-                        restoredCount++;
-
-                        // 通过MainWidgetId直接查找propInfo
-                        if (!_scriptPropertyInfoMap.TryGetValue(savedValue.MainWidgetId, out ScriptPropertyInfo propInfo)) continue;
-
-                        // 先恢复取值范围，再设置数值，避免按上次的范围截断。
-                        if (propInfo.WidgetType == "slider")
-                        {
-                            UI.SliderSetRange(propInfo.MainWidgetId, effectiveMin, effectiveMax);
-                            UI.SliderSetStep(propInfo.MainWidgetId, effectiveStep);
-                            SetScriptSliderValue(propInfo, clampedValue);
-                        }
-                        else
-                        {
-                            UI.InputFieldSetText(propInfo.MainWidgetId, clampedValue.ToString(CultureInfo.InvariantCulture));
-                        }
-
-                        // 更新Min/Max/Step/Initial输入框（从.cs文件读取）
-                        UI.InputFieldSetText(propInfo.MinInputId, effectiveMin.ToString(CultureInfo.InvariantCulture));
-                        UI.InputFieldSetText(propInfo.MaxInputId, effectiveMax.ToString(CultureInfo.InvariantCulture));
-                        UI.InputFieldSetText(propInfo.StepInputId, effectiveStep.ToString(CultureInfo.InvariantCulture));
-                        UI.InputFieldSetText(propInfo.InitialInputId, effectiveInitial.ToString(CultureInfo.InvariantCulture));
-
-                        // 更新propInfo的config值和InstanceId
-                        propInfo.CurrentMin = effectiveMin;
-                        propInfo.CurrentMax = effectiveMax;
-                        propInfo.CurrentStep = effectiveStep;
-                        propInfo.CurrentInitial = effectiveInitial;
-                        propInfo.InstanceId = (long)instId;
-
-                        // struct值类型 → 重新赋值回字典
-                        _scriptPropertyInfoMap[savedValue.MainWidgetId] = propInfo;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error("Editor", "恢复单个属性值失败: " + ex.Message);
-                    }
-                }
-
-                // 清空内存存储
-                _savedScriptPropertyValues.Clear();
-
-                // 删除临时文件 — 确保无残留
-                try { File.Delete(tempFile); } catch {}
-
-                // 重建属性面板（新descriptor值需要更新UI）
+                RecreateAllScriptInstances(values, true);
                 _lastScriptBindingCount = -1;
                 _propertiesDirty = true;
-
-                Log.Info("Editor", "恢复脚本属性值: " + restoredCount + " 条记录");
             }
-            catch (Exception ex)
+            finally
             {
-                Log.Error("Editor", "RestoreAllScriptPropertyValues失败: " + ex.Message);
-                // 恢复失败时删除临时文件+清空内存
-                try { File.Delete(tempFile); } catch {}
-                _savedScriptPropertyValues.Clear();
+                _isRestoringPropertyValues = false;
             }
-            
-            // Bug2 fix: 清除flag，后续onChange回调正常执行
-            _isRestoringPropertyValues = false;
         }
 
         private static void OnHotReloadComplete()
         {
             Log.Info("Editor", "[OnHotReloadComplete] _gameScene=" + (_gameScene != null ? "ptr=" + _gameScene.ScenePtr.ToInt64() + ",entityCount=" + _gameScene.GetEntityCount() : "null") + ", _pendingBindEntityId=" + _pendingBindEntityId + ", _selectedEntityId=" + _selectedEntityId);
-            ScanScripts();
-            RefreshScriptFiles(_assetScriptTreeId, _assetScriptRootId, _assetScriptNodes, "");
-            RefreshScriptFiles(_projectTreeViewId, _scriptsNodeId, _projectScriptNodes, _projectSearchQuery);
-            if (_projectTreeViewId != 0) UpdateProjectResults();
-            
-            if (_scriptDropdownId != 0)
-            {
-                string[] scriptOptions = _availableScripts.Count > 0 ? _availableScripts.ToArray() : new string[] { "无可用脚本" };
-                UI.DropdownSetOptions(_scriptDropdownId, scriptOptions);
-            }
-            
-            // ★ 无论是否pending bind，都要重建所有现有binding的C#实例并恢复属性值
-            RecreateAllScriptInstances();
+            RefreshProjectScripts();
+
             RestoreAllScriptPropertyValues();
-            
-            // 重建属性面板（新descriptor值需要更新UI）
-            _lastScriptBindingCount = -1;
-            _propertiesDirty = true;
-            
+
             // Bug4 fix: 如果有pending bind，在hot reload完成后执行绑定
             if (_pendingBindEntityId != 0)
             {
@@ -2323,11 +2119,14 @@ namespace Hezhou
         
         private static void OnNewScriptClick(ulong widgetId)
         {
+            if (!CanLeaveScript()) return;
+            ResetScriptDocument();
             ShowScriptEditor();
         }
 
         private static void OnHotReloadClick(ulong widgetId)
         {
+            if (!CanChangeDocument()) return;
             if (_statusItem != null)
             {
                 _statusItem.Text = "正在保存脚本...";
@@ -2337,12 +2136,7 @@ namespace Hezhou
             {
                 try
                 {
-                    string scriptContent = UI.TextEditGetText(_scriptTextEditId);
-                    string scriptPath = "scripts/bin/Mono/EditorScript.cs";
-                    
-                    System.IO.Directory.CreateDirectory("scripts/bin/Mono");
-                    System.IO.File.WriteAllText(scriptPath, scriptContent);
-                    
+                    if (!SaveScriptDocument()) return;
                     UI.SetStatusText("正在热更新脚本...");
                     SaveAllScriptPropertyValues();
                     UI.TriggerHotReload();
@@ -2370,46 +2164,79 @@ namespace Hezhou
 
         private static void ShowDeleteConfirmDialog()
         {
-            ulong rootId = UI.GetRootId();
-            float dialogWidth = 300f;
-            float dialogHeight = 150f;
-            
-            _deleteConfirmDialogId = UI.CreateDialog(rootId, "确认删除?", dialogWidth, dialogHeight);
-            UI.DialogSetOnResult(_deleteConfirmDialogId, _deleteConfirmDialogResultCallback);
-            
-            ulong contentId = UI.CreateVStack(_deleteConfirmDialogId, 10f);
-            int deleteCount = GetSelectedEntityIdsForEdit().Count;
-            string prompt = deleteCount > 1
-                ? "确定要删除选中的 " + deleteCount + " 个Entity吗?"
-                : "确定要删除选中的Entity吗?";
-            UI.CreateLabel(contentId, dialogWidth - 40f, 30f, prompt);
-            UI.DialogSetContent(_deleteConfirmDialogId, contentId);
-            UI.DialogAddButton(_deleteConfirmDialogId, "确认", 1);
-            UI.DialogAddButton(_deleteConfirmDialogId, "取消", 0);
-            UI.DialogShow(_deleteConfirmDialogId);
+            if (_deleteConfirmDialogId != 0 || _gameScene == null
+                || _gameScene.GetGameState() != GameState.Editing) return;
+
+            ulong[] targets = GetSelectedEntityIdsForEdit().ToArray();
+            if (targets.Length == 0) return;
+            const float width = 370f;
+            ulong dialog = UI.CreateDialog(UI.GetRootId(), "删除实体", width, 170f);
+            if (dialog == 0) return;
+            _deleteConfirmDialogId = dialog;
+            _deleteTargets = targets;
+            UI.DialogSetOnResult(dialog, _deleteConfirmDialogResultCallback);
+            ulong content = UI.CreateVStack(dialog, 4f);
+            string first = UI.SceneGetEntityName(_gameScene.ScenePtr, targets[0]);
+            string prompt = targets.Length == 1
+                ? "确定删除以下实体吗？"
+                : "确定删除以下实体及其余 " + (targets.Length - 1) + " 个选中实体吗？";
+            UI.CreateLabel(content, width - 40f, 26f, prompt);
+            UI.CreateLabel(content, width - 40f, 26f, "#" + targets[0] + "   " + first);
+            UI.DialogSetContent(dialog, content);
+            UI.DialogAddButton(dialog, "删除", 1);
+            UI.DialogAddButton(dialog, "取消", 0);
+            UI.DialogShow(dialog);
         }
-        
+
+        // 所有场景替换路径都会取消旧对话框，避免跨场景复用同一数字 ID。
+        private static void CancelPendingDelete()
+        {
+            if (_deleteConfirmDialogId == 0) return;
+            ulong dialog = _deleteConfirmDialogId;
+            _deleteConfirmDialogId = 0;
+            _deleteTargets = null;
+            UI.DialogHide(dialog);
+            UI.RemoveWidget(dialog);
+        }
+
         private static void OnDeleteConfirmDialogResult(ulong dialogId, int result)
         {
-            UI.DialogHide(_deleteConfirmDialogId);
-            
-            if (result == 1 && _selectedEntityId != 0 && _gameScene != null)
+            if (dialogId == 0 || dialogId != _deleteConfirmDialogId) return;
+            ulong[] targets = _deleteTargets;
+            CancelPendingDelete();
+            if (result != 1 || _gameScene == null || _gameScene.GetGameState() != GameState.Editing) return;
+
+            var live = new HashSet<ulong>(_gameScene.EntityIds());
+            foreach (ulong id in targets)
             {
-                List<ulong> targets = GetSelectedEntityIdsForEdit();
-                CaptureUndoSnapshot();
-                for (int i = 0; i < targets.Count; i++)
+                if (id == 0 || !live.Remove(id))
                 {
-                    _gameScene.RemoveEntity(targets[i]);
+                    if (_statusItem != null) _statusItem.Text = "目标对象已变化，请重新选择";
+                    return;
                 }
-                RefreshEntityTree();
-                _gameScene.ClearSelection();
-                ClearPropertiesPanel();
-                _selectedEntityId = 0;
-                _propertiesDirty = true;
-                _lastScriptBindingCount = -1;
-                _statusItem.Text = "已删除 " + targets.Count + " 个 Entity";
-                Log.Info("Editor", "删除Entity数量: " + targets.Count);
             }
+            string snapshot = UI.SceneSnapshotJson(_gameScene.ScenePtr);
+            if (string.IsNullOrEmpty(snapshot))
+            {
+                if (_statusItem != null) _statusItem.Text = "无法保存撤销记录，已取消删除";
+                return;
+            }
+            PushUndoSnapshot(snapshot, "删除实体");
+            ReleaseScriptInstances(targets);
+            foreach (ulong id in targets) _gameScene.RemoveEntity(id);
+            _gameScene.ClearSelection();
+            ClearPropertiesPanel();
+            RefreshEntityTree();
+            _propertiesDirty = true;
+            if (_gameScene.GetEntityCount() != live.Count)
+            {
+                RecreateAllScriptInstances();
+                if (_statusItem != null) _statusItem.Text = "删除未完成，可以撤销";
+                Log.Warn("Editor", "删除后的实体数量与预期不一致");
+                return;
+            }
+            if (_statusItem != null) _statusItem.Text = "已删除 " + targets.Length + " 个实体";
+            Log.Info("Editor", "删除Entity数量: " + targets.Length);
         }
 
         // === Pause/Resume Handler ===
@@ -2450,24 +2277,50 @@ namespace Hezhou
         /// </summary>
         private static void NewScene()
         {
-            if (_gameScene == null) return;
+            if (_gameScene == null || _gameScene.GetGameState() != GameState.Editing) return;
+            string old = UI.SceneSnapshotJson(_gameScene.ScenePtr);
+            if (string.IsNullOrEmpty(old))
+            {
+                if (_statusItem != null) _statusItem.Text = "无法备份当前场景，新建已取消";
+                return;
+            }
 
-            // 新建场景也可撤销。
-            CaptureUndoSnapshot();
+            string newSlot = null;
+            if (Project.IsLoaded())
+            {
+                string root = Project.GetPath();
+                if (string.IsNullOrEmpty(root)) return;
+                string folder = Path.Combine(ProjectAssets, "scenes");
+                var used = new HashSet<string>(UI.SceneManagerNames(), StringComparer.OrdinalIgnoreCase);
+                int number = 1;
+                do
+                {
+                    string file = number == 1 ? "Untitled.scene" : "Untitled-" + number + ".scene";
+                    newSlot = Path.Combine(folder, file).Replace(Path.DirectorySeparatorChar, '/');
+                    number++;
+                } while (used.Contains(newSlot) || File.Exists(newSlot) || Directory.Exists(newSlot));
+                if (UI.SceneManagerSaveCurrent(newSlot) != 0)
+                {
+                    if (_statusItem != null) _statusItem.Text = "新场景创建失败，已保留当前场景";
+                    return;
+                }
+            }
 
-            // 场景即将整体替换，先销毁旧 C# 脚本实例，避免 Mono 侧残留。
+            var previous = new HistoryEntry(old, "新建场景");
             CleanupScriptInstancesBeforeSceneReplace();
-
+            if (newSlot != null && UI.SceneManagerSwitch(newSlot) != 0)
+            {
+                UI.SceneManagerUnload(newSlot);
+                RecreateAllScriptInstances(previous.Values);
+                if (_statusItem != null) _statusItem.Text = "切换失败，已保留当前场景";
+                return;
+            }
+            CommitUndoSnapshot(previous);
             ClearEntityNodes();
             _expandedEntityIds.Clear();
             _selectionAnchorEntityId = 0;
-
-            int count = _gameScene.GetEntityCount();
-            for (int i = count - 1; i >= 0; i--)
-            {
-                ulong eid = _gameScene.GetEntityId(i);
-                _gameScene.RemoveEntity(eid);
-            }
+            ulong[] ids = _gameScene.EntityIds();
+            for (int i = ids.Length - 1; i >= 0; i--) _gameScene.RemoveEntity(ids[i]);
 
             PopulateStarterScene();
             RefreshEntityTree();
@@ -2489,6 +2342,7 @@ namespace Hezhou
         {
             if (_gameScene == null) return false;
 
+            if (!CanChangeDocument()) return false;
             if (!Project.IsLoaded())
             {
                 _statusItem.Text = "未加载项目，请选择另存为";
@@ -2512,6 +2366,7 @@ namespace Hezhou
                 NewScene();
             }
             else if (actionId == 2) OnNewScriptClick(0);
+            else if (actionId == 4) OnNewProjectClick(0);
             else if (actionId == 3)
             {
                 // 退出: no window close API available, show message
@@ -2525,15 +2380,14 @@ namespace Hezhou
             UI.PopupMenuHide(_openMenuId);
             if (actionId == 1)
             {
-                // 打开场景: show FileBrowser dialog to select .project.json
-                ShowOpenSceneDialog();
+                ShowSceneFileDialog(1);
             }
             else if (actionId == 2)
             {
                 // 打开项目: show FileBrowser dialog, then Project.Load
                 ShowOpenProjectDialog();
             }
-            else if (actionId == 3) { }
+            else if (actionId == 3) OnProjectTool(_projectModels);
         }
         
         private static void OnSaveMenuClick(ulong widgetId, int actionId)
@@ -2543,7 +2397,11 @@ namespace Hezhou
             {
                 SaveCurrentProject();
             }
-            else if (actionId == 2) { }
+            else if (actionId == 2)
+            {
+                if (!SaveScriptDocument() || !SaveCurrentProject()) return;
+                _statusItem.Text = SaveBuildSettings() ? "全部已保存" : "场景已保存，构建设置保存失败";
+            }
             else if (actionId == 3)
             {
                 // 另存为: show FileBrowser to select save path, then Project.Save
@@ -2553,60 +2411,9 @@ namespace Hezhou
 
         // === Open/Save Dialog Methods ===
 
-        private static void ShowOpenSceneDialog()
-        {
-            ulong rootId = UI.GetRootId();
-            float dialogWidth = 500f;
-            float dialogHeight = 400f;
-            
-            _openSceneDialogId = UI.CreateDialog(rootId, "打开场景", dialogWidth, dialogHeight);
-            UI.DialogSetOnResult(_openSceneDialogId, _openSceneDialogResultCallback);
-            
-            ulong contentId = UI.CreateVStack(_openSceneDialogId, 10f);
-            UI.CreateLabel(contentId, dialogWidth - 40f, 30f, "选择 project.json 或 *.project.json:");
-            _openSceneFileBrowserId = UI.CreateFileBrowser(contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f, ".");
-            UI.FileBrowserSetFilter(_openSceneFileBrowserId, "*.json");
-            UI.DialogSetContent(_openSceneDialogId, contentId);
-            UI.DialogAddButton(_openSceneDialogId, "打开", 1);
-            UI.DialogAddButton(_openSceneDialogId, "取消", 0);
-            UI.DialogShow(_openSceneDialogId);
-        }
-        
-        private static void OnOpenSceneDialogResult(ulong dialogId, int result)
-        {
-            UI.DialogHide(_openSceneDialogId);
-            
-            if (result == 1)
-            {
-                string selectedPath = GetBrowserSelectedOrCurrent(_openSceneFileBrowserId);
-                if (!string.IsNullOrEmpty(selectedPath))
-                {
-                    // Project.Load 同时支持工程目录和直接传入 project.json / *.project.json
-                    bool success = Project.Load(selectedPath);
-                    if (success)
-                    {
-                        CleanupScriptInstancesBeforeSceneReplace();
-                        Project.SyncToScene(_gameScene.ScenePtr);
-                        RefreshSceneTreeAfterLoad();
-                        ResetUndoHistory();
-                        _statusItem.Text = "场景加载成功";
-                        Log.Info("Editor", "打开场景: " + selectedPath);
-                    }
-                    else
-                    {
-                        _statusItem.Text = "场景加载失败";
-                        Log.Error("Editor", "打开场景失败: " + selectedPath);
-                    }
-                }
-                else
-                {
-                    _statusItem.Text = "请选择 project.json 文件或工程目录";
-                }
-            }
-        }
-        
         private static void ShowOpenProjectDialog()
         {
+            if (!CanChangeDocument() || !CanLeaveScript()) return;
             ulong rootId = UI.GetRootId();
             float dialogWidth = 500f;
             float dialogHeight = 400f;
@@ -2634,13 +2441,8 @@ namespace Hezhou
                 if (!string.IsNullOrEmpty(selectedPath))
                 {
                     // Project.Load 支持工程目录和直接传入 json 文件。
-                    bool success = Project.Load(selectedPath);
-                    if (success)
+                    if (OpenProject(selectedPath))
                     {
-                        CleanupScriptInstancesBeforeSceneReplace();
-                        Project.SyncToScene(_gameScene.ScenePtr);
-                        RefreshSceneTreeAfterLoad();
-                        ResetUndoHistory();
                         _statusItem.Text = "项目加载成功: " + Project.GetName();
                         Log.Info("Editor", "打开项目: " + selectedPath);
                     }
@@ -2662,13 +2464,20 @@ namespace Hezhou
         {
             if (_gameScene == null) return;
 
+            CancelPendingDelete();
+            CloseTreeMenu();
+            ReleaseScriptInstances(_gameScene.EntityIds());
+            ClearScriptBindingUI();
+            AppDomain.CurrentDomain.SetData(ReloadValuesKey, null);
+            _propertiesDirty = true;
+        }
+
+        private static void ReleaseScriptInstances(ulong[] entities)
+        {
             int destroyed = 0;
             int failed = 0;
-            int entityCount = _gameScene.GetEntityCount();
-
-            for (int e = 0; e < entityCount; e++)
+            foreach (ulong eid in entities)
             {
-                ulong eid = _gameScene.GetEntityId(e);
                 int bindingCount = _gameScene.GetScriptBindingCount(eid);
 
                 for (int b = 0; b < bindingCount; b++)
@@ -2711,45 +2520,34 @@ namespace Hezhou
                 }
             }
 
-            // 属性面板中的脚本控件与映射也属于旧场景，下一轮选中时重建。
-            for (int i = 0; i < _scriptPropertyWidgetIds.Count; i++)
-            {
-                UI.RemoveWidget(_scriptPropertyWidgetIds[i]);
-            }
-            _scriptPropertyWidgetIds.Clear();
-            _scriptPropertyInfoMap.Clear();
-            _prevScriptPropertyValues.Clear();
-            _scriptMinMaxInitialToMainWidgetMap.Clear();
-            _prevScriptPropertyValues.Clear();
-            _savedScriptPropertyValues.Clear();
-            _scriptRowIds.Clear();
-            _removeScriptBtnIndices.Clear();
-            _scriptToggleBtnIndices.Clear();
-            _lastScriptBindingCount = -1;
-            _propertiesDirty = true;
-
-            Log.Info("Editor", "场景替换前清理脚本实例: destroyed=" + destroyed + ", failed=" + failed);
+            if (destroyed != 0 || failed != 0)
+                Log.Info("Editor", "清理脚本实例: destroyed=" + destroyed + ", failed=" + failed);
         }
 
         /// <summary>
         /// 工程/场景加载后重建实体树，并清理旧的选中态与属性面板。
         /// 加载会替换整个场景，旧的 entity id 已失效，不能继续保留在 UI 状态中。
         /// </summary>
-        private static void RefreshSceneTreeAfterLoad()
+        private static void RefreshSceneTreeAfterLoad(bool reloadProject = true, ScriptValues values = null)
         {
             if (_gameScene == null) return;
+            CancelPendingDelete();
+            CloseTreeMenu();
+            _selectionAnchorEntityId = 0;
+            RecreateAllScriptInstances(values);
+
             // 0.3 Build Settings：工程/场景加载后自动重新读取项目级设置。
-            if (_buildSettingFieldIds[0] != 0)
+            if (reloadProject && _buildSettingFieldIds[0] != 0)
             {
                 LoadBuildSettingsIntoFields();
             }
             // 0.4 包管理器：工程加载后刷新已安装列表。
-            if (_packageRegistryContainerId != 0)
+            if (reloadProject && _packageRegistryContainerId != 0)
             {
                 RefreshPackageTab();
             }
             // 0.4 声明式插件：工程加载后刷新插件启用状态。
-            if (_pluginListContainerId != 0)
+            if (reloadProject && _pluginListContainerId != 0)
             {
                 RefreshPluginTab();
             }
@@ -2770,158 +2568,59 @@ namespace Hezhou
             }
         }
 
-        private static void ShowSaveAsDialog()
-        {
-            ulong rootId = UI.GetRootId();
-            float dialogWidth = 500f;
-            float dialogHeight = 400f;
-            
-            _saveAsDialogId = UI.CreateDialog(rootId, "另存为", dialogWidth, dialogHeight);
-            UI.DialogSetOnResult(_saveAsDialogId, _saveAsDialogResultCallback);
-            
-            ulong contentId = UI.CreateVStack(_saveAsDialogId, 10f);
-            UI.CreateLabel(contentId, dialogWidth - 40f, 30f, "选择保存路径:");
-            _saveAsFileBrowserId = UI.CreateFileBrowser(contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f, ".");
-            UI.FileBrowserSetFilter(_saveAsFileBrowserId, "*.json");
-            UI.DialogSetContent(_saveAsDialogId, contentId);
-            UI.DialogAddButton(_saveAsDialogId, "保存", 1);
-            UI.DialogAddButton(_saveAsDialogId, "取消", 0);
-            UI.DialogShow(_saveAsDialogId);
-        }
-        
-        private static void OnSaveAsDialogResult(ulong dialogId, int result)
-        {
-            UI.DialogHide(_saveAsDialogId);
-            
-            if (result == 1)
-            {
-                string selectedPath = GetBrowserSelectedOrCurrent(_saveAsFileBrowserId);
-                if (!string.IsNullOrEmpty(selectedPath))
-                {
-                    // FileBrowser 选中的是目标父目录；工程会创建为 <父目录>/<工程名>/。
-                    if (!System.IO.Directory.Exists(selectedPath))
-                    {
-                        selectedPath = System.IO.Path.GetDirectoryName(selectedPath);
-                    }
-                    if (string.IsNullOrEmpty(selectedPath) || !System.IO.Directory.Exists(selectedPath))
-                    {
-                        _statusItem.Text = "另存为失败: 请选择目录";
-                        return;
-                    }
-
-                    string projectName = Project.IsLoaded() ? Project.GetName() : "";
-                    if (string.IsNullOrEmpty(projectName))
-                    {
-                        projectName = "UntitledProject";
-                    }
-
-                    bool success = UI.ProjectCreateNew(projectName, selectedPath);
-                    if (success)
-                    {
-                        Project.SyncFromScene(_gameScene.ScenePtr);
-                        success = Project.Save();
-                    }
-                    _statusItem.Text = success ? "另存为成功" : "另存为失败";
-                    Log.Info("Editor", "另存为: " + selectedPath + ", success=" + success);
-
-                    if (success && _projectItem != null)
-                    {
-                        _projectItem.Text = "项目: " + Project.GetName();
-                    }
-                }
-            }
-        }
-
         // === Undo / Redo (场景 JSON 快照) ===
 
         private static void ResetUndoHistory()
         {
             _undoSnapshots.Clear();
             _redoSnapshots.Clear();
-            _undoLabels.Clear();
-            _redoLabels.Clear();
+            UpdateUndoRedoButtons();
         }
 
-        /// <summary>
-        /// 在修改场景之前调用。保存完整场景快照，支持层级/组件/脚本绑定回滚。
-        /// label 用于状态栏/按钮显示“撤销 创建实体”等可读描述。
-        /// </summary>
         private static void CaptureUndoSnapshot(string label = "编辑")
         {
-            if (_isRestoringSnapshot || _gameScene == null) return;
-
+            if (_isRestoringSnapshot || _playSnapshot != null || _gameScene == null) return;
             PushUndoSnapshot(UI.SceneSnapshotJson(_gameScene.ScenePtr), label);
         }
 
         // 易失败的操作先保存旧场景，写入成功后再提交，避免失败时丢失重做历史。
         private static void PushUndoSnapshot(string snapshot, string label)
         {
-            if (_isRestoringSnapshot || string.IsNullOrEmpty(snapshot)) return;
+            if (_isRestoringSnapshot || _playSnapshot != null || string.IsNullOrEmpty(snapshot)) return;
+            CommitUndoSnapshot(new HistoryEntry(snapshot, label));
+        }
 
-            // 连续输入时避免压入完全相同快照。
-            if (_undoSnapshots.Count > 0
-                && _undoSnapshots[_undoSnapshots.Count - 1] == snapshot)
-            {
+        private static void CommitUndoSnapshot(HistoryEntry entry)
+        {
+            if (_undoSnapshots.Count > 0 && _undoSnapshots[_undoSnapshots.Count - 1].SameScene(entry))
                 return;
-            }
-
-            _undoSnapshots.Add(snapshot);
-            _undoLabels.Add(label ?? "编辑");
-            if (_undoSnapshots.Count > MAX_UNDO_SNAPSHOTS)
-            {
-                _undoSnapshots.RemoveAt(0);
-                _undoLabels.RemoveAt(0);
-            }
+            _undoSnapshots.Add(entry);
+            if (_undoSnapshots.Count > MAX_UNDO_SNAPSHOTS) _undoSnapshots.RemoveAt(0);
             _redoSnapshots.Clear();
-            _redoLabels.Clear();
             UpdateUndoRedoButtons();
         }
 
-        private static void Undo()
+        private static void Undo() => MoveHistory(_undoSnapshots, _redoSnapshots, "撤销");
+        private static void Redo() => MoveHistory(_redoSnapshots, _undoSnapshots, "重做");
+
+        private static void MoveHistory(List<HistoryEntry> from, List<HistoryEntry> to, string action)
         {
-            if (_undoSnapshots.Count == 0)
+            if (_gameScene == null || _playSnapshot != null || _isRestoringSnapshot) return;
+            if (from.Count == 0)
             {
-                if (_statusItem != null) _statusItem.Text = "没有可撤销的操作";
+                if (_statusItem != null) _statusItem.Text = "没有可" + action + "的操作";
                 return;
             }
-
-            string current = UI.SceneSnapshotJson(_gameScene.ScenePtr);
-            string target = _undoSnapshots[_undoSnapshots.Count - 1];
-            string label = _undoLabels.Count > 0 ? _undoLabels[_undoLabels.Count - 1] : "编辑";
-            _undoSnapshots.RemoveAt(_undoSnapshots.Count - 1);
-            if (_undoLabels.Count > 0) _undoLabels.RemoveAt(_undoLabels.Count - 1);
-            if (!string.IsNullOrEmpty(current))
+            HistoryEntry target = from[from.Count - 1];
+            var current = new HistoryEntry(UI.SceneSnapshotJson(_gameScene.ScenePtr), target.Label);
+            if (string.IsNullOrEmpty(current.Snapshot) || !RestoreSceneSnapshot(target, current.Values))
             {
-                _redoSnapshots.Add(current);
-                _redoLabels.Add(label);
-            }
-
-            RestoreSceneSnapshot(target);
-            if (_statusItem != null) _statusItem.Text = "已撤销: " + label;
-            UpdateUndoRedoButtons();
-        }
-
-        private static void Redo()
-        {
-            if (_redoSnapshots.Count == 0)
-            {
-                if (_statusItem != null) _statusItem.Text = "没有可重做的操作";
+                if (_statusItem != null) _statusItem.Text = action + "失败，已保留历史记录";
                 return;
             }
-
-            string current = UI.SceneSnapshotJson(_gameScene.ScenePtr);
-            string target = _redoSnapshots[_redoSnapshots.Count - 1];
-            string label = _redoLabels.Count > 0 ? _redoLabels[_redoLabels.Count - 1] : "编辑";
-            _redoSnapshots.RemoveAt(_redoSnapshots.Count - 1);
-            if (_redoLabels.Count > 0) _redoLabels.RemoveAt(_redoLabels.Count - 1);
-            if (!string.IsNullOrEmpty(current))
-            {
-                _undoSnapshots.Add(current);
-                _undoLabels.Add(label);
-            }
-
-            RestoreSceneSnapshot(target);
-            if (_statusItem != null) _statusItem.Text = "已重做: " + label;
+            from.RemoveAt(from.Count - 1);
+            to.Add(current);
+            if (_statusItem != null) _statusItem.Text = "已" + action + " " + target.Label;
             UpdateUndoRedoButtons();
         }
 
@@ -2953,31 +2652,44 @@ namespace Hezhou
             }
         }
 
-        private static void RestoreSceneSnapshot(string json)
+        private static bool RestoreSceneSnapshot(HistoryEntry entry, ScriptValues fallback = null)
         {
-            if (_gameScene == null || string.IsNullOrEmpty(json)) return;
-
-            // 撤销使用保留实体 ID 的场景快照。只恢复仍存在的主选项。
-            ulong selected = _selectedEntityId;
+            if (_gameScene == null || string.IsNullOrEmpty(entry.Snapshot)) return false;
             ulong tab = _propsTabWidget == null ? 0 : _propsTabWidget.GetActive();
             _isRestoringSnapshot = true;
             try
             {
                 CleanupScriptInstancesBeforeSceneReplace();
-                if (!UI.SceneRestoreJson(_gameScene.ScenePtr, json))
+                if (!UI.SceneRestoreJson(_gameScene.ScenePtr, entry.Snapshot))
                 {
-                    Log.Error("Editor", "撤销/重做快照恢复失败");
-                    return;
+                    RecreateAllScriptInstances(fallback);
+                    return false;
                 }
 
                 UI.EditorSyncPbrMaterialsNow();
-                RefreshSceneTreeAfterLoad();
-                RecreateAllScriptInstances();
-                if (selected != 0 && (_entityNodeMap.ContainsKey(selected) || _sceneEntityNodes.ContainsKey(selected)))
+                RefreshSceneTreeAfterLoad(false, entry.Values);
+                if (entry.Selection.Length != 0)
                 {
-                    SelectEntity(selected);
-                    if (_propsTabWidget != null && tab < _propsTabWidget.GetTabCount()) _propsTabWidget.SetActive(tab);
+                    var live = new HashSet<ulong>(_gameScene.EntityIds());
+                    foreach (ulong id in entry.Selection)
+                    {
+                        if (id == 0 || !live.Contains(id)) continue;
+                        if (_selectedEntityIds.Count == 0) _gameScene.SelectEntity(id);
+                        else _gameScene.AddToSelection(id);
+                        _selectedEntityIds.Add(id);
+                    }
+                    if (_selectedEntityIds.Count != 0)
+                    {
+                        _selectedEntityId = _selectedEntityIds.Contains(entry.Primary)
+                            ? entry.Primary : _selectedEntityIds[_selectedEntityIds.Count - 1];
+                        _selectionAnchorEntityId = live.Contains(entry.Anchor) ? entry.Anchor : _selectedEntityId;
+                        UpdateSelectionStatus();
+                        SyncEntityNodeSelection();
+                        UpdatePropertiesPanel(_selectedEntityId);
+                        if (_propsTabWidget != null && tab < _propsTabWidget.GetTabCount()) _propsTabWidget.SetActive(tab);
+                    }
                 }
+                return true;
             }
             finally
             {
@@ -3035,31 +2747,51 @@ namespace Hezhou
             return _selectedEntityId == entityId;
         }
 
+        public static ulong TestBeginDelete(ulong contextTarget = 0)
+        {
+            if (contextTarget != 0)
+            {
+                if (!_entityNodeMap.TryGetValue(contextTarget, out ulong node)) return 0;
+                OnTreeNodeRightClick(node, 50, 75);
+                OnContextMenuClick(_contextMenuId, 0);
+            }
+            else ShowDeleteConfirmDialog();
+            return _deleteConfirmDialogId;
+        }
+
+        public static void TestConfirmDelete(ulong dialog) => OnDeleteConfirmDialogResult(dialog, 1);
+
         public static bool TestDeleteSelectedEntity()
         {
             if (_gameScene == null || _selectedEntityId == 0) return false;
-
-            List<ulong> targets = GetSelectedEntityIdsForEdit();
-            for (int i = 0; i < targets.Count; i++)
-            {
-                _gameScene.RemoveEntity(targets[i]);
-            }
-            RefreshEntityTree();
-            _gameScene.ClearSelection();
-            ClearPropertiesPanel();
-            _selectedEntityId = 0;
-            _propertiesDirty = true;
-            _lastScriptBindingCount = -1;
-            return _gameScene.GetEntityCount() >= 0;
+            int before = _gameScene.GetEntityCount();
+            ulong dialog = TestBeginDelete();
+            TestConfirmDelete(dialog);
+            return _gameScene.GetEntityCount() < before;
         }
+
+        public static void TestRecreateScriptInstances()
+        {
+            SaveAllScriptPropertyValues();
+            ReleaseScriptInstances(_gameScene.EntityIds());
+            ClearScriptBindingUI();
+            RestoreAllScriptPropertyValues();
+            if (_selectedEntityId != 0) UpdatePropertiesPanel(_selectedEntityId);
+        }
+
+        public static int TestUndoDepth() => _undoSnapshots.Count;
+        public static void TestEscape() => OnKey(39, true, 0);
 
         public static bool TestSetGameState(int state)
         {
-            if (_gameScene == null) return false;
-            if (state < 0 || state > 2) return false;
-            _gameScene.SetGameState((GameState)state);
-            UI.SetRendererGameState(state);
-            return (int)_gameScene.GetGameState() == state;
+            if (_gameScene == null || state < 0 || state > 2) return false;
+            int current = TestGetGameState();
+            if (current != state)
+            {
+                if (state == 0 || current == 0) OnRunClick(0);
+                if (state != 0 && TestGetGameState() != state) OnPauseClick(0);
+            }
+            return TestGetGameState() == state;
         }
 
         public static void TestExpandHierarchy()
@@ -3201,6 +2933,13 @@ namespace Hezhou
             return new float[] { x, y, z };
         }
 
+        public static string TestPositionField(int component)
+        {
+            foreach (var desc in _propertyDescriptors)
+                if (desc.Name == "position") return UI.InputFieldGetText(desc.WidgetIds[component]);
+            return "";
+        }
+
         public static void TestToggleEntitySelection(ulong entityId)
         {
             ToggleEntitySelection(entityId);
@@ -3247,7 +2986,8 @@ namespace Hezhou
                 {
                     if (Path.GetFileName(entry.Value) != fileName) continue;
                     UI.TreeViewSetSelected(_assetScriptTreeId, entry.Key);
-                    OnTreeNodeSelect(entry.Key, 0);
+                    OnTreeNodeRightClick(entry.Key, 50, 75);
+                    OnContextMenuClick(_contextMenuId, 0);
                     return _scriptEditorVisible ? UI.TextEditGetText(_scriptTextEditId) : "";
                 }
                 return "";
@@ -3470,7 +3210,16 @@ namespace Hezhou
                 (paramName == "Step" && value < 0)) return;
 
             // 写回.cs源文件
-            ModifyScriptSourceFile(propInfo.ClassName, propInfo.PropertyName, paramName, value);
+            if (!ModifyScriptSourceFile(propInfo.ClassName, propInfo.PropertyName, paramName, value))
+            {
+                float previous = paramName == "Min" ? propInfo.CurrentMin :
+                    paramName == "Max" ? propInfo.CurrentMax :
+                    paramName == "Step" ? propInfo.CurrentStep : propInfo.CurrentInitial;
+                _isRestoringPropertyValues = true;
+                try { UI.InputFieldSetText(widgetId, previous.ToString(CultureInfo.InvariantCulture)); }
+                finally { _isRestoringPropertyValues = false; }
+                return;
+            }
             
             // 更新propInfo中的config值（struct是值类型，修改后必须重新赋值回字典）
             if (paramName == "Min") propInfo.CurrentMin = value;
@@ -3534,341 +3283,134 @@ namespace Hezhou
             public bool HasInitial;
         }
 
-        private static bool TryParseExposeParam(string exposeBlock, string paramName, out float value)
+        // Constrain source edits to a single annotated numeric field in the
+        // named class. Never guess with a substring or rewrite whole lines.
+        private const string NumberLiteral = @"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?";
+
+        private static Match FindExposedField(string source, string className, string fieldName)
         {
-            value = 0f;
-            Regex paramRegex = new Regex(paramName + @"\s*=\s*(-?\d+\.?\d*(?:[eE][+-]?\d+)?f?)");
-            Match match = paramRegex.Match(exposeBlock);
-            if (!match.Success)
+            var declarations = Regex.Matches(source,
+                @"(?m)^[ \t]*(?:(?:public|internal|private|protected|sealed|abstract|static|partial)\s+)*class\s+(?<name>\w+)\b");
+            Match found = null;
+            for (int i = 0; i < declarations.Count; i++)
             {
-                return false;
+                var type = declarations[i];
+                if (type.Groups["name"].Value != className) continue;
+                int limit = i + 1 < declarations.Count ? declarations[i + 1].Index : source.Length;
+                var fields = new Regex(@"(?m)^[ \t]*\[Expose\s*\((?<args>[^\]]*?)\)\s*\]\s*"
+                    + @"(?:(?:public|private|protected|internal)\s+)?float\s+" + Regex.Escape(fieldName)
+                    + @"\s*(?:=\s*(?<initial>" + NumberLiteral + @")\s*)?(?<end>;)");
+                var field = fields.Match(source, type.Index, limit - type.Index);
+                if (!field.Success) continue;
+                if (found != null || field.NextMatch().Success) return null;
+                found = field;
             }
-            string valueStr = match.Groups[1].Value;
-            if (valueStr.EndsWith("f"))
-            {
-                valueStr = valueStr.Substring(0, valueStr.Length - 1);
-            }
-            try
-            {
-                value = float.Parse(valueStr, CultureInfo.InvariantCulture);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            return found;
+        }
+
+        private static Match ExposeParameter(string args, string name)
+        {
+            return Regex.Match(args, @"(?:^|,)\s*" + Regex.Escape(name)
+                + @"\s*=\s*(?<value>" + NumberLiteral + @")(?=\s*(?:,|$))");
+        }
+
+        private static bool TryReadNumber(string literal, out float value)
+        {
+            return float.TryParse(literal.TrimEnd('f', 'F'), NumberStyles.Float,
+                CultureInfo.InvariantCulture, out value);
         }
 
         private static ExposeConfigValues ReadExposeConfigFromCsFile(string className, string fieldName)
         {
-            ExposeConfigValues result = new ExposeConfigValues();
-
-            string filePath = FindScriptSourceFile(className);
-            if (filePath == null)
+            var result = new ExposeConfigValues();
+            string path = FindScriptSourceFile(className);
+            if (path == null) return result;
+            try
             {
-                return result;
+                Match field = FindExposedField(File.ReadAllText(path), className, fieldName);
+                if (field == null) return result;
+                string args = field.Groups["args"].Value;
+                result.HasMin = TryReadNumber(ExposeParameter(args, "Min").Groups["value"].Value, out result.Min);
+                result.HasMax = TryReadNumber(ExposeParameter(args, "Max").Groups["value"].Value, out result.Max);
+                result.HasStep = TryReadNumber(ExposeParameter(args, "Step").Groups["value"].Value, out result.Step);
+                result.HasInitial = TryReadNumber(ExposeParameter(args, "Initial").Groups["value"].Value, out result.Initial)
+                    || TryReadNumber(field.Groups["initial"].Value, out result.Initial);
             }
-
-            string content = File.ReadAllText(filePath);
-            string[] lines = content.Split('\n');
-
-            int exposeLineIndex = -1;
-            int fieldLineIndex = -1;
-
-            // 查找[Expose]属性行和字段声明行（与ModifyScriptSourceFile相同逻辑）
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string line = lines[i].Trim();
-                if (line.Contains(fieldName) &&
-                    (line.Contains("private") || line.Contains("public") || line.Contains("protected")) &&
-                    line.Contains("float"))
-                {
-                    fieldLineIndex = i;
-                    if (line.Contains("[Expose"))
-                    {
-                        exposeLineIndex = i;
-                    }
-                    else if (i > 0 && lines[i - 1].Trim().Contains("[Expose"))
-                    {
-                        exposeLineIndex = i - 1;
-                    }
-                    else
-                    {
-                        for (int j = i - 1; j >= 0; j--)
-                        {
-                            string prevLine = lines[j].Trim();
-                            if (prevLine.Contains("[Expose"))
-                            {
-                                exposeLineIndex = j;
-                                break;
-                            }
-                            if (!prevLine.StartsWith("[") && !prevLine.StartsWith(",") && prevLine.Length > 0)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-
-            if (exposeLineIndex == -1)
-            {
-                return result;
-            }
-
-            // 构建expose block
-            int exposeEnd = exposeLineIndex;
-            for (int i = exposeLineIndex; i < lines.Length; i++)
-            {
-                if (lines[i].Contains(")]"))
-                {
-                    exposeEnd = i;
-                    break;
-                }
-            }
-
-            string exposeBlock = "";
-            for (int i = exposeLineIndex; i <= exposeEnd; i++)
-            {
-                exposeBlock += lines[i];
-            }
-
-            // 解析[Expose]参数值
-            result.HasMin = TryParseExposeParam(exposeBlock, "Min", out result.Min);
-            result.HasMax = TryParseExposeParam(exposeBlock, "Max", out result.Max);
-            result.HasStep = TryParseExposeParam(exposeBlock, "Step", out result.Step);
-            result.HasInitial = TryParseExposeParam(exposeBlock, "Initial", out result.Initial);
-
-            // 如果[Expose]没有Initial参数，尝试从字段默认值读取
-            if (!result.HasInitial && fieldLineIndex >= 0 && fieldLineIndex < lines.Length)
-            {
-                string fieldLine = lines[fieldLineIndex].Trim();
-                Regex fieldDefaultRegex = new Regex(@"=\s*(-?\d+\.?\d*(?:[eE][+-]?\d+)?f?)\s*;");
-                Match fieldMatch = fieldDefaultRegex.Match(fieldLine);
-                if (fieldMatch.Success)
-                {
-                    string valueStr = fieldMatch.Groups[1].Value;
-                    if (valueStr.EndsWith("f"))
-                    {
-                        valueStr = valueStr.Substring(0, valueStr.Length - 1);
-                    }
-                    try
-                    {
-                        result.Initial = float.Parse(valueStr, CultureInfo.InvariantCulture);
-                        result.HasInitial = true;
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-
+            catch (IOException ex) { Log.Warn("Editor", ex.Message); }
+            catch (UnauthorizedAccessException ex) { Log.Warn("Editor", ex.Message); }
             return result;
         }
 
         private static string FindScriptSourceFile(string className)
         {
-            // 优先: scripts/className.cs 直接匹配
-            string directPath = Path.Combine("scripts", className + ".cs");
-            if (File.Exists(directPath))
+            if (string.IsNullOrEmpty(className) || !Regex.IsMatch(className, @"^\w+$")) return null;
+            string path = Path.Combine(ProjectScripts, className + ".cs");
+            return File.Exists(path) ? path : null;
+        }
+
+        internal static string EditExposedField(string source, string className, string fieldName,
+            string paramName, float value)
+        {
+            Match field = FindExposedField(source, className, fieldName);
+            if (field == null || float.IsNaN(value) || float.IsInfinity(value)) return null;
+            string literal = value.ToString("R", CultureInfo.InvariantCulture) + "f";
+            if (paramName == "Initial")
             {
-                return directPath;
+                Group initial = field.Groups["initial"];
+                source = initial.Success ? source.Remove(initial.Index, initial.Length).Insert(initial.Index, literal)
+                    : source.Insert(field.Groups["end"].Index, " = " + literal);
             }
-            
-            // 回退: 扫描scripts/目录下所有.cs文件，查找class声明
-            if (!Directory.Exists("scripts"))
+            Group args = field.Groups["args"];
+            // Reject unusual string literals instead of editing a display label.
+            string masked = Regex.Replace(args.Value, @"""(?:\\.|[^""\\])*""", m => new string('x', m.Length));
+            if (masked.Contains("\"") || masked.Contains("/") || masked.Contains("@")) return null;
+            Group number = ExposeParameter(masked, paramName).Groups["value"];
+            if (number.Success)
             {
-                return null;
+                int offset = args.Index + number.Index;
+                return source.Remove(offset, number.Length).Insert(offset, literal);
             }
-            
-            string[] csFiles = Directory.GetFiles("scripts", "*.cs");
-            string classPattern = "class " + className;
-            
-            for (int i = 0; i < csFiles.Length; i++)
+            if (Regex.IsMatch(masked, @"\b" + Regex.Escape(paramName) + @"\s*=")) return null;
+            string comma = string.IsNullOrWhiteSpace(args.Value) ? "" : ", ";
+            return source.Insert(args.Index + args.Length, comma + paramName + " = " + literal);
+        }
+
+        private static bool ModifyScriptSourceFile(string className, string fieldName, string paramName, float value)
+        {
+            string path = FindScriptSourceFile(className);
+            try
             {
+                if (path == null) throw new IOException("未找到当前项目的 " + className + ".cs");
+                bool open = path == _scriptFilePath;
+                if (open && !CanLeaveScript()) return false;
+                string original = File.ReadAllText(path);
+                if (open && original != _scriptDiskText) throw new IOException("脚本已在外部修改，请重新打开");
+                string changed = EditExposedField(original, className, fieldName, paramName, value);
+                if (changed == null) throw new IOException("无法安全修改 " + className + "." + fieldName);
+                if (changed == original) return true;
+                string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
-                    string content = File.ReadAllText(csFiles[i]);
-                    if (content.Contains(classPattern))
-                    {
-                        return csFiles[i];
-                    }
+                    File.WriteAllText(temp, changed);
+                    if (File.ReadAllText(path) != original) throw new IOException("脚本已在外部修改");
+                    File.Replace(temp, path, null);
                 }
-                catch
+                finally { if (File.Exists(temp)) File.Delete(temp); }
+                if (open)
                 {
-                    // 读取失败则跳过该文件
+                    UI.TextEditSetText(_scriptTextEditId, changed);
+                    _scriptLoadedText = UI.TextEditGetText(_scriptTextEditId);
+                    _scriptDiskText = changed;
                 }
+                _sourceFilesModified = true;
+                return true;
             }
-            
-            return null;
-        }
-        
-        private static string FormatFloatForAttribute(float value)
-        {
-            return FormatFloatForField(value);
-        }
-        
-        private static string FormatFloatForField(float value)
-        {
-            return value.ToString("R", CultureInfo.InvariantCulture) + "f";
-        }
-        
-        private static void ModifyScriptSourceFile(string className, string fieldName, string paramName, float newValue)
-        {
-            string filePath = FindScriptSourceFile(className);
-            if (filePath == null)
+            catch (Exception ex)
             {
-                Log.Warn("Editor", "ModifyScriptSourceFile: 未找到脚本源文件 class=" + className);
-                return;
+                _statusItem.Text = "参数未保存 · " + ex.Message;
+                Log.Warn("Editor", ex.Message);
+                return false;
             }
-            
-            string content = File.ReadAllText(filePath);
-            string[] lines = content.Split('\n');
-            
-            int exposeLineIndex = -1;
-            int fieldLineIndex = -1;
-            
-            // 查找[Expose]属性行和字段声明行
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string line = lines[i].Trim();
-                
-                if (line.Contains(fieldName) && 
-                    (line.Contains("private") || line.Contains("public") || line.Contains("protected")) &&
-                    line.Contains("float"))
-                {
-                    fieldLineIndex = i;
-                    
-                    if (line.Contains("[Expose"))
-                    {
-                        exposeLineIndex = i;
-                    }
-                    else if (i > 0 && lines[i - 1].Trim().Contains("[Expose"))
-                    {
-                        exposeLineIndex = i - 1;
-                    }
-                    else
-                    {
-                        for (int j = i - 1; j >= 0; j--)
-                        {
-                            string prevLine = lines[j].Trim();
-                            if (prevLine.Contains("[Expose"))
-                            {
-                                exposeLineIndex = j;
-                                break;
-                            }
-                            if (!prevLine.StartsWith("[") && !prevLine.StartsWith(",") && prevLine.Length > 0)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    
-                    break;
-                }
-            }
-            
-            if (exposeLineIndex == -1 || fieldLineIndex == -1)
-            {
-                Log.Warn("Editor", "ModifyScriptSourceFile: 未找到[Expose]属性或字段声明 " + className + "." + fieldName);
-                return;
-            }
-            
-            // 修改[Expose]属性中的参数
-            string formattedAttrValue = FormatFloatForAttribute(newValue);
-            string paramPattern = paramName + @"\s*=\s*-?\d+\.?\d*(?:[eE][+-]?\d+)?f?";
-            Regex paramRegex = new Regex(paramPattern);
-            
-            int exposeStart = exposeLineIndex;
-            int exposeEnd = exposeLineIndex;
-            
-            for (int i = exposeStart; i < lines.Length; i++)
-            {
-                if (lines[i].Contains(")]"))
-                {
-                    exposeEnd = i;
-                    break;
-                }
-            }
-            
-            string exposeBlock = "";
-            for (int i = exposeStart; i <= exposeEnd; i++)
-            {
-                exposeBlock += lines[i];
-            }
-            
-            if (paramRegex.IsMatch(exposeBlock))
-            {
-                exposeBlock = paramRegex.Replace(exposeBlock, paramName + " = " + formattedAttrValue);
-            }
-            else
-            {
-                exposeBlock = exposeBlock.Replace(")]", ", " + paramName + " = " + formattedAttrValue + ")]");
-            }
-            
-            string[] newExposeLines = exposeBlock.Split('\n');
-            
-            string[] newLines = new string[lines.Length - (exposeEnd - exposeStart + 1) + newExposeLines.Length];
-            int destIdx = 0;
-            
-            for (int i = 0; i < exposeStart; i++)
-            {
-                newLines[destIdx++] = lines[i];
-            }
-            
-            for (int i = 0; i < newExposeLines.Length; i++)
-            {
-                newLines[destIdx++] = newExposeLines[i];
-            }
-            
-            for (int i = exposeEnd + 1; i < lines.Length; i++)
-            {
-                newLines[destIdx++] = lines[i];
-            }
-            
-            lines = newLines;
-            
-            // 重新查找fieldLineIndex
-            fieldLineIndex = -1;
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string line = lines[i].Trim();
-                if (line.Contains(fieldName) &&
-                    (line.Contains("private") || line.Contains("public") || line.Contains("protected")) &&
-                    line.Contains("float"))
-                {
-                    fieldLineIndex = i;
-                    break;
-                }
-            }
-            
-            // 对于Initial参数，还需要修改字段默认值
-            if (paramName == "Initial" && fieldLineIndex != -1)
-            {
-                string formattedFieldValue = FormatFloatForField(newValue);
-                string fieldLine = lines[fieldLineIndex];
-                
-                Regex fieldDefaultRegex = new Regex(@"=\s*-?\d+\.?\d*(?:[eE][+-]?\d+)?f?\s*;");
-                
-                if (fieldDefaultRegex.IsMatch(fieldLine))
-                {
-                    fieldLine = fieldDefaultRegex.Replace(fieldLine, "= " + formattedFieldValue + ";");
-                }
-                else
-                {
-                    fieldLine = fieldLine.Replace(";", "= " + formattedFieldValue + ";");
-                }
-                
-                lines[fieldLineIndex] = fieldLine;
-            }
-            
-            // 写回文件
-            string modifiedContent = string.Join("\n", lines);
-            File.WriteAllText(filePath, modifiedContent);
-            
-            Log.Info("Editor", "ModifyScriptSourceFile: 已修改 " + filePath + " " + className + "." + fieldName + " " + paramName + "=" + formattedAttrValue);
-            _sourceFilesModified = true;
         }
     }
 }

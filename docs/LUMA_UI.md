@@ -1,10 +1,10 @@
 # Hezhou 与 Luma UI
 
-Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/ef7288167b216e141d6332ebb207519fc63912a4/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
+Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/main) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/5bce4c12eb4565a126662814719f62c69b9f6963/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
 
 ## 依赖和版本
 
-[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [ef72881](https://github.com/MoonRiverHeart/luma-ui/commit/ef7288167b216e141d6332ebb207519fc63912a4)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
+[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [5bce4c1](https://github.com/MoonRiverHeart/luma-ui/commit/5bce4c12eb4565a126662814719f62c69b9f6963)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
 
 ```sh
 cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.path="../../luma-ui"' test -p hezhou-ui
@@ -20,11 +20,23 @@ cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.pa
 | `FontStack`、`typography`、`TextCache` | 字体回退、字形、测量、对齐、换行、选区和命中 | 字体打包、图集 UV、可见文字的顶点和增量上传 |
 | `viewport` | 画幅留白、物理尺寸、图像与指针坐标换算 | 相机姿态、场景拾取、离屏附件和辅助轴 |
 | `tree` | 层级、展开、标记、范围选择、视口行和命中 | 将节点键映射到实体、脚本路径及用户数据，同步项目树和场景页 |
-| `dock`、`workspace` | 分栏、拖动捕获、折叠状态、标签重排与转移、浮窗边界 | 声明工作区，保存布局，迁移控件子树，调整预览 |
+| `dock`、`workspace` | 分栏、拖动捕获、折叠状态、窄栏翻页、标签重排与转移、浮窗边界 | 声明工作区，保存布局，迁移控件子树，调整预览 |
 | `inspector`、`color_picker` | 分组、空状态、输入校验、只读行为、分量与颜色布局 | 将实体反射、脚本属性和材质映射为属性行，应用多选及撤销 |
 | `grid` | 行列几何、可见范围、滚动后指针命中 | 图标、纹理缩略图、模型和材质操作 |
 
 [ScaledCanvas](../engine/ui/src/luma.rs) 将 Luma 逻辑坐标写入 Hezhou 的 Canvas，控件树统一处理父级偏移和嵌套裁剪。复杂控件沿用稳定的控件 ID。跨面板转移纹理页会改变原页面的父节点，保留其子树、文本和回调。收起面板时只改变可见比例，展开比例单独持久化。编辑数字时，减号等中间输入仍显示在控件内，只有可解析的值才进入修改和撤销路径。
+
+资产栏和属性栏给每个标签预留 44 个逻辑像素。宽度不足时，Luma 将标签分成多页，点击两端箭头即可切换。标题绘制、点选、关闭和排序使用同一组索引。Hezhou 以稳定的页面名称保存顺序和活动页，仍可读取旧布局的数字下标。当前只有纹理页支持跨区停靠。
+
+## 从工程到 Player
+
+1. 在开始窗口新建或打开工程，也可以先探索示例。另存为需要指定父目录和新目录名，写入当前场景，不会覆盖同名目录。项目脚本和外部资源需单独复制或导入。
+2. 项目树、资产库、预制体、脚本和构建设置随工程目录切换。场景名使用路径区分同名文件。新文档用 `active_scene` 记录编辑文件，构建使用 `start_scene`。在构建设置里更换启动场景不会改变 Ctrl+S 的目标。
+3. 在脚本编辑器用 Ctrl+S 保存当前文件，点“重新编译”后加载新程序集。打开工程时不会自动编译项目代码。编译器读取宿主清单和项目 `scripts` 根目录下的 C# 源码，编译成功后才替换工程输出。使用与类型同名的源文件，按 [脚本约定](../engine/scripts/IScriptEntity.cs) 提供实例创建、销毁和更新方法。绑定用短类名，重复名称不会进入绑定下拉框。脚本检查器的源文件修改仅支持可明确匹配的普通浮点字段和数字字面量。
+4. 多选时变换栏逐分量显示混合值，写一个分量会保留每个实体的其余分量。材质、脚本和操作轴作用于主实体。停止试玩会恢复编辑快照、选区、历史和实例值。检查器跨热重载恢复的值限于 `[Expose]` 的 `float` 字段。
+5. 构建前先保存场景。第三人称模板在 `build.settings.json` 中设置 `third_person_demo`，产品名只控制显示和输出名称。旧示例工程如果依赖产品名开启玩法，需要显式写入 `"third_person_demo": true`。选择“真实构建”会先对暂存包运行 Player 校验，再发布整组产物。空场景保持为空。错误的场景路径、损坏的文件和发布目标冲突会中止构建。
+
+工程保存会检测已加载文件的外部变更。遇到冲突时，先将当前工作另存到新目录，核对两份文件后再合并。工程双文件保存和发布流程支持普通 I/O 错误回滚，尚无掉电恢复日志。升级编辑器时保留用户修改和缺少原始校验记录的文件。
 
 ## 文字与性能
 
@@ -54,6 +66,14 @@ python3 scripts/verify.py luma --luma ../../luma-ui
 ```
 
 不传套件名时运行接口与 Rust 测试，`all` 会加入 Luma 自身测试、Vulkan、Player 窗口和编辑器场景。自动化测试在隔离的工作目录运行启动自检，正常启动和热重载跳过自检。只有运行 `luma` 或 `all` 需要 Luma 源码目录。图形测试需要显示环境和 Vulkan 设备，Linux 可用 Xvfb 和 Mesa Lavapipe。可通过 `--cargo-config` 指定 Cargo 配置，`--mcs` 指定 Mono 编译器。每次运行在 `test-results/run-*` 创建独立目录，包含日志与 `results.json`。编辑器用例在独立工程副本里运行，保护开发中的场景和布局。
+
+实际窗口的 Release 验证可在有显示设备的 Linux 主机执行。没有桌面时，可在命令前加 `xvfb-run -a`，并安装 Mesa Vulkan 驱动。窗口测试需要 Mono 编译器及可用的 Vulkan 设备。
+
+```sh
+cargo test --release -p hezhou-player --features mono-host --test window_host -- --ignored --test-threads=1
+cargo test --release -p hezhou-rhi-vulkan --lib ui_vulkan_renderer::window_tests -- --ignored --test-threads=1
+cargo run --release -p hezhou-ui --example text_profile
+```
 
 托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 348 个字段扩展为 359 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性、关键操作前后的变化和场景颜色、留白、网格、法线，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
 

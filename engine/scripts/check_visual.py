@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""视觉回归基础校验：关键 UI 截图存在、尺寸正确、不是空文件。
-
-完整像素 diff 需要基线图；这里先做 CI 可执行的硬性检查，防止
-visual mode 静默失败或截图路径错位。
-"""
+"""验证编辑器截图、关键控件操作与渲染结果。只需标准库，安装 Pillow 后加速读图。"""
 
 from __future__ import annotations
 
+from io import BytesIO
 import pathlib
 import struct
 import sys
 import zlib
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 EXPECTED = [
     "01_rotation_script_binding.png",
@@ -55,7 +57,10 @@ EXPECTED = [
 
 
 def png_size(path: pathlib.Path) -> tuple[int, int]:
-    data = path.read_bytes()
+    return _dimensions(path.read_bytes())
+
+
+def _dimensions(data: bytes) -> tuple[int, int]:
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("PNG 签名错误")
     offset = 8
@@ -71,21 +76,29 @@ def png_size(path: pathlib.Path) -> tuple[int, int]:
             raise ValueError("PNG 校验和错误")
         if tag == b"IHDR" and length == 13 and offset == 8:
             dimensions = struct.unpack_from(">II", data, offset + 8)
+            if 0 in dimensions:
+                raise ValueError("PNG 尺寸为零")
         if tag == b"IDAT" and length:
             pixels = True
         if tag == b"IEND" and length == 0 and pixels and dimensions:
+            if end + 4 != len(data):
+                raise ValueError("PNG 结束标记后有多余数据")
             return dimensions
         offset = end + 4
     raise ValueError("PNG 缺少图像或结束标记")
 
 
-
-def sample_preview(path: pathlib.Path) -> dict[tuple[int, int], tuple[int, ...]]:
-    """读取固定 1280×720 编辑器基线中的视口采样点，仅需 Python 标准库。"""
-    data = path.read_bytes()
-    if data[24:29] not in (bytes((8, 2, 0, 0, 0)), bytes((8, 6, 0, 0, 0))):
-        raise ValueError("截图必须是非交错 RGB8 或 RGBA8")
-    channels = 4 if data[25] == 6 else 3
+def _rows(data: bytes, channels: int):
+    """未安装 Pillow 时按 PNG 的五种行过滤器还原非交错 RGB(A)8。"""
+    stride = 1280 * channels
+    if Image is not None:
+        with Image.open(BytesIO(data)) as image:
+            pixels = image.tobytes()
+        if len(pixels) != stride * 720:
+            raise ValueError("PNG 像素尺寸不符")
+        for row in range(0, len(pixels), stride):
+            yield pixels[row:row + stride]
+        return
     offset = 8
     stream = bytearray()
     while offset < len(data):
@@ -93,15 +106,14 @@ def sample_preview(path: pathlib.Path) -> dict[tuple[int, int], tuple[int, ...]]
         if tag == b"IDAT":
             stream.extend(data[offset + 8:offset + 8 + length])
         offset += length + 12
-    stride = 1280 * channels
-    pixels = zlib.decompress(stream)
-    if len(pixels) != (stride + 1) * 720:
+    expected = (stride + 1) * 720
+    decoder = zlib.decompressobj()
+    pixels = decoder.decompress(stream, expected + 1)
+    if not decoder.eof or len(pixels) != expected:
         raise ValueError("PNG 像素尺寸不符")
 
-    # 逆滤波到最后一个采样点。采样范围不含状态栏、工具栏、属性面板和帧计数。
-    previous = bytearray(900 * channels)
-    samples = {}
-    for y in range(488):
+    previous = bytearray(stride)
+    for y in range(720):
         row = (stride + 1) * y
         kind = pixels[row]
         current = bytearray(pixels[row + 1:row + 1 + len(previous)])
@@ -118,15 +130,70 @@ def sample_preview(path: pathlib.Path) -> dict[tuple[int, int], tuple[int, ...]]
                 else:
                     predict = a if kind == 1 else b if kind == 2 else (a + b) // 2
                 current[i] = (v + predict) & 255
-        if y >= 80 and y % 4 == 0:
-            for x in range(396, 896, 4):
-                samples[x, y] = tuple(current[x * channels:x * channels + 3])
+        yield current
         previous = current
-    return samples
 
 
-def verify_scene_pixels(base: pathlib.Path) -> list[str]:
-    frames = [sample_preview(base / name) for name in EXPECTED[33:38]]
+def sample_frame(path: pathlib.Path) -> tuple[bytes, ...]:
+    """每四个像素采一个 RGB 值，忽略 PNG 编码、元数据和 alpha 通道。"""
+    data = path.read_bytes()
+    width, height = _dimensions(data)
+    if (width, height) != (1280, 720):
+        raise ValueError(f"截图尺寸异常 {width}x{height}")
+    if data[24:29] not in (bytes((8, 2, 0, 0, 0)), bytes((8, 6, 0, 0, 0))):
+        raise ValueError("截图必须是非交错 RGB8 或 RGBA8")
+    channels = 4 if data[25] == 6 else 3
+    frame = []
+    for y, row in enumerate(_rows(data, channels)):
+        if y % 4 == 0:
+            sampled = bytearray(320 * 3)
+            for c in range(3):
+                sampled[c::3] = row[c::channels * 4]
+            frame.append(bytes(sampled))
+    return tuple(frame)
+
+
+# 关闭弹窗、恢复停靠、使用另一种拖放操作时，允许回到同一状态。
+RESTORED = ({7, 10, 12}, {13, 15}, {22, 24, 27}, {29, 32}, {30, 31, 33})
+
+# 前、后、受影响区域（左、上、右、下）、最少变化采样点数。
+# 搜索与打开控制台前的初始布局比较，避免关闭控制台本身掩盖无效搜索。
+PANEL_CHANGES = (
+    (1, 3, (0, 448, 932, 676), 100),       # 资产搜索
+    (1, 4, (0, 76, 320, 420), 100),        # 项目搜索
+    (4, 5, (940, 72, 1280, 608), 100),     # 多选检查器
+    (12, 13, (0, 56, 320, 420), 100),      # Shift 范围选择
+    (15, 16, (940, 72, 1280, 608), 100),   # 属性行
+    (16, 17, (0, 56, 320, 420), 100),      # 层级拖动
+    (21, 22, (0, 440, 940, 572), 16),      # 重排标签
+)
+
+
+def verify_panel_pixels(frames: list[tuple[bytes, ...]]) -> list[str]:
+    errors = []
+    seen = {}
+    for index, frame in enumerate(frames, 1):
+        # 顶部帧计数和底部状态栏变化不能代替控件内容变化。
+        first = seen.setdefault(frame[13:169], index)
+        if first != index and not any(first in group and index in group for group in RESTORED):
+            errors.append(f"画面重复 {EXPECTED[first - 1]} / {EXPECTED[index - 1]}")
+    for before, after, (x0, y0, x1, y1), minimum in PANEL_CHANGES:
+        changed = 0
+        for y in range(y0 // 4, y1 // 4):
+            left, right = frames[before - 1][y], frames[after - 1][y]
+            for x in range(x0 // 4 * 3, x1 // 4 * 3, 3):
+                if any(abs(left[c] - right[c]) > 16 for c in range(x, x + 3)):
+                    changed += 1
+            if changed >= minimum:
+                break
+        if changed < minimum:
+            errors.append(f"{EXPECTED[after - 1]} 面板内容变化不足，采样点 {changed}/{minimum}")
+    return errors
+
+
+def verify_scene_pixels(samples: list[tuple[bytes, ...]]) -> list[str]:
+    frames = [{(x, y): image[y // 4][x // 4 * 3:x // 4 * 3 + 3]
+               for y in range(80, 488, 4) for x in range(396, 896, 4)} for image in samples[33:38]]
     scene, letterbox, material, grid_off, normals = frames
     issues = []
     # 统计整块区域，允许不同 GPU 的抗锯齿和色调映射存在细微差异。
@@ -152,34 +219,24 @@ def main(root: str) -> int:
     base = pathlib.Path(root) / "visual"
     errors: list[str] = []
 
+    frames = []
     for name in EXPECTED:
         path = base / name
-        if not path.exists():
+        if not path.is_file():
             errors.append(f"缺少截图: {name}")
             continue
-        if path.stat().st_size < 20_000:
-            errors.append(f"截图疑似空白/过小: {name} ({path.stat().st_size} bytes)")
-            continue
         try:
-            width, height = png_size(path)
-        except ValueError as e:
-            errors.append(f"截图格式错误: {name}: {e}")
+            frame = sample_frame(path)
+        except (ValueError, OSError, zlib.error) as exc:
+            errors.append(f"截图格式错误: {name}: {exc}")
             continue
-        if width != 1280 or height != 720:
-            errors.append(f"截图尺寸异常: {name} = {width}x{height}")
-        print(f"visual OK: {name} {width}x{height} {path.stat().st_size} bytes")
-
-    # 核对几组操作前后必须产生可见变化的场景，捕捉重复写入同一帧的回归。
-    for before, after in [(6, 7), (11, 12), (23, 24), (25, 26), (28, 29), (32, 33)]:
-        left, right = (base / EXPECTED[i - 1] for i in (before, after))
-        if left.is_file() and right.is_file() and left.read_bytes() == right.read_bytes():
-            errors.append(f"操作前后截图相同 {left.name} / {right.name}")
+        if len(set(frame[13:169])) < 8:
+            errors.append(f"截图疑似空白: {name}")
+        frames.append(frame)
 
     if not errors:
-        try:
-            errors.extend(verify_scene_pixels(base))
-        except (ValueError, zlib.error) as exc:
-            errors.append(f"场景像素校验失败 {exc}")
+        errors.extend(verify_panel_pixels(frames))
+        errors.extend(verify_scene_pixels(frames))
 
     if errors:
         print("VISUAL CHECK FAILED")

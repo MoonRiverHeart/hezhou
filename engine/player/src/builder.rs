@@ -12,7 +12,8 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+mod publication;
+pub use publication::StagedBuild;
 
 use serde::{Deserialize, Serialize};
 
@@ -439,6 +440,22 @@ impl PlayerBuildPlan {
             .iter()
             .filter_map(|file| file.size_bytes)
             .sum()
+    }
+
+    /// 只允许整目录替换上次生成的纯计划，不删除旁存的交付文件或用户数据。
+    pub fn is_plan_directory(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else { return false };
+        let mut count = 0;
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            if !matches!(entry.file_name().to_str(), Some(MANIFEST_FILE_NAME | "plan.json" | "file-list.txt"))
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                return false;
+            }
+            count += 1;
+        }
+        count == 3 && PlayerBuilder::is_output_directory(dir)
     }
 
     /// 落地计划元数据：`manifest.json`、`plan.json`、`file-list.txt`。
@@ -1292,42 +1309,21 @@ struct PreparedCopy<'a> {
     checksum: String,
 }
 
-/// staging 目录守卫：未提交时自动清理，保证失败不留半成品。
-struct StagingGuard {
-    path: PathBuf,
-    committed: bool,
-}
-
-impl StagingGuard {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            committed: false,
-        }
-    }
-
-    fn commit(&mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for StagingGuard {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-}
-
-static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 impl PlayerBuilder {
+    /// 以普通文件形式存在且结构有效的 Player 清单标识旧产物。
+    pub fn is_output_directory(dir: &Path) -> bool {
+        let manifest = dir.join(MANIFEST_FILE_NAME);
+        dir.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
+            && PlayerManifest::load(&manifest).and_then(|value| value.validate()).is_ok()
+    }
+
     /// 按 plan 真实复制 exe / assets / scripts / runtime / manifest 到 `output_dir`。
     ///
     /// 行为保证：
     /// - 只允许构建当前平台（跨平台构建由 CI 在对应平台执行）；
     /// - 先完整预检（源文件存在、大小、`fnv1a64` 校验和），再写 staging 目录；
-    /// - 成功后原子替换 `output_dir`；失败自动清理 staging，不破坏既有产物；
+    /// - 校验后替换 `output_dir`，失败时还原旧产物并清理暂存区。
     /// - 写盘后校验目标文件大小/校验和，并核对文件集合与计划一致；
     /// - Linux 下按计划的 `unix_mode` 设置权限（exe 0755，数据 0644）。
     pub fn build(
@@ -1359,16 +1355,18 @@ impl PlayerBuilder {
 
         // 3) staging 目录（与 output 同父目录，保证 rename 同卷原子）。
         let parent = output_parent(output_dir);
-        fs::create_dir_all(parent).map_err(|source| BuildError::Io {
-            context: format!("创建输出父目录 {}", parent.display()),
+        let name = output_dir.file_name().ok_or_else(|| BuildError::InvalidOutputDirectory {
+            path: output_dir.to_path_buf(),
+        })?;
+        let stage = StagedBuild::new(parent).map_err(|source| BuildError::Io {
+            context: format!("创建暂存目录 {}", parent.display()),
             source,
         })?;
-        let staging_path = staging_path(output_dir);
-        fs::create_dir_all(&staging_path).map_err(|source| BuildError::Io {
-            context: format!("创建 staging 目录 {}", staging_path.display()),
+        let staging_path = stage.path().join(name);
+        fs::create_dir(&staging_path).map_err(|source| BuildError::Io {
+            context: format!("创建临时产物目录 {}", staging_path.display()),
             source,
         })?;
-        let mut guard = StagingGuard::new(staging_path.clone());
 
         // 4) 复制 + 单文件校验 + 权限。
         let mut built_files = Vec::with_capacity(prepared.len());
@@ -1388,24 +1386,12 @@ impl PlayerBuilder {
         // 5) 核对产物文件集合与计划完全一致（防止漏拷/多拷）。
         verify_tree(&staging_path, &plan)?;
 
-        // 6) 提交：替换旧产物目录（如果存在），rename staging。
-        if output_dir.exists() {
-            fs::remove_dir_all(output_dir).map_err(|source| BuildError::Io {
-                context: format!("清理旧产物目录 {}", output_dir.display()),
+        // 只替换能识别的旧 Player 包，提交失败时自动还原。
+        stage.publish(&[name], Self::is_output_directory)
+            .map_err(|source| BuildError::Io {
+                context: format!("提交产物目录 {}", output_dir.display()),
                 source,
             })?;
-        }
-        // Windows 上目录 rename 可能被杀毒/索引服务短暂占用（PermissionDenied），
-        // 重试几次；仍失败才返回错误（staging guard 会清理临时目录）。
-        rename_with_retry(&staging_path, output_dir).map_err(|source| BuildError::Io {
-            context: format!(
-                "提交产物目录 {} -> {}",
-                staging_path.display(),
-                output_dir.display()
-            ),
-            source,
-        })?;
-        guard.commit();
 
         let total_bytes = built_files.iter().map(|file| file.size_bytes).sum();
         Ok(PlayerBuildOutput {
@@ -1692,18 +1678,6 @@ fn output_parent(output_dir: &Path) -> &Path {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
-}
-
-fn staging_path(output_dir: &Path) -> PathBuf {
-    let name = output_dir
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "player".to_string());
-    let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
-    output_parent(output_dir).join(format!(
-        ".{name}.staging-{}-{counter}",
-        std::process::id()
-    ))
 }
 
 /// 目录 rename 的小重试封装（Windows 杀毒/索引服务可能短暂占用刚写入的目录）。

@@ -1,4 +1,5 @@
 {
+  "third_person_demo": true,
   "product_name": "Third Person Demo",
   "executable_name": "third-person-demo",
   "start_scene": "scenes/third_person.scene",

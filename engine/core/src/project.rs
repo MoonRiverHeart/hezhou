@@ -1,3 +1,5 @@
+mod storage;
+
 use std::path::PathBuf;
 use std::collections::HashMap;
 use std::fs;
@@ -98,8 +100,14 @@ pub struct ProjectEntity {
     /// 渲染材质；None 表示未赋材质。旧版工程默认 None。
     #[serde(default)]
     pub material: Option<String>,
+    #[serde(default)]
+    pub texture_path: Option<String>,
+    #[serde(default = "default_visible")]
+    pub cast_shadow: bool,
+    #[serde(default = "default_visible")]
+    pub receive_shadow: bool,
     /// PBR 材质（0.2）；旧工程缺少该字段时为 None（兼容）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub pbr_material: Option<PbrMaterial>,
 }
 
@@ -117,8 +125,11 @@ impl From<&ProjectEntity> for EntityBundle {
             mesh => Some(RenderableComponent {
                 visible: source.visible,
                 material_path: source.material.clone(),
+                texture_path: source.texture_path.clone(),
+                cast_shadow: source.cast_shadow,
+                receive_shadow: source.receive_shadow,
                 pbr_material: source.pbr_material.clone(),
-                ..RenderableComponent::new(Project::mesh_type_to_path(mesh))
+                mesh_path: Project::mesh_type_to_path(mesh),
             }),
         };
         // 兼容旧工程仅以 mesh_type 表示灯光的写法，允许同一实体同时带灯光与网格。
@@ -160,6 +171,9 @@ impl Default for ProjectEntity {
             light: None,
             parent_id: None,
             material: None,
+            texture_path: None,
+            cast_shadow: true,
+            receive_shadow: true,
             pbr_material: None,
         }
     }
@@ -229,6 +243,9 @@ pub struct ProjectFile {
     pub assets: Vec<ProjectAsset>,
     pub scripts: Vec<String>,
     pub current_state: EditorState,
+    /// 当前编辑的场景文档，相对于工程的 assets 目录。启动场景由构建设置独立决定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_scene: Option<String>,
 }
 
 impl Default for ProjectFile {
@@ -244,6 +261,7 @@ impl Default for ProjectFile {
             assets: Vec::new(),
             scripts: Vec::new(),
             current_state: EditorState::default(),
+            active_scene: None,
         }
     }
 }
@@ -254,6 +272,8 @@ pub struct Project {
     project_path: PathBuf,
     /// 实际工程 JSON 文件路径。加载单个 .json 文件时可能不在工程目录下。
     project_file_path: PathBuf,
+    /// Last observed bytes for each opened document, including inactive slots.
+    revisions: HashMap<PathBuf, u64>,
     is_loaded: bool,
 }
 
@@ -263,6 +283,7 @@ impl Default for Project {
             file: ProjectFile::default(),
             project_path: PathBuf::new(),
             project_file_path: PathBuf::new(),
+            revisions: HashMap::new(),
             is_loaded: false,
         }
     }
@@ -283,12 +304,14 @@ impl Project {
             assets: Vec::new(),
             scripts: Vec::new(),
             current_state: EditorState::default(),
+            active_scene: None,
         };
         
         Self {
             file,
             project_path,
             project_file_path,
+            revisions: HashMap::new(),
             is_loaded: false,
         }
     }
@@ -297,45 +320,13 @@ impl Project {
     /// 若调用方传入的是 .../*.json 文件路径，则直接以该文件作为工程文件，
     /// 工程目录取其父目录（兼容旧的“另存为”调用方式）。
     pub fn create_new(name: String, parent_path: PathBuf) -> Result<Self, ProjectError> {
-        let is_json_file = parent_path
-            .extension()
-            .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("json"))
-            .unwrap_or(false);
-
-        let (project_path, project_file_path) = if is_json_file {
-            let dir = parent_path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .to_path_buf();
-            (dir, parent_path)
-        } else {
-            let dir = parent_path.join(&name);
-            let file = dir.join("project.json");
-            (dir, file)
-        };
-        
-        fs::create_dir_all(&project_path)?;
-        fs::create_dir_all(project_path.join("assets"))?;
-        fs::create_dir_all(project_path.join("assets/textures"))?;
-        fs::create_dir_all(project_path.join("assets/materials"))?;
-        fs::create_dir_all(project_path.join("assets/meshes"))?;
-        fs::create_dir_all(project_path.join("assets/scripts"))?;
-        fs::create_dir_all(project_path.join("scenes"))?;
-        fs::create_dir_all(project_path.join("scripts"))?;
-        fs::create_dir_all(project_path.join("settings"))?;
-        
-        let mut project = Project::new(name, project_path);
-        project.project_file_path = project_file_path;
-        project.is_loaded = true;
-        project.save()?;
-        
-        Ok(project)
+        Self::create_with_scene(name, parent_path, None)
     }
-    
+
     /// 加载工程。path 可以是工程目录（读取其中的 project.json），
     /// 也可以直接是 .json 文件路径。
     pub fn load(path: PathBuf) -> Result<Self, ProjectError> {
+        let path = std::path::absolute(path)?;
         let (project_path, project_file_path) = if path.is_dir() {
             let file = path.join("project.json");
             // 兼容旧版本使用 project.project.json 作为文件名的工程。
@@ -364,26 +355,18 @@ impl Project {
         
         let mut project = Project::new(file.name.clone(), project_path);
         project.file = file;
+        project.revisions.insert(project_file_path.clone(), storage::revision(json.as_bytes()));
         project.project_file_path = project_file_path;
+        project.resolve_active_scene()?;
         project.is_loaded = true;
         
         Ok(project)
     }
     
     pub fn save(&mut self) -> Result<(), ProjectError> {
-        self.file.modified_at = Utc::now();
-        
-        if let Some(parent) = self.project_file_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        let json = serde_json::to_string_pretty(&self.file)?;
-        fs::write(&self.project_file_path, json)?;
-        
-        Ok(())
+        self.write_files()
     }
-    
+
     pub fn get_name(&self) -> &str {
         &self.file.name
     }
@@ -426,9 +409,28 @@ impl Project {
 
     /// 将当前场景序列化为完整快照（含层级、组件、脚本绑定），用于撤销/重做。
     pub fn snapshot_to_json(scene: &Scene) -> Result<String, ProjectError> {
+        Self::default().editing_snapshot(scene)
+    }
+
+    /// Undo/redo works across New Scene, so it must restore the document key too.
+    pub fn editing_snapshot(&self, scene: &Scene) -> Result<String, ProjectError> {
         let mut snapshot = Project::new("__scene_snapshot__".to_string(), PathBuf::from("."));
+        snapshot.file.active_scene.clone_from(&self.file.active_scene);
         snapshot.sync_from_scene(scene);
-        serde_json::to_string(&snapshot.file).map_err(ProjectError::from)
+        Ok(serde_json::to_string(&snapshot.file)?)
+    }
+
+    pub fn restore_editing_snapshot(&mut self, json: &str, scene: &mut Scene) -> Result<(), ProjectError> {
+        let file: ProjectFile = serde_json::from_str(json)?;
+        if let Some(key) = &file.active_scene {
+            self.select_scene_file(&self.project_path.join("assets").join(key))?;
+        } else if self.is_standalone() {
+            self.file.active_scene = None;
+        }
+        let mut snapshot = Project::new(file.name.clone(), PathBuf::from("."));
+        snapshot.file = file;
+        snapshot.sync_to_scene(scene);
+        Ok(())
     }
 
     /// 从快照恢复场景。替换已有实体并保留合法、唯一的实体 ID。
@@ -479,6 +481,9 @@ impl Project {
                     }),
                     parent_id: scene.get_parent(entity).map(|p| p.id),
                     material: renderable.and_then(|r| r.material_path.clone()),
+                    texture_path: renderable.and_then(|r| r.texture_path.clone()),
+                    cast_shadow: renderable.map_or(true, |r| r.cast_shadow),
+                    receive_shadow: renderable.map_or(true, |r| r.receive_shadow),
                     pbr_material: renderable.and_then(|r| r.pbr_material.clone()),
                 };
                 

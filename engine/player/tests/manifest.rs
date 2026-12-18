@@ -161,3 +161,23 @@ fn invalid_script_name_is_rejected() {
     manifest.scripts = vec!["Game.exe".to_string()];
     assert!(manifest.validate().is_err());
 }
+
+#[test]
+fn gameplay_selection_is_independent_of_product_title() {
+    let mut config = PlayerBuildConfig::new(
+        "Third Person Demo",
+        "1.0.0",
+        "scenes/main.scene",
+        TargetPlatform::host(),
+    );
+    let build = |cfg: &PlayerBuildConfig| PlayerManifest::new(cfg, vec![], vec![]);
+    assert!(!build(&config).third_person_demo);
+    config.product_name = "Quartz".into();
+    config.third_person_demo = true;
+    let mut json = serde_json::to_value(build(&config)).unwrap();
+    let restored: PlayerManifest = serde_json::from_value(json.clone()).unwrap();
+    assert!(restored.third_person_demo);
+    json.as_object_mut().unwrap().remove("third_person_demo");
+    let legacy: PlayerManifest = serde_json::from_value(json).unwrap();
+    assert!(!legacy.third_person_demo);
+}

@@ -40,7 +40,10 @@ thread_local! {
 /// 资源先随会话退出，再将进程状态交给启动器。
 pub fn run() {
     let start = Instant::now();
-    startup::prepare_runtime_dir();
+    if let Err(error) = startup::prepare_runtime_dir() {
+        eprintln!("准备编辑器运行目录失败，未启动会话。{error}");
+        std::process::exit(2);
+    }
     startup::setup_bundled_runtime();
     let (dfx, log_path) = dfx_init::setup_dfx();
     let result = session::run(dfx.clone(), &log_path, start);

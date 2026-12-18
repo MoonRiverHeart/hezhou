@@ -5,7 +5,7 @@
 
 ## 共用 Luma UI
 
-编辑器和 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 共用字体与排版、树视图、停靠布局、属性检查器、颜色选择器、素材网格和预览视口。Cargo 会获取固定版本的 Luma UI。工程、实体、脚本和撤销由 Hezhou 管理，编辑器与 Player 共用帧调度和渲染准备逻辑。
+编辑器和 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/tree/main) 共用字体与排版、树视图、停靠布局、属性检查器、颜色选择器、素材网格和预览视口。Cargo 会获取固定版本的 Luma UI。工程、实体、脚本和撤销由 Hezhou 管理，编辑器与 Player 共用帧调度和渲染准备逻辑。
 
 [架构与验证指南](docs/LUMA_UI.md)介绍模块边界、版本、工作台和回归测试。在 `engine/` 中运行 `python3 scripts/verify.py contract` 即可先检查 Rust 与 C# 接口。
 
@@ -95,17 +95,17 @@ cargo run --bin mono_triangle_demo --features mono
 4. 观察旋转速度立即改变
 
 #### `mono_hot_reload_test`
-**自动化热重载测试**，验证：
-- C#脚本修改后重新编译
-- Mono assembly unload/reload
-- 静态变量重新初始化
-- 修改效果自动验证
 
-运行命令：
+安装 Mono SDK，确保命令行能找到 `mcs`（Windows 为 `mcs.bat`），再从仓库根目录运行。
+
 ```bash
 cd engine
-cargo run --bin mono_hot_reload_test --features mono
+cargo run -p hezhou-examples --bin mono_hot_reload_test --features mono
 ```
+
+测试在独立临时目录编译两版 C# DLL，使用编辑器的 `MonoUIExecutor` 在同一 Mono 域中热重载。
+同一方法 `UpdateRotation(0.5)` 在重载前返回 45°，重载后返回 90°。
+测试保留工程中的源码和现有 DLL。缺少编译器、编译或加载失败、计算结果不符时，进程以非零状态退出。
 
 #### `mono_ui_demo`
 **UI系统 + Mono JIT**，展示：

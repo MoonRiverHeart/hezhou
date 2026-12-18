@@ -113,45 +113,19 @@ impl EngineBridge for RustBridge {
     fn get_scene_tree(&self) -> Result<Vec<SceneTreeNode>> {
         let scene = self.scene_ref()?;
         
-        let mut tree = Vec::new();
-        for entity in &scene.root_entities {
-            let name = scene.entity_names.get(&entity.id)
+        build_scene_tree(scene.root_entities.iter().map(|root| root.id), |id| {
+            let name = scene.entity_names.get(&id)
                 .cloned()
-                .unwrap_or_else(|| format!("Entity_{}", entity.id));
-            
-            // 获取子节点
-            let children = scene.world.get_children(*entity)
-                .into_iter()
-                .map(|child| {
-                    let child_name = scene.entity_names.get(&child.id)
-                        .cloned()
-                        .unwrap_or_else(|| format!("Entity_{}", child.id));
-                    SceneTreeNode {
-                        entity_id: SchemaU64(child.id),
-                        name: child_name,
-                        children: Vec::new(),
-                    }
-                })
-                .collect();
-            
-            tree.push(SceneTreeNode {
-                entity_id: SchemaU64(entity.id),
-                name,
-                children,
-            });
-        }
-        Ok(tree)
+                .unwrap_or_else(|| format!("Entity_{id}"));
+            let children = scene.world.children(Entity::new(id)).iter().map(|child| child.id).collect();
+            (name, children)
+        })
     }
 
     fn list_entities(&self) -> Result<Vec<EntityInfo>> {
-        let scene = self.scene_ref()?;
-        
-        let mut result = Vec::new();
-        for entity in &scene.root_entities {
-            let info = self.get_entity_info(entity.id)?;
-            result.push(info);
-        }
-        Ok(result)
+        self.scene_ref()?.world.entities()
+            .map(|entity| self.get_entity_info(entity.id))
+            .collect()
     }
 
     fn get_entity_info(&self, entity_id: u64) -> Result<EntityInfo> {

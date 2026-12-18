@@ -35,6 +35,10 @@ impl EventDispatcher {
         Arc::as_ptr(&self.widget_tree)
     }
 
+    pub(crate) fn modal_dialog(&self) -> Option<WidgetId> {
+        self.widget_tree.lock().modal_dialog()
+    }
+
     pub fn dispatch_event(&mut self, event: &mut Event) {
         // 捕获拖动后，指针移出控件仍向最初按下的目标发送移动和释放。
         if let Some((pointer, id)) = self.drag_capture {
@@ -44,6 +48,13 @@ impl EventDispatcher {
                     EventType::TouchMove | EventType::TouchEnd | EventType::TouchCancel
                 )
             {
+                let tree = self.widget_tree.lock();
+                if !tree.accepts_input(id, tree.modal_dialog()) {
+                    self.drag_capture = None;
+                    event.stopped = true;
+                    return;
+                }
+                drop(tree);
                 if event.event_type != EventType::TouchMove {
                     self.drag_capture = None;
                 }
@@ -94,6 +105,7 @@ impl EventDispatcher {
                 _ => None,
             };
             
+            event.stopped |= self.modal_dialog().is_some();
             let new_hovered = target;
             let old_hovered = self.hovered_widget;
             
@@ -160,6 +172,7 @@ impl EventDispatcher {
 
         let tree = self.widget_tree.lock();
         let path = tree.find_path(event.target);
+        let in_dialog = tree.modal_dialog().is_some();
 
         // 滚轮从命中控件向外只冒泡一次，弹层空白也应遮住下层面板和场景。
         if event.event_type == EventType::MouseWheel {
@@ -172,7 +185,7 @@ impl EventDispatcher {
                 .map_or(0, |i| i + 1);
             drop(tree);
             self.dispatch_bubbling(&path[start..], event);
-            event.stopped |= modal || preview_margin;
+            event.stopped |= in_dialog || modal || preview_margin;
             return;
         }
 
@@ -197,6 +210,7 @@ impl EventDispatcher {
             self.dispatch_bubbling(&path, event);
         }
 
+        event.stopped |= in_dialog;
         let gesture = self.gesture_recognizer.lock().process_event(event);
         
         // Process gesture Tap on Button even when event.stopped — Button intentionally
@@ -205,6 +219,9 @@ impl EventDispatcher {
         if let Some(g) = gesture {
             if g.gesture_type == GestureType::Tap {
                 let mut tree = self.widget_tree.lock();
+                if in_dialog && !tree.accepts_input(g.target, tree.modal_dialog()) {
+                    return;
+                }
                 let widget_type = tree.get_widget(g.target)
                     .map(|w| w.widget_type())
                     .unwrap_or("");
@@ -252,9 +269,12 @@ impl EventDispatcher {
         let mut tree = self.widget_tree.lock();
         
         // 有文本焦点时，输入只发送给当前编辑控件。自定义控件仍可在未聚焦时监听按键。
+        let modal = tree.modal_dialog();
         let focused = crate::thunk::ui_get_focused_input_field();
         if focused != 0 {
-            if let Some(widget) = tree.get_widget_mut(WidgetId::from_raw(focused)) {
+            let id = WidgetId::from_raw(focused);
+            if !tree.accepts_input(id, modal) { return; }
+            if let Some(widget) = tree.get_widget_mut(id) {
                 if widget.on_event(event) == EventResult::ImmediateStop {
                     event.immediate_stopped = true;
                 }
@@ -268,6 +288,7 @@ impl EventDispatcher {
                 break;
             }
             
+            if !tree.accepts_input(widget_id, modal) { continue; }
             if let Some(widget) = tree.get_widget_mut(widget_id) {
                 let result = widget.as_mut().on_event(event);
                 match result {

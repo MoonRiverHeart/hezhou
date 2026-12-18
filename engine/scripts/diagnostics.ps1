@@ -40,7 +40,7 @@ param(
         'RUST_VERSION', 'MONO_VERSION', 'HEZHOU_MCP'
     ),
 
-    # 单个文件最大字节数（文本文件超出则保留尾部）。
+    # 单个文件最大字节数（JSON 超限跳过，其他文本保留尾部）。
     [int]$MaxFileMB = 10,
 
     # 诊断包内容总大小上限（MB）。
@@ -80,6 +80,7 @@ $script:MaxTotalBytes = [Math]::Max(1, $MaxTotalMB) * 1MB
 $script:MaxFilesPerDir = [Math]::Max(1, $MaxFilesPerDir)
 $script:MaxAssetEntries = [Math]::Max(1, $MaxAssetEntries)
 $script:SkipSystemInfo = $SkipSystemInfo.IsPresent
+$script:SecretName = '(?:passwords?|passwd|pwd|secrets?|tokens?|(?:api|access|secret|private)[_ -]?key|authorization|credentials?)'
 
 $script:TextExtensions = @(
     '.log', '.txt', '.json', '.trace', '.csv', '.md', '.yml', '.yaml',
@@ -251,10 +252,11 @@ function Invoke-Redaction {
         }
     }
 
-    # 常见密钥/令牌形态。
+    # 日志中常有带引号的键、含空格或转义引号的值，以及独立出现的令牌。
     $secretPatterns = @(
-        @{ pattern = '(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|private[_-]?key)\s*[:=]\s*)("?[^\s"''`,;]{3,}"?)'; replacement = '$1<REDACTED>' },
-        @{ pattern = '(?i)(\bBearer\s+)[A-Za-z0-9\-._~+/]{8,}=*'; replacement = '$1<REDACTED>' },
+        @{ pattern = '(?i)(' + $script:SecretName + '\\?["'']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*''|[^\r\n]+)'; replacement = '$1<REDACTED>' },
+        @{ pattern = '(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9\-._~+/]+=*'; replacement = '$1<REDACTED>' },
+        @{ pattern = '(?i)\bgithub_pat_[A-Za-z0-9_]+'; replacement = '<REDACTED>' },
         @{ pattern = '(?i)(\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,})'; replacement = '<REDACTED>' },
         @{ pattern = '(?i)(\bsk-[A-Za-z0-9]{16,})'; replacement = '<REDACTED>' },
         @{ pattern = '(?i)(\bAKIA[0-9A-Z]{16}\b)'; replacement = '<REDACTED>' },
@@ -268,6 +270,41 @@ function Invoke-Redaction {
         }
     }
     return $result
+}
+
+# 在 JSON 序列化前逐层处理。按解码后的键名整体替换值，避免对象、数组、
+# 转义字符或跨行内容残留。单元素和空数组不能由 PowerShell 管道展开。
+function Protect-JsonValue {
+    param($Value, [object[]]$Pairs)
+    if ($Value -is [string]) {
+        return Invoke-Redaction -Text $Value -Pairs $Pairs
+    }
+    if ($Value -is [System.Collections.IList]) {
+        for ($i = 0; $i -lt $Value.Count; $i++) {
+            $Value[$i] = Protect-JsonValue $Value[$i] $Pairs
+        }
+    } elseif ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Management.Automation.PSCustomObject]) {
+        $isMap = $Value -is [System.Collections.IDictionary]
+        $keys = if ($isMap) { $Value.psbase.Keys } else { $Value.psobject.Properties.Name }
+        foreach ($key in $keys) {
+            if ($key -match ($script:SecretName + '\s*$')) {
+                $script:RedactionStats.secret++
+                $safe = '<REDACTED>'
+            } elseif ($isMap) {
+                $safe = Protect-JsonValue $Value[$key] $Pairs
+            } else {
+                $safe = Protect-JsonValue $Value.$key $Pairs
+            }
+            if ($isMap) { $Value[$key] = $safe } else { $Value.$key = $safe }
+        }
+    }
+    return ,$Value
+}
+
+function ConvertTo-RedactedJson {
+    param($Value, [object[]]$Pairs)
+    $safe = Protect-JsonValue $Value $Pairs
+    return ConvertTo-Json -InputObject $safe -Depth 100 -WarningAction Stop
 }
 
 function Test-SensitivePath {
@@ -349,24 +386,30 @@ function Copy-SafeFile {
     }
 
     $truncated = $false
-    $bytes = [System.IO.File]::ReadAllBytes($SourcePath)
-    if ($bytes.LongLength -gt $script:MaxFileBytes) {
-        $truncated = $true
-        $readLength = [int]$script:MaxFileBytes
-        $tail = New-Object byte[] $readLength
-        [Array]::Copy($bytes, $bytes.Length - $readLength, $tail, 0, $readLength)
-        $bytes = $tail
+    if ($extension -eq '.json') {
+        $data = Get-SafeJsonFile $SourcePath
+        if ($null -eq $data) { return $false }
+        $redactedText = ConvertTo-RedactedJson $data $Pairs
+    } else {
+        $bytes = [System.IO.File]::ReadAllBytes($SourcePath)
+        if ($bytes.LongLength -gt $script:MaxFileBytes) {
+            $truncated = $true
+            $readLength = [int]$script:MaxFileBytes
+            $tail = New-Object byte[] $readLength
+            [Array]::Copy($bytes, $bytes.Length - $readLength, $tail, 0, $readLength)
+            $bytes = $tail
+        }
+        $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+        $redactedText = Invoke-Redaction -Text $text -Pairs $Pairs
     }
-
-    $text = [System.Text.Encoding]::UTF8.GetString($bytes)
-    $redactedText = Invoke-Redaction -Text $text -Pairs $Pairs
 
     $target = Join-Path $StagingDir $ArchivePath
     New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
     [System.IO.File]::WriteAllText($target, $redactedText, [System.Text.UTF8Encoding]::new($false))
 
-    $script:TotalBytes += $redactedText.Length
-    Add-FileRecord -ArchivePath $ArchivePath -Bytes $redactedText.Length -Category $Category -Truncated $truncated -Redacted $true
+    $writtenBytes = [System.Text.Encoding]::UTF8.GetByteCount($redactedText)
+    $script:TotalBytes += $writtenBytes
+    Add-FileRecord -ArchivePath $ArchivePath -Bytes $writtenBytes -Category $Category -Truncated $truncated -Redacted $true
     return $true
 }
 
@@ -609,8 +652,7 @@ function Collect-SystemInfo {
             culture       = [System.Globalization.CultureInfo]::CurrentCulture.Name
         }
     }
-    $json = $payload | ConvertTo-Json -Depth 8
-    $json = Invoke-Redaction -Text $json -Pairs $Pairs
+    $json = ConvertTo-RedactedJson $payload $Pairs
     Write-Utf8 (Join-Path $systemDir 'system.json') $json
     Add-FileRecord -ArchivePath 'system/system.json' -Bytes $json.Length -Category 'system' -Truncated $false -Redacted $true
 }
@@ -701,8 +743,7 @@ function Collect-CrashFiles {
         }
     }
     if ($dumps.Count -gt 0) {
-        $dumpJson = $dumps | ConvertTo-Json -Depth 4
-        Write-Utf8 (Join-Path $crashDir 'excluded-dumps.json') (Invoke-Redaction $dumpJson $Pairs)
+        Write-Utf8 (Join-Path $crashDir 'excluded-dumps.json') (ConvertTo-RedactedJson $dumps $Pairs)
     }
     return [pscustomobject]@{ files = $collected; dumps_excluded = $dumps.Count }
 }
@@ -745,9 +786,21 @@ function New-ErrorScan {
 function Get-SafeJsonFile {
     param([string]$Path)
     try {
-        return Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json
+        $reason = Test-SensitivePath $Path
+        if ($reason) {
+            Add-Excluded $Path $reason
+            return $null
+        }
+        if ((Get-Item -LiteralPath $Path).Length -gt $script:MaxFileBytes) {
+            Add-Excluded $Path 'JSON 超出单文件上限，截断会丢失脱敏所需的键名'
+            return $null
+        }
+        $text = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+        return ConvertFrom-Json -InputObject $text -AsHashtable -NoEnumerate -Depth 64 -ErrorAction Stop
     } catch {
-        Add-Warning "解析 JSON 失败 $Path : $($_.Exception.Message)"
+        # 解析器异常可能含有原始配置片段，不能复制到报告。
+        Add-Warning "无法安全解析 JSON，已跳过 $Path"
+        Add-Excluded $Path 'JSON 解析失败'
         return $null
     }
 }
@@ -785,7 +838,7 @@ function Add-FileIndex {
         label = $Label
         files = $entries
     }
-    $json = Invoke-Redaction ($payload | ConvertTo-Json -Depth 6) $Pairs
+    $json = ConvertTo-RedactedJson $payload $Pairs
     $target = Join-Path $StagingDir $ArchivePath
     New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
     Write-Utf8 $target $json
@@ -1126,7 +1179,7 @@ function Invoke-DiagnosticsCollection {
         warnings            = @($script:Warnings)
         self_test           = $IsSelfTest.IsPresent
     }
-    $summaryJson = Invoke-Redaction ($summary | ConvertTo-Json -Depth 10) $safePairs
+    $summaryJson = ConvertTo-RedactedJson $summary $safePairs
     Write-Utf8 (Join-Path $staging 'summary.json') $summaryJson
     Add-FileRecord -ArchivePath 'summary.json' -Bytes $summaryJson.Length -Category 'metadata' -Truncated $false -Redacted $true
 
@@ -1210,12 +1263,19 @@ function Invoke-DiagnosticsSelfTest {
     $userMarker = if ($userName) { $userName } else { 'example' }
 
     # 日志：包含家目录、用户名、密码/token/Bearer 等敏感内容
+    $fakePat = 'github_pat_' + 'FIXTURE_PAT_BODY_1234567890'
     Write-FixtureFile (Join-Path $fixture 'logs/hezhou_2026-11-08.log') @"
 [INFO] 启动 at $homeMarker\project
 [WARN] user=$userMarker
 [ERROR] password=hunter2-in-log
 [ERROR] token=SECRET_TOKEN_IN_LOG
 [ERROR] Authorization: Bearer abc.def.ghi
+[ERROR] Authorization: Basic YmFzaWNGaXh0dXJl
+[ERROR] {"client_secret":"a quoted \"log_secret_tail\""}
+[ERROR] {\"password\":\"log_escaped_marker\"}
+[ERROR] {"token":["a","log_array_marker"]}
+[ERROR] password='two words log_password_tail'
+[ERROR] standalone $fakePat
 [INFO] normal line ok
 "@
     Write-FixtureFile (Join-Path $fixture 'logs/token.txt') 'token=SHOULD_NOT_BE_COLLECTED'
@@ -1236,7 +1296,11 @@ password=crashed-secret
   "path": "$homeJson\\project",
   "created_at": "2026-01-01T00:00:00Z",
   "modified_at": "2026-01-01T00:00:00Z",
-  "settings": { "game_width": 1280, "game_height": 720, "fps": 60 },
+  "settings": {
+    "game_width": 1280, "game_height": 720, "fps": 60,
+    "plugins": [{"api_key":"PLUGIN_KEY_MARKER", "password":"a \"complex\" json_password_tail"}],
+    "credentials": {"value": "CREDENTIAL_MARKER"}, "token": ["TOKEN_ARRAY_MARKER"]
+  },
   "entities": [ { "id": 1 } ],
   "assets": [],
   "scripts": []
@@ -1248,7 +1312,7 @@ password=crashed-secret
   "executable_name": "fixture-game",
   "start_scene": "scenes/main.scene",
   "quality": "high",
-  "window": { "width": 1280, "height": 720, "mode": "windowed" },
+  "window": { "width": 1280, "height": 720, "mode": "windowed", "accessToken": "BUILD_TOKEN_MARKER" },
   "targets": ["windows", "linux"],
   "version": "1.0.0",
   "log_dir": "logs",
@@ -1281,13 +1345,15 @@ password=crashed-secret
 '@
     Write-FixtureFile (Join-Path $fixture 'player/logs/player.log') "启动 $homeMarker\player; user=$userMarker; token=PLAYER_TOKEN_SECRET"
     Write-FixtureFile (Join-Path $fixture 'player/logs/startup-error.log') 'startup failed: password=STARTUP_SECRET'
-    Write-FixtureFile (Join-Path $fixture 'player/build-config.json') '{"product_name":"FixtureGame"}'
+    Write-FixtureFile (Join-Path $fixture 'player/build-config.json') '{"product_name":"FixtureGame","Api-Key":"PLAYER_API_MARKER"}'
     [System.IO.File]::WriteAllBytes((Join-Path (New-Item -ItemType Directory -Force (Join-Path $fixture 'player/scripts')).FullName 'Game.dll'), [byte[]](1..16))
     [System.IO.File]::WriteAllBytes((Join-Path (New-Item -ItemType Directory -Force (Join-Path $fixture 'player/runtime/mono')).FullName 'mono.dll'), [byte[]](1..16))
     Write-FixtureFile (Join-Path $fixture 'player/certs/client.pfx') 'certificate-placeholder'
 
     # 额外 include 路径
     Write-FixtureFile (Join-Path $fixture 'extra/notes.log') "extra log $homeMarker user=$userMarker"
+    Write-FixtureFile (Join-Path $fixture 'extra/list.json') '[{"\u0074oken":"ESCAPED_KEY_MARKER","label":"ok"}]'
+    Write-FixtureFile (Join-Path $fixture 'extra/broken.json') '{"password":"BROKEN_MARKER"'
     Write-FixtureFile (Join-Path $fixture 'extra/id_rsa') 'PRIVATE KEY SHOULD NOT BE COLLECTED'
 
     $packageOut = Join-Path $root 'package'
@@ -1311,6 +1377,10 @@ password=crashed-secret
         foreach ($needle in @(
                 'hunter2-in-log', 'secret_token_in_log', 'abc.def.ghi',
                 'fixture_api_key_secret', 'never_collect', 'player_token_secret',
+                'plugin_key_marker', 'json_password_tail', 'credential_marker', 'token_array_marker',
+                'build_token_marker', 'player_api_marker', 'escaped_key_marker', 'broken_marker',
+                'ymfzawngaxh0dxjl', 'log_secret_tail', 'log_password_tail', 'fixture_pat_body',
+                'log_escaped_marker', 'log_array_marker',
                 'startup_secret', 'crashed-secret', 'private key should not be collected'
             )) {
             Assert-True (-not $lower.Contains($needle)) "脱敏失败：$Path 中仍包含 $needle"
@@ -1340,9 +1410,11 @@ password=crashed-secret
         'project/build.settings.json',
         'project/assets-index.json',
         'player/manifest.json',
+        'player/build-config.json',
         'logs/player-package-logs/player.log',
         'logs/player-package-logs/startup-error.log',
-        'extra/path1/notes.log'
+        'extra/path1/notes.log',
+        'extra/path1/list.json'
     )
     foreach ($relative in $required) {
         $candidate = Join-Path $checkDir ($relative -replace '/', [IO.Path]::DirectorySeparatorChar)
@@ -1352,7 +1424,7 @@ password=crashed-secret
     # 敏感文件必须完全不存在于 zip 中。
     $forbidden = @(
         'token.txt', 'credentials.env', 'client.pfx', 'memory.dmp',
-        'id_rsa', 'mono.dll', 'Game.dll'
+        'id_rsa', 'mono.dll', 'Game.dll', 'broken.json'
     )
     $allZipFiles = Get-ChildItem -LiteralPath $checkDir -Recurse -File
     foreach ($file in $allZipFiles) {
@@ -1363,12 +1435,20 @@ password=crashed-secret
 
     # 脱敏断言：扫描 zip 中所有文本文件。
     foreach ($file in ($allZipFiles | Where-Object { $script:TextExtensions -contains $_.Extension.ToLowerInvariant() })) {
-        $text = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue
+        $text = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop
         if ($null -ne $text) { Assert-NoSecret $text $file.FullName }
+        if ($file.Extension -eq '.json') { ConvertFrom-Json -InputObject $text -ErrorAction Stop | Out-Null }
     }
+    foreach ($path in @($result.summary_path, $result.report_path)) {
+        Assert-NoSecret (Get-Content -LiteralPath $path -Raw) $path
+    }
+    $list = ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $checkDir 'extra/path1/list.json') -Raw) -NoEnumerate
+    Assert-True ($list -is [array] -and $list.Count -eq 1 -and $list[0].label -eq 'ok' -and $list[0].token -eq '<REDACTED>') '单元素数组或转义键脱敏有误'
     Assert-True ((Get-Content -LiteralPath (Join-Path $checkDir 'summary.json') -Raw) -match '"self_test"\s*:\s*true') 'summary.json 未标记 self_test'
     $parsedSummary = Get-Content -LiteralPath (Join-Path $checkDir 'summary.json') -Raw | ConvertFrom-Json
     Assert-True ($parsedSummary.sources.project.found -eq $true) '工程摘要未标记 found'
+    $settings = $parsedSummary.sources.project.summary.project.game_settings
+    Assert-True ($settings.fps -eq 60 -and $settings.plugins[0].api_key -eq '<REDACTED>') '摘要应保留正常设置并脱敏嵌套字段'
     Assert-True ($parsedSummary.sources.player.manifest_valid -eq $true) 'Player manifest 未校验通过'
     Assert-True (@($parsedSummary.redaction.excluded_files).Count -gt 0) '未记录任何被排除文件'
 

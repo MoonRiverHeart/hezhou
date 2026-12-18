@@ -25,12 +25,14 @@
 
 use hezhou_animation::gltf::AnimationAssetData;
 use hezhou_animation::{
-    AnimationState, AnimationStateMachine, JointPalette, Pose, Skin, Skeleton, StateEvent,
+    AnimationState, AnimationStateMachine, JointPalette, Pose, Skeleton, Skin, StateEvent,
     TransitionCurve,
 };
 use hezhou_asset::animation_bridge::imported_scene_to_gltf_asset;
 
+use crate::animation_control::{Playback, PlayerAnimationState};
 use crate::skinned_asset::SelectedSkinnedAsset;
+use std::rc::Rc;
 
 /// 状态图错误。
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,9 @@ pub struct PlayerAnimationGraph {
     skeleton: Skeleton,
     skin: Skin,
     machine: AnimationStateMachine,
+    // ABI 按导入顺序索引；clips 只用于排序后的诊断列表。
+    tracks: Vec<hezhou_animation::AnimationClip>,
+    playback: Option<Rc<Playback>>,
     clips: Vec<AnimationGraphClip>,
     mapping: Vec<(AnimationState, Option<String>)>,
     warnings: Vec<String>,
@@ -169,6 +174,8 @@ impl PlayerAnimationGraph {
             skeleton,
             skin,
             machine,
+            tracks: data.clips,
+            playback: None,
             clips,
             mapping,
             warnings,
@@ -176,19 +183,69 @@ impl PlayerAnimationGraph {
         })
     }
 
+    /// 将同一蒙皮资产的单剪辑控制器和状态图绑定到一个时钟。
+    pub(crate) fn bind_playback(&mut self, timeline: &PlayerAnimationState) {
+        self.playback = Some(timeline.playback.clone());
+        self.publish_state();
+    }
+
+    fn publish_state(&self) {
+        let Some(clock) = &self.playback else { return };
+        let clip = self.machine.clip(self.current_state());
+        let index =
+            clip.and_then(|clip| self.tracks.iter().position(|track| track.name == clip.name));
+        clock.current.set(index.map_or(-1, |i| i as i32));
+        clock.graph.set(true);
+        clock.time.set(self.machine.current_time());
+        if clock.speed.get() < 0.0 {
+            clock.speed.set(clock.speed.get().abs());
+        }
+    }
+
+    fn manual_clip(&self) -> bool {
+        self.playback
+            .as_ref()
+            .is_some_and(|clock| !clock.graph.get())
+    }
+
+    /// 窗口 host 只推进当前采样源。暂停期间保留过渡权重。
+    pub(crate) fn advance_player(&mut self, timeline: &mut PlayerAnimationState, dt: f32) {
+        if self.manual_clip() {
+            timeline.advance(dt);
+        } else {
+            self.update(dt);
+        }
+    }
+
     /// 每帧推进状态机与过渡，返回事件。
     pub fn update(&mut self, dt: f32) -> Vec<StateEvent> {
-        let events = self.machine.update(dt);
-        for event in &events {
-            if matches!(event, StateEvent::TransitionStarted { .. }) {
-                self.transitions += 1;
+        let dt = if let Some(clock) = &self.playback {
+            if !clock.graph.get() || !clock.playing.get() || clock.speed.get() == 0.0 {
+                return Vec::new();
             }
+            dt * clock.speed.get()
+        } else {
+            dt
+        };
+        if !dt.is_finite() {
+            return Vec::new();
+        }
+        let events = self.machine.update(dt);
+        if let Some(clock) = &self.playback {
+            clock.time.set(self.machine.current_time());
         }
         events
     }
 
     /// 采样当前（含过渡混合）Pose。
     pub fn sample(&self) -> Pose {
+        if let Some(clock) = self.playback.as_ref().filter(|clock| !clock.graph.get()) {
+            if let Some(clip) = self.tracks.get(clock.current.get() as usize) {
+                // 手动时间轴处理循环。显式跳到末帧时应显示末帧。
+                return clip.sample(clock.time.get(), false, &self.skeleton);
+            }
+            return Pose::from_locals(self.skeleton.default_pose());
+        }
         self.machine.sample(&self.skeleton)
     }
 
@@ -200,33 +257,38 @@ impl PlayerAnimationGraph {
 
     /// 切换状态（C# `animation_set_state`）；同状态返回 Ok（no-op）。
     pub fn set_state(&mut self, name: &str) -> Result<AnimationState, AnimationGraphError> {
-        let state = AnimationState::from_name(name.trim())
-            .ok_or_else(|| AnimationGraphError::UnknownState { name: name.to_string() })?;
-        if self.machine.current_state() == state {
-            return Ok(state);
-        }
-        if self.machine.transition_to(state, 0.2) {
-            self.transitions += 1;
-            Ok(state)
-        } else {
-            Err(AnimationGraphError::TransitionRejected { state })
-        }
+        self.select_state(name, false)
     }
 
     /// 触发状态（C# `animation_trigger`）；同状态 restart（便于重复攻击）。
     pub fn trigger(&mut self, name: &str) -> Result<AnimationState, AnimationGraphError> {
-        let state = AnimationState::from_name(name.trim())
-            .ok_or_else(|| AnimationGraphError::UnknownState { name: name.to_string() })?;
-        if self.machine.current_state() == state {
-            self.machine.restart();
-            return Ok(state);
-        }
-        if self.machine.transition_to(state, 0.2) {
+        self.select_state(name, true)
+    }
+
+    fn select_state(
+        &mut self,
+        name: &str,
+        restart: bool,
+    ) -> Result<AnimationState, AnimationGraphError> {
+        let state = AnimationState::from_name(name.trim()).ok_or_else(|| {
+            AnimationGraphError::UnknownState {
+                name: name.to_string(),
+            }
+        })?;
+        if self.manual_clip() {
+            // 手动采样后，不从上次已停止的图过渡继续混合。
+            self.machine.reset_to(state);
+        } else if self.machine.current_state() == state {
+            if restart {
+                self.machine.restart()
+            }
+        } else if self.machine.transition_to(state, 0.2) {
             self.transitions += 1;
-            Ok(state)
         } else {
-            Err(AnimationGraphError::TransitionRejected { state })
+            return Err(AnimationGraphError::TransitionRejected { state });
         }
+        self.publish_state();
+        Ok(state)
     }
 
     /// 当前状态。
@@ -234,19 +296,23 @@ impl PlayerAnimationGraph {
         self.machine.current_state()
     }
 
-    /// 当前状态名。
+    /// 状态机保留的状态名。手动控制期间由时间轴的 current/time 决定实际采样。
     pub fn current_state_name(&self) -> &'static str {
         self.machine.current_state().name()
     }
 
     /// 是否正在过渡。
     pub fn is_transitioning(&self) -> bool {
-        self.machine.is_transitioning()
+        !self.manual_clip() && self.machine.is_transitioning()
     }
 
     /// 过渡 alpha（无过渡 1.0）。
     pub fn transition_alpha(&self) -> f32 {
-        self.machine.transition_alpha()
+        if self.manual_clip() {
+            1.0
+        } else {
+            self.machine.transition_alpha()
+        }
     }
 
     /// clip 列表摘要。
@@ -271,6 +337,14 @@ impl PlayerAnimationGraph {
 
     /// 单行摘要。
     pub fn summary(&self) -> String {
+        if let Some(clock) = self.playback.as_ref().filter(|clock| !clock.graph.get()) {
+            return format!(
+                "手动播放 clip {} time={:.3}s playing={}",
+                clock.current.get(),
+                clock.time.get(),
+                clock.playing.get()
+            );
+        }
         let state = self.machine.current_state();
         let mapped = self
             .mapping
@@ -329,8 +403,76 @@ mod tests {
     }
 
     #[test]
+    fn script_and_gpu_share_one_clock_across_seek_pause_and_state_changes() {
+        use crate::animation_control::AnimationClipEntry;
+        use crate::csharp_context::*;
+        use hezhou_animation::{Channel, Keyframe};
+        // 与诊断列表的字母顺序相反，确保索引来自导入顺序。
+        let mut data = asset_data(&["Run", "Idle"]);
+        for (clip, start) in data.clips.iter_mut().zip([10., 0.]) {
+            let mut channel = Channel::translation(0);
+            for t in [0., 1.] {
+                channel
+                    .add_key(Keyframe::translation(t, Vec3::new(start + t, 0., 0.)))
+                    .unwrap();
+            }
+            clip.channels.push(channel);
+        }
+        let mut timeline = PlayerAnimationState::new(
+            data.clips
+                .iter()
+                .map(|c| AnimationClipEntry {
+                    name: Some(c.name.clone()),
+                    duration: c.duration,
+                })
+                .collect(),
+        );
+        let mut graph = PlayerAnimationGraph::from_asset_data(data, vec![]).unwrap();
+        graph.bind_playback(&timeline);
+        let x = |graph: &PlayerAnimationGraph| graph.sample_palette().matrices[0].cols[3][0];
+        let tick = |timeline: &mut PlayerAnimationState, graph: &mut PlayerAnimationGraph, dt| {
+            graph.advance_player(timeline, dt);
+        };
+        tick(&mut timeline, &mut graph, 0.25);
+        assert_eq!(timeline.current(), 1);
+        assert_eq!(timeline.time(), 0.25);
+        assert_eq!(x(&graph), 0.25);
+        unsafe {
+            assert_eq!(animation_set_state(&mut graph, c"Run".as_ptr()), 0);
+            tick(&mut timeline, &mut graph, 0.1);
+            assert!(graph.is_transitioning());
+            let pose = graph.sample_palette().to_le_bytes();
+            assert_eq!(animation_set_playing(&mut timeline, 0), 0);
+            tick(&mut timeline, &mut graph, 0.5);
+            assert_eq!(graph.sample_palette().to_le_bytes(), pose);
+            assert_eq!(animation_get_time(&mut timeline), 0.1);
+            assert_eq!(animation_set_time(&mut timeline, 0.75), 0);
+            tick(&mut timeline, &mut graph, 0.5);
+            assert_eq!(x(&graph), 10.75);
+            assert!(!graph.is_transitioning());
+            assert_eq!(animation_play(&mut timeline, 1), 0);
+            assert_eq!(animation_set_speed(&mut timeline, 2.), 0);
+            tick(&mut timeline, &mut graph, 0.25);
+            assert_eq!(x(&graph), 0.5);
+            assert_eq!(animation_play(&mut timeline, 99), -1);
+            assert_eq!(animation_set_state(&mut graph, c"Invalid".as_ptr()), -1);
+            assert_eq!(x(&graph), 0.5);
+            assert_eq!(animation_trigger(&mut graph, c"Run".as_ptr()), 0);
+            tick(&mut timeline, &mut graph, 0.125);
+            assert_eq!(x(&graph), 10.25);
+            assert_eq!(animation_current(&mut timeline), 0);
+            assert_eq!(animation_get_time(&mut timeline), 0.25);
+            assert_eq!(animation_set_speed(&mut timeline, -1.), 0);
+            tick(&mut timeline, &mut graph, 0.125);
+            assert_eq!(x(&graph), 10.125);
+        }
+    }
+
+    #[test]
     fn maps_nine_states_by_clip_names() {
-        let data = asset_data(&["Idle", "Run", "Attack", "JumpLoop", "HitReact", "Death", "Land", "Dodge", "Block"]);
+        let data = asset_data(&[
+            "Idle", "Run", "Attack", "JumpLoop", "HitReact", "Death", "Land", "Dodge", "Block",
+        ]);
         let graph = PlayerAnimationGraph::from_asset_data(data, Vec::new()).expect("graph");
         assert_eq!(graph.clips().len(), 9);
         assert_eq!(graph.mapping().len(), 9);

@@ -57,7 +57,8 @@ typedef struct {
 void* harmony_engine_init(void);
 void harmony_engine_shutdown(void* engine);
 
-// Window context
+// 两个句柄均由引擎持有。请勿单独释放、解引用或互换使用。
+// 销毁引擎前须停止投递窗口和输入事件，等待所有回调结束。
 void* harmony_get_window_context(void* engine);
 void* harmony_get_event_bus(void* engine);
 

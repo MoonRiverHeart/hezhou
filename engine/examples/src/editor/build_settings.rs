@@ -12,6 +12,7 @@
 use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 
+use super::audio_asset_ffi::current_project_root;
 use hezhou_dfx::*;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,9 @@ pub struct BuildSettings {
     pub executable_name: String,
     /// 启动场景（相对 `assets/`）。
     pub start_scene: String,
+    /// 显式启用示例角色控制器。项目名或发行名称变化不影响此开关。
+    #[serde(default)]
+    pub third_person_demo: bool,
     pub quality: String,
     pub window: WindowSettings,
     /// 目标平台列表（`windows`/`linux`）。
@@ -69,6 +73,7 @@ impl Default for BuildSettings {
             product_name: "HezhouGame".to_string(),
             executable_name: "hezhougame".to_string(),
             start_scene: String::new(),
+            third_person_demo: false,
             quality: "high".to_string(),
             window: WindowSettings::default(),
             targets: SUPPORTED_TARGETS.iter().map(|v| v.to_string()).collect(),
@@ -107,6 +112,8 @@ impl BuildSettings {
         let product = self.product_name.trim();
         if product.is_empty() {
             errors.push("product_name 不能为空".to_string());
+        } else if product == "." || product == ".." || product.contains(['/', '\\', ':']) {
+            errors.push("product_name 不能作为目录路径".to_string());
         } else if product.chars().count() > 64 {
             errors.push("product_name 不能超过 64 个字符".to_string());
         }
@@ -173,9 +180,11 @@ impl BuildSettings {
             errors.push("start_scene 不能为空（相对 assets/ 的路径）".to_string());
         } else if !is_safe_relative_path(start_scene) {
             errors.push(format!("start_scene 必须是安全的相对路径: {start_scene}"));
-        } else if !project_root.join("assets").join(start_scene).is_file() {
+        } else if !is_scene_path(Path::new(start_scene)) {
+            errors.push(format!("start_scene 必须是 .scene、.hzscene 或 .hezhou 文件: {start_scene}"));
+        } else if !is_asset_file(project_root, start_scene) {
             errors.push(format!(
-                "start_scene 不存在: assets/{start_scene}（工程根: {}）",
+                "start_scene 不存在或不在工程资产库中: assets/{start_scene}（工程根: {}）",
                 project_root.display()
             ));
         }
@@ -235,14 +244,23 @@ impl SemVerLite {
 
 /// 安全相对路径：非空、无绝对前缀、无 `..`、无反斜杠。
 fn is_safe_relative_path(path: &str) -> bool {
-    if path.is_empty() {
-        return false;
+    hezhou_asset::LogicalPath::new(path).is_ok_and(|p| p.as_str() == path)
+}
+
+fn is_scene_path(path: &Path) -> bool {
+    hezhou_asset::AssetMeta::infer_kind(path) == hezhou_asset::AssetKind::Scene
+}
+
+/// 与资产扫描和工程保存保持一致，隐藏文件和符号链接都不能作为启动场景。
+fn is_asset_file(root: &Path, relative: &str) -> bool {
+    let mut path = root.to_owned();
+    for part in std::iter::once("assets").chain(relative.split('/')) {
+        path.push(part);
+        if part.starts_with('.') || path.is_symlink() {
+            return false;
+        }
     }
-    let normalized = path.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.contains("..") {
-        return false;
-    }
-    !normalized.split('/').any(|segment| segment.is_empty())
+    path.is_file()
 }
 
 /// 设置文件路径。
@@ -253,8 +271,7 @@ pub fn settings_path(project_root: &Path) -> PathBuf {
 /// 无设置文件时从工程推断默认值。
 ///
 /// - product_name：优先读 `project.json` 的 `name`，否则 `HezhouGame`；
-/// - start_scene：优先第一个 `.scene`/`.hzscene` 资产，否则第一个文件资产（并告警），
-///   都没有时用 `scenes/main.scene.json`（导出 dry-run 会生成合成条目）。
+/// - start_scene：优先选择主场景，再按路径排序选择场景。无场景时保留空值并要求用户指定。
 pub fn infer_defaults(project_root: &Path) -> BuildSettings {
     let mut settings = BuildSettings::default();
     if let Ok(text) = std::fs::read_to_string(project_root.join("project.json")) {
@@ -268,73 +285,39 @@ pub fn infer_defaults(project_root: &Path) -> BuildSettings {
     }
     settings.executable_name = settings.sanitized_executable_name();
 
-    if let Some(relative) = first_asset_with_extension(project_root, &["scene", "hzscene"]) {
+    let assets = project_root.join("assets");
+    let main = "scenes/main.scene";
+    if assets.is_symlink() {
+        return settings;
+    }
+    if is_asset_file(project_root, main) {
+        settings.start_scene = main.to_owned();
+    } else if let Some(relative) = first_scene(&assets, &assets) {
         settings.start_scene = relative;
-    } else if let Some(relative) = first_asset_file(project_root) {
-        dfx_warn!(
-            "BuildSettings",
-            "工程未找到 .scene 资产，start_scene 暂用第一个资产: {}（请在 Build Settings 修改）",
-            relative
-        );
-        settings.start_scene = relative;
-    } else {
-        settings.start_scene = "scenes/main.scene.json".to_string();
-        dfx_warn!(
-            "BuildSettings",
-            "工程 assets/ 为空，start_scene 使用占位默认值: {}",
-            settings.start_scene
-        );
     }
     settings
 }
 
-fn first_asset_with_extension(project_root: &Path, extensions: &[&str]) -> Option<String> {
-    let assets_root = project_root.join("assets");
-    let mut paths = Vec::new();
-    collect_files(&assets_root, &mut paths);
-    paths.sort();
-    for path in paths {
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| extensions.iter().any(|wanted| ext.eq_ignore_ascii_case(wanted)))
-            .unwrap_or(false)
-        {
-            if let Ok(relative) = path.strip_prefix(&assets_root) {
-                return Some(relative.to_string_lossy().replace('\\', "/"));
+fn first_scene(assets: &Path, directory: &Path) -> Option<String> {
+    // 只读实际目录和文件。跳过符号链接，避免沿链接递归或选择工程外的场景。
+    std::fs::read_dir(directory)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                return None;
             }
-        }
-    }
-    None
-}
-
-fn first_asset_file(project_root: &Path) -> Option<String> {
-    let assets_root = project_root.join("assets");
-    let mut paths = Vec::new();
-    collect_files(&assets_root, &mut paths);
-    paths.sort();
-    paths
-        .into_iter()
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) != Some("meta"))
-        .and_then(|path| {
-            path.strip_prefix(&assets_root)
-                .ok()
-                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            let kind = entry.file_type().ok()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                first_scene(assets, &path)
+            } else if kind.is_file() && is_scene_path(&path) {
+                Some(path.strip_prefix(assets).ok()?.to_string_lossy().replace('\\', "/"))
+            } else {
+                None
+            }
         })
-}
-
-fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(&path, out);
-        } else {
-            out.push(path);
-        }
-    }
+        .min()
 }
 
 /// 读取设置文件；缺失/损坏时推断默认值并告警（返回可用设置）。
@@ -367,7 +350,17 @@ pub fn save(project_root: &Path, settings: &BuildSettings) -> Result<PathBuf, St
     let json = settings
         .to_pretty_json()
         .map_err(|error| format!("序列化 Build Settings 失败: {error}"))?;
-    std::fs::write(&path, json).map_err(|error| format!("写入 {} 失败: {error}", path.display()))?;
+    // 失败后保留上一份配置，切换场景和构建都依赖这个文件。
+    use std::io::Write;
+    let tmp = project_root.join(format!(".{SETTINGS_FILE_NAME}.{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp)
+        .map_err(|error| format!("创建 {} 失败: {error}", tmp.display()))?;
+    let result = file.write_all(json.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| std::fs::rename(&tmp, &path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("保存 {} 失败: {error}", path.display()));
+    }
     Ok(path)
 }
 
@@ -386,10 +379,6 @@ fn write_c_string(buffer: *mut c_char, buffer_size: usize, text: &str) -> usize 
     copy_len
 }
 
-fn current_project_root() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-}
-
 /// FFI：读取当前工程 Build Settings JSON（缺失时返回推断默认值）；返回字节数。
 #[unsafe(no_mangle)]
 pub extern "C" fn build_settings_snapshot_json(
@@ -401,7 +390,7 @@ pub extern "C" fn build_settings_snapshot_json(
     }
     let root = current_project_root();
     let settings = load_or_default(&root);
-    let json = match settings.to_pretty_json() {
+    let json = match serde_json::to_string(&settings) {
         Ok(json) => json,
         Err(error) => {
             dfx_error!("BuildSettings", "序列化快照失败: {}", error);
@@ -504,6 +493,7 @@ mod tests {
         let root = temp_project("roundtrip");
         let mut settings = infer_defaults(&root);
         settings.product_name = "My Game".to_string();
+        settings.third_person_demo = true;
         settings.executable_name = "my-game".to_string();
         settings.start_scene = "scenes/main.scene".to_string();
         settings.quality = "ultra".to_string();
@@ -530,6 +520,55 @@ mod tests {
         assert_eq!(settings.quality, "high");
         assert_eq!(settings.window.width, 1280);
         assert!(settings.validate(&root).is_empty(), "{:?}", settings.validate(&root));
+    }
+
+    #[test]
+    fn missing_scene_never_uses_the_first_non_scene_asset() {
+        let root = temp_project("missing");
+        let assets = root.join("assets");
+        std::fs::write(assets.join("check.svg"), "<svg/>").unwrap();
+        std::fs::remove_file(assets.join("scenes/main.scene")).unwrap();
+        let mut settings = infer_defaults(&root);
+        assert!(settings.start_scene.is_empty());
+        assert!(save(&root, &settings).is_err());
+        settings.start_scene = "check.svg".into();
+        assert!(save(&root, &settings).is_err());
+        assert!(!settings_path(&root).exists());
+        std::fs::write(assets.join("a.hzscene"), "{}").unwrap();
+        assert_eq!(infer_defaults(&root).start_scene, "a.hzscene");
+        std::fs::write(assets.join("scenes/main.scene"), "{}").unwrap();
+        assert_eq!(infer_defaults(&root).start_scene, "scenes/main.scene");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_links_and_hidden_files_before_choosing_a_scene() {
+        let root = temp_project("hidden");
+        let assets = root.join("assets");
+        let main = assets.join("scenes/main.scene");
+        std::fs::rename(&main, root.join("outside.scene")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside.scene"), &main).unwrap();
+        std::fs::write(assets.join(".draft.scene"), "{}").unwrap();
+        std::fs::write(assets.join("valid.hezhou"), "{}").unwrap();
+        let mut settings = infer_defaults(&root);
+        assert_eq!(settings.start_scene, "valid.hezhou");
+        settings.start_scene = "scenes/main.scene".into();
+        assert!(save(&root, &settings).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn demo_mode_is_not_derived_from_product_name() {
+        let old = BuildSettings::from_json(r#"{"product_name":"Third Person"}"#).unwrap();
+        assert!(!old.third_person_demo);
+        let root = temp_project("path");
+        let mut settings = infer_defaults(&root);
+        for name in ["..", ".", "/path", "bad/dir", "C:\\wrong"] {
+            settings.product_name = name.to_owned();
+            assert!(save(&root, &settings).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

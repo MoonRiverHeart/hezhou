@@ -221,7 +221,11 @@ pub extern "C" fn scene_select_entity_editor(scene: *mut std::ffi::c_void, entit
     unsafe {
         let scene_ptr = scene as *mut hezhou_core::Scene;
         let entity = hezhou_core::Entity::new(entity_id);
-        (*scene_ptr).select_entity(entity);
+        if entity_id == 0 {
+            (*scene_ptr).clear_selection();
+        } else {
+            (*scene_ptr).select_entity(entity);
+        }
     }
 }
 
@@ -546,13 +550,11 @@ pub extern "C" fn scene_get_entity_id_editor(scene: *mut std::ffi::c_void, index
         return 0;
     }
     unsafe {
-        let scene_ptr = scene as *mut hezhou_core::Scene;
-        let entities = &(*scene_ptr).root_entities;
-        if index < entities.len() as u64 {
-            entities[index as usize].id
-        } else {
-            0
-        }
+        let scene = &*scene.cast::<hezhou_core::Scene>();
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| scene.world.entity_at(index))
+            .map_or(0, |entity| entity.id)
     }
 }
 

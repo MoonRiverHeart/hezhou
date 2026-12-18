@@ -1,4 +1,5 @@
 import argparse
+import base64
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -8,7 +9,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import check_result, plan, Verification
+from check_autotest_report import INTENT_CASES, PLANS, main as check_report, validate_steps
+from verify import STARTUP_CHECKS, check_result, plan, Verification
 
 
 class VerificationTests(unittest.TestCase):
@@ -19,13 +21,68 @@ class VerificationTests(unittest.TestCase):
         self.report = self.root / "autotest"
         self.report.mkdir()
         (self.report / "DONE").write_text("pass")
-        (self.root / "editor.log").write_text("[TestRunner] PASS=2, FAIL=0")
-        self.data = dict(mode="Intent Test", steps_total=1, metrics={"frames": 0},
-                         steps=[dict(n=1, path="intent.tree_view", success=True)])
+        self.startup = [f"[TestRunner] PASS: {name} - ok"
+                        for name, count in STARTUP_CHECKS.items() for _ in range(count)]
+        self.log = self.startup + [f"[TestRunner] PASS={len(self.startup)}, FAIL=0"]
+        self.log.extend(f"[IntentTest] PASS {case} - ok" for case in INTENT_CASES)
+        self.write_log(self.log)
+        (self.report / "ui_tree.txt").write_text("Root")
+        (self.report / "final.png").write_bytes(base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        self.data = dict(schema="hezhou.autotest.v1", mode="Intent Test", steps_failed=0,
+                         metrics={"frames": 0, "max_frame_gap_ms": 0}, telemetry={"errors": 0, "fatal": 0},
+                         steps=[dict(n=i, type="Intent", path=case, success=True)
+                                for i, case in enumerate(INTENT_CASES, 1)])
         self.save()
 
+    def write_log(self, lines):
+        (self.root / "editor.log").write_text("\n".join(lines), encoding="utf-8")
+
     def save(self):
-        (self.report / "report.json").write_text(json.dumps(self.data))
+        count = len(self.data["steps"])
+        self.data["steps_total"] = self.data["steps_passed"] = count
+        (self.report / "report.json").write_text(json.dumps(self.data), encoding="utf-8-sig")
+        (self.report / "summary.txt").write_text(
+            f"HZ_AUTOTEST PASS\nmode=Intent Test\nsteps={count} passed={count} failed=0\nframes=0")
+
+    def test_truncated_consistent_report_is_rejected_by_both_entry_points(self):
+        self.data["steps"] = self.data["steps"][:1]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "Intent Test"):
+            check_result(self.root, "intent")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(check_report(str(self.report)), 1)
+
+    def test_wrong_case_id_or_reordered_cases_are_rejected(self):
+        first, second = self.data["steps"][:2]
+        first["path"], second["path"] = second["path"], first["path"]
+        with self.assertRaisesRegex(ValueError, "第 1 步"):
+            validate_steps(self.data)
+        first["path"] = "intent.unknown"
+        with self.assertRaisesRegex(ValueError, "第 1 步"):
+            validate_steps(self.data)
+
+    def test_visual_steps_require_named_screenshots_but_random_can_repeat(self):
+        kind, cases = PLANS["Visual Check"]
+        steps = [dict(n=i, type=kind, path=name, screenshot=f"out\\visual\\{name}.png", success=True)
+                 for i, name in enumerate(cases, 1)]
+        report = dict(mode="Visual Check", steps_total=len(cases), steps_passed=len(cases),
+                      steps_failed=0, steps=steps)
+        validate_steps(report)
+        steps[2]["screenshot"] = steps[1]["screenshot"]
+        with self.assertRaisesRegex(ValueError, "截图"):
+            validate_steps(report)
+        report["mode"] = "Random Traversal"
+        steps[2]["path"] = steps[1]["path"]
+        validate_steps(report)
+
+    def test_report_must_match_ordered_log_and_all_startup_groups(self):
+        for lines in (self.log[:-1], self.log + self.log[-1:],
+                      ["[TestRunner] PASS=1, FAIL=0"],
+                      [line.replace("PASS: PlayerBuild", "PASS: Fake") for line in self.log]):
+            self.write_log(lines)
+            with self.assertRaises(ValueError):
+                check_result(self.root, "intent")
 
     def test_modes_share_a_build_and_require_contract_first(self):
         self.assertEqual(plan(["visual", "intent", "intent"]), ["contract", "build", "intent", "visual"])
@@ -47,7 +104,7 @@ class VerificationTests(unittest.TestCase):
             runner.text()
 
     def test_checks_mode_and_details_independently_of_done(self):
-        self.assertEqual(check_result(self.root, "intent")["startup"], 2)
+        self.assertEqual(check_result(self.root, "intent")["startup"], len(self.startup))
         with self.assertRaises(ValueError):
             check_result(self.root, "visual")
         self.data["steps"][0]["success"] = False

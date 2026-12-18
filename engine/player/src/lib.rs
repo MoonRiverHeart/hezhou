@@ -99,7 +99,8 @@ pub use imported_assets::{
     ImportedAssetBundle, ImportedAssetError, ImportedAssetStats, ImportedAssetSummary,
 };
 pub use scene_loader::{
-    builtin_test_scene, load_start_scene, LoadedStartScene, StartSceneSource, StartSceneSummary,
+    builtin_test_scene, load_project_scene, load_start_scene, try_load_start_scene, LoadedStartScene,
+    StartSceneSource, StartSceneSummary,
 };
 pub use skinned_asset::{
     compute_joint_palette, primitive_to_skinned_mesh, select_first_skinned_asset,

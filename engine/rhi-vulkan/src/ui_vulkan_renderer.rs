@@ -20,14 +20,17 @@ use crate::pbr_forward::{
 };
 use crate::skinned_mesh::{
     identity_palette_bytes, validate_palette_bytes, SkinnedMeshRegistry, SkinnedMeshUpload,
-    MAX_PALETTE_BYTES, MAX_PALETTE_JOINTS,
+    MAX_PALETTE_JOINTS,
 };
 
 
 mod game_pass;
 mod material_textures;
+mod mesh_storage;
 mod ui_pass;
-use hezhou_ui::render_plan::{UiRenderPlan, UiVertex};
+#[cfg(test)]
+mod window_tests;
+use hezhou_ui::render_plan::{ScenePlacement, UiRenderPlan, UiVertex};
 
 pub struct CachedGlyph {
     x: f32,
@@ -82,6 +85,9 @@ struct SkinnedMeshGpu {
     palette_buffer: vk::Buffer,
     /// palette buffer memory
     palette_memory: vk::DeviceMemory,
+    // CPU 保留最近一次姿态。只有本帧成功入队后才清除脏标记。
+    palette_bytes: Vec<u8>,
+    palette_dirty: bool,
     /// 索引数量
     index_count: u32,
     /// 顶点数量
@@ -151,6 +157,24 @@ unsafe fn destroy_targets(device: &ash::Device, targets: PendingDestroyResources
     }
 }
 
+// Vulkan 使用帧缓冲像素。最小化时等非零尺寸恢复，再替换交换链及离屏附件。
+fn surface_extent(caps: &vk::SurfaceCapabilitiesKHR, pixels: (i32, i32)) -> Option<vk::Extent2D> {
+    if pixels.0 <= 0 || pixels.1 <= 0 {
+        return None;
+    }
+    let size = if caps.current_extent.width != u32::MAX {
+        caps.current_extent
+    } else {
+        let min = caps.min_image_extent;
+        let max = caps.max_image_extent;
+        vk::Extent2D {
+            width: (pixels.0 as u32).clamp(min.width, max.width),
+            height: (pixels.1 as u32).clamp(min.height, max.height),
+        }
+    };
+    (size.width > 0 && size.height > 0).then_some(size)
+}
+
 fn swapchain_image_count(caps: &vk::SurfaceCapabilitiesKHR) -> u32 {
     let count = caps.min_image_count.max(2);
     if caps.max_image_count == 0 { count } else { count.min(caps.max_image_count) }
@@ -203,7 +227,6 @@ pub struct UIVulkanRenderer {
     atlas_revision: Option<u64>,
     button_clicked: Arc<AtomicBool>,
     needs_resize: bool,
-    new_extent: vk::Extent2D,
     pending_offscreen_resize: Option<vk::Extent2D>,  // Deferred FBO recreation to avoid mid-frame device_wait_idle
     swapchain_format: vk::Format,
     swapchain_color_space: vk::ColorSpaceKHR,
@@ -285,6 +308,8 @@ pub struct UIVulkanRenderer {
     
     // 动态mesh管理（自定义OBJ模型）
     custom_meshes: HashMap<String, CustomMeshInfo>,
+    mesh_used: mesh_storage::Counts,
+    mesh_capacity: mesh_storage::Counts,
     // GPU 仅保留偏移，CPU 网格用于切换场景后恢复拾取和光追绑定。
     mesh_sources: HashMap<String, Arc<primitive_meshes::IndexedMesh>>,
     texture_cache: HashMap<String, TextureCacheEntry>,
@@ -327,8 +352,8 @@ pub struct UIVulkanRenderer {
     skinned_meshes: SkinnedMeshRegistry,
     // EntityId → GPU buffer（顶点/索引/palette）
     skinned_gpu: HashMap<hezhou_core::ecs::EntityId, SkinnedMeshGpu>,
-    // EntityId → 最近一次上传的 palette 字节（调试/重传保留用）
-    skinned_palette_bytes: HashMap<hezhou_core::ecs::EntityId, Vec<u8>>,
+    // 单独演示网格的手动姿态，未指定时使用程序动画。
+    synthetic_palette: Mutex<Option<Vec<u8>>>,
     // 旧网格缓冲和预览通道在同一个帧边界回收。
     retired_skinned_buffers: Vec<(vk::Buffer, vk::DeviceMemory)>,
     
@@ -348,6 +373,15 @@ pub struct UIVulkanRenderer {
 
 impl UIVulkanRenderer {
     pub fn new(width: u32, height: u32, title: &str) -> Result<Self, String> {
+        Self::create(width, height, title, ScenePlacement::Widget)
+    }
+
+    /// 独立游戏窗口。直接合成场景及可选 HUD，无需创建编辑器的预览控件。
+    pub fn for_player(width: u32, height: u32, title: &str) -> Result<Self, String> {
+        Self::create(width, height, title, ScenePlacement::Window)
+    }
+
+    fn create(width: u32, height: u32, title: &str, scene: ScenePlacement) -> Result<Self, String> {
         let dfx = Arc::new(Mutex::new(DfxSystem::new()));
         let logger = dfx.lock().get_logger();
         
@@ -459,11 +493,8 @@ impl UIVulkanRenderer {
             let surface_caps = surface_loader.get_physical_device_surface_capabilities(physical_device, surface)
                 .map_err(|e| format!("Failed to get surface caps: {}", e))?;
             
-            let extent = if surface_caps.current_extent.width != u32::MAX {
-                surface_caps.current_extent
-            } else {
-                vk::Extent2D { width, height }
-            };
+            let extent = surface_extent(&surface_caps, window.get_framebuffer_size())
+                .ok_or("无法以空的窗口尺寸创建交换链")?;
             
             let swapchain = swapchain_loader.create_swapchain(&vk::SwapchainCreateInfoKHR {
                 surface,
@@ -772,8 +803,11 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             // === Game Preview Rendering Setup ===
             logger.lock().log(LogLevel::Info, "Vulkan", "Creating game preview resources...", file!(), line!());
             
-            // Offscreen image for game preview (use fixed size 512x512)
-            let offscreen_extent = vk::Extent2D { width: 512, height: 512 };
+            // 独立窗口首帧即可按交换链大小分配，编辑器等预览控件完成布局再调整。
+            let offscreen_extent = match scene {
+                ScenePlacement::Window => extent,
+                ScenePlacement::Widget => vk::Extent2D { width: 512, height: 512 },
+            };
             let offscreen_format = vk::Format::R8G8B8A8_UNORM;
             
             let (offscreen_image, offscreen_image_memory) = Self::create_offscreen_image(
@@ -1235,7 +1269,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             let light_ubo_size: vk::DeviceSize = 32;
             let light_ubo = device.create_buffer(&vk::BufferCreateInfo {
                 size: light_ubo_size,
-                usage: vk::BufferUsageFlags::UNIFORM_BUFFER,
+                usage: vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 sharing_mode: vk::SharingMode::EXCLUSIVE,
                 ..Default::default()
             }, None).map_err(|e| format!("Failed to create light UBO buffer: {}", e))?;
@@ -1285,6 +1319,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             
             // Texture descriptor pool (for combined image sampler)
             let texture_descriptor_pool = device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo {
+                flags: vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET,
                 max_sets: 64,
                 pool_size_count: 1,
                 p_pool_sizes: &[
@@ -1696,7 +1731,8 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             let primitive_meshes = primitive_meshes::get_primitive_meshes();
             let mesh_vertex_data: &[primitive_meshes::MeshVertex] = primitive_meshes.vertices();
             let primitive_data_size = (mesh_vertex_data.len() * std::mem::size_of::<primitive_meshes::MeshVertex>()) as vk::DeviceSize;  // MeshVertex = 32 bytes
-            let mesh_buffer_total_size = primitive_data_size + (1024 * 1024) as vk::DeviceSize;  // 预留1MB
+            let mesh_capacity = mesh_storage::Counts::initial_capacity();
+            let mesh_buffer_total_size = mesh_capacity.vertex_bytes();
             
             let (game_mesh_buffer, game_mesh_buffer_memory) = Self::create_vertex_buffer(
                 &instance, &device, physical_device, mesh_buffer_total_size
@@ -1717,7 +1753,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             let primitive_ranges = primitive_meshes.ranges().clone();
             
             // 创建初始index buffer（用于自定义mesh，初始4KB）
-            let index_buffer_initial_size: vk::DeviceSize = 4096;
+            let index_buffer_initial_size = mesh_capacity.index_bytes();
             let (game_index_buffer, game_index_buffer_memory) = Self::create_buffer_with_usage(
                 &instance, &device, physical_device,
                 index_buffer_initial_size,
@@ -1798,11 +1834,10 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             s_pressed: false,
             p_pressed: false,
                 key_state: crate::key_state::KeyState::new(),
-                ui_plan: UiRenderPlan::default(),
+                ui_plan: UiRenderPlan::new(scene),
                 atlas_revision: None,
                 button_clicked: Arc::new(AtomicBool::new(false)),
                 needs_resize: false,
-                new_extent: extent,
                 pending_offscreen_resize: None,
                 swapchain_format: format,
                 swapchain_color_space: color_space,
@@ -1868,6 +1903,8 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 game_mesh_buffer_memory,
                 primitive_ranges,
                 custom_meshes: HashMap::new(),
+                mesh_used: mesh_storage::Counts::primitives(),
+                mesh_capacity,
                 mesh_sources: HashMap::new(),
                 texture_cache: HashMap::new(),
                 material_textures: Default::default(),
@@ -1902,7 +1939,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 retired_preview: None,
                 skinned_meshes: SkinnedMeshRegistry::new(),
                 skinned_gpu: HashMap::new(),
-                skinned_palette_bytes: HashMap::new(),
+                synthetic_palette: Mutex::new(None),
                 retired_skinned_buffers: Vec::new(),
                 // 截图源初始为offscreen_image（初始化时尚未渲染，后续draw_frame会更新）
                 screenshot_source_image: offscreen_image,
@@ -2016,10 +2053,15 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
     ///
     /// 真实蒙皮实体请用 [`UIVulkanRenderer::upload_skin_palette`]（按 entity 上传）。
     pub fn upload_synthetic_skin_palette(&self, bytes: &[u8]) -> Result<usize, String> {
-        match &self.pbr_skinned {
-            Some(skinned) => unsafe { skinned.upload_joint_palette(bytes) },
-            None => Err("蒙皮 pipeline 未启用（需要 PBR 质量档）".to_string()),
+        if self.pbr_skinned.is_none() {
+            return Err("蒙皮 pipeline 未启用（需要 PBR 质量档）".to_string());
         }
+        if bytes.is_empty() {
+            return Err("joint palette 不能为空".to_string());
+        }
+        validate_palette_bytes(bytes).map_err(|e| e.to_string())?;
+        *self.synthetic_palette.lock() = Some(bytes.to_vec());
+        Ok(bytes.len())
     }
 
     // === 真实蒙皮网格上传与绘制（task-28，Lead 定稿契约） ===
@@ -2052,32 +2094,6 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         Ok((buffer, memory))
     }
 
-    /// 写入 palette buffer（最多 16KB，host visible）
-    unsafe fn write_palette_buffer(
-        device: &ash::Device,
-        memory: vk::DeviceMemory,
-        bytes: &[u8],
-    ) -> Result<(), String> {
-        if bytes.len() > MAX_PALETTE_BYTES {
-            return Err(format!(
-                "palette 过大: {} > {} 字节",
-                bytes.len(),
-                MAX_PALETTE_BYTES
-            ));
-        }
-        let ptr = device
-            .map_memory(
-                memory,
-                0,
-                MAX_PALETTE_BYTES as u64,
-                vk::MemoryMapFlags::empty(),
-            )
-            .map_err(|e| format!("map palette buffer 失败: {e}"))?;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-        device.unmap_memory(memory);
-        Ok(())
-    }
-
     /// 上传真实蒙皮网格（顶点 64B stride + u32 索引 + 每实体 palette buffer）
     ///
     /// `SkinnedMeshUpload` 不含 palette；先上传网格，再按帧调用
@@ -2096,39 +2112,20 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             vk::BufferUsageFlags::INDEX_BUFFER,
         )?;
 
-        // palette buffer：同一实体复用已有 buffer（保证 palette descriptor 稳定）；
-        // 新实体创建固定 16KB buffer 并填满单位矩阵
-        let existing_gpu = self.skinned_gpu.remove(&entity_id);
-        let (palette_buffer, palette_memory, reused_palette) = match &existing_gpu {
-            Some(existing) => (existing.palette_buffer, existing.palette_memory, true),
-            None => {
+        // 同一实体替换网格时保留原来的姿态和缓冲，包括尚未提交的更新。
+        let (palette_buffer, palette_memory, palette_bytes, palette_dirty) =
+            if let Some(old) = self.skinned_gpu.remove(&entity_id) {
+                self.retired_skinned_buffers.push((old.vertex_buffer, old.vertex_memory));
+                self.retired_skinned_buffers.push((old.index_buffer, old.index_memory));
+                (old.palette_buffer, old.palette_memory, old.palette_bytes, old.palette_dirty)
+            } else {
                 let identity = identity_palette_bytes();
-                let mut identity_palette = Vec::with_capacity(MAX_PALETTE_BYTES);
-                for _ in 0..MAX_PALETTE_JOINTS {
-                    identity_palette.extend_from_slice(&identity);
-                }
                 let (buffer, memory) = self.create_and_upload_buffer(
-                    &identity_palette,
-                    vk::BufferUsageFlags::STORAGE_BUFFER,
+                    &identity.repeat(MAX_PALETTE_JOINTS),
+                    vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
                 )?;
-                (buffer, memory, false)
-            }
-        };
-        // 新实体默认单位 palette（若调用方已先上传 palette 则保留）
-        if !reused_palette && !self.skinned_palette_bytes.contains_key(&entity_id) {
-            let identity = identity_palette_bytes();
-            unsafe {
-                Self::write_palette_buffer(&self.device, palette_memory, &identity)?;
-            }
-            self.skinned_palette_bytes.insert(entity_id, identity);
-        }
-        // 替换旧网格的 vertex/index buffer（延迟销毁；palette 复用不销毁）
-        if let Some(old) = existing_gpu {
-            self.retired_skinned_buffers
-                .push((old.vertex_buffer, old.vertex_memory));
-            self.retired_skinned_buffers
-                .push((old.index_buffer, old.index_memory));
-        }
+                (buffer, memory, identity, false)
+            };
 
         let index_count = upload.indices.len() as u32;
         let vertex_count = upload.vertices.len() as u32;
@@ -2144,23 +2141,18 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 index_memory,
                 palette_buffer,
                 palette_memory,
+                palette_bytes,
+                palette_dirty,
                 index_count,
                 vertex_count,
             },
         );
-        // 网格替换/新增后 palette descriptor 需要指向当前 buffer
-        if let Some(skinned) = &self.pbr_skinned {
-            skinned.forget_entity_palette(entity_id);
-        }
         self.dfx.lock().get_logger().lock().log(
             LogLevel::Info,
             "Vulkan",
             &format!(
                 "上传蒙皮网格: entity={entity_id} vertices={vertex_count} indices={index_count} palette={}B",
-                self.skinned_palette_bytes
-                    .get(&entity_id)
-                    .map(|bytes| bytes.len())
-                    .unwrap_or(0)
+                self.skinned_gpu[&entity_id].palette_bytes.len()
             ),
             file!(),
             line!(),
@@ -2171,7 +2163,6 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
     /// 移除实体蒙皮网格（之后不再绘制、不再接受 palette；GPU buffer 在下一帧开始前回收）
     pub fn remove_skinned_mesh(&mut self, entity_id: u64) -> bool {
         let removed = self.skinned_meshes.remove(entity_id).is_some();
-        self.skinned_palette_bytes.remove(&entity_id);
         if let Some(skinned) = &self.pbr_skinned {
             skinned.forget_entity_palette(entity_id);
         }
@@ -2210,22 +2201,20 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             return Err("joint palette 不能为空".to_string());
         }
         validate_palette_bytes(bytes).map_err(|e| e.to_string())?;
-        let Some(gpu) = self.skinned_gpu.get(&entity_id) else {
+        let Some(gpu) = self.skinned_gpu.get_mut(&entity_id) else {
             return Err(format!("实体 {entity_id} 未上传蒙皮网格"));
         };
-        let memory = gpu.palette_memory;
-        unsafe {
-            Self::write_palette_buffer(&self.device, memory, bytes)?;
+        if gpu.palette_bytes != bytes {
+            gpu.palette_bytes.clear();
+            gpu.palette_bytes.extend_from_slice(bytes);
+            gpu.palette_dirty = true;
         }
-        self.skinned_palette_bytes.insert(entity_id, bytes.to_vec());
         Ok(())
     }
 
     /// 查询实体最近上传的 palette 字节（调试/测试）
     pub fn skinned_palette_bytes(&self, entity_id: u64) -> Option<&[u8]> {
-        self.skinned_palette_bytes
-            .get(&entity_id)
-            .map(|bytes| bytes.as_slice())
+        self.skinned_gpu.get(&entity_id).map(|gpu| gpu.palette_bytes.as_slice())
     }
 
     // === 每实体 PBR 材质覆盖（task-22） ===
@@ -2471,14 +2460,13 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             LEGACY_NEAR,
             LEGACY_FAR,
         );
-        unsafe {
-            let mode = if ctx.mode == hezhou_render_pipeline::RenderMode::Editing {
-                self.scene_view_mode
-            } else {
-                0
-            };
-            pass.update_view_ubo(&light, view, proj, camera.position, shadow.as_ref(), mode)?;
-        }
+        let mode = if ctx.mode == hezhou_render_pipeline::RenderMode::Editing {
+            self.scene_view_mode
+        } else {
+            0
+        };
+        let (frame_buffer, frame) =
+            pass.view_data(&light, view, proj, camera.position, shadow.as_ref(), mode);
 
         // 主体、阴影、选中轮廓共用同一份网格范围和世界矩阵。
         let mut queue = crate::pbr_forward::DrawQueue::default();
@@ -2528,15 +2516,30 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             }
         }
 
-        // 5. 更新 legacy light UBO（outline/gizmo 复用 legacy descriptor set）
+        // 相机、光照和姿态属于同一帧。先录入快照，再开始任何渲染通道。
+        // 动画暂停时复用 GPU 中的姿态，同一帧多次提交只采用最后一次。
         let light_ubo = hezhou_render_pipeline::LightUboData::from(light);
-        let bytes = bytemuck::bytes_of(&light_ubo);
+        let demo = (scene.is_none() && self.skinned_meshes.is_empty())
+            .then_some(self.pbr_skinned.as_ref())
+            .flatten()
+            .map(|skinned| {
+                let time = self.glfw.get_time() as f32;
+                let pose = self.synthetic_palette.lock().take()
+                    .unwrap_or_else(|| crate::pbr_forward::synthetic_skin_palette(time));
+                (skinned, time, pose)
+            });
+        let uniforms = [
+            (frame_buffer, bytemuck::bytes_of(&frame)),
+            (self.light_ubo, bytemuck::bytes_of(&light_ubo)),
+        ];
+        let poses = self.skinned_gpu.values().filter(|gpu| gpu.palette_dirty)
+            .map(|gpu| (gpu.palette_buffer, gpu.palette_bytes.as_slice()));
+        let synthetic = demo.as_ref()
+            .map(|(skinned, _, pose)| (skinned.synthetic_palette_buffer(), pose.as_slice()));
         unsafe {
-            let ptr = self.device.map_memory(
-                self.light_ubo_memory, 0, bytes.len() as u64, vk::MemoryMapFlags::empty(),
-            ).map_err(|e| format!("PBR 光照缓冲映射失败 {e}"))?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
-            self.device.unmap_memory(self.light_ubo_memory);
+            hezhou_render_pipeline::resource::record_shader_updates(
+                &self.device, cmd, uniforms.into_iter().chain(poses).chain(synthetic),
+            );
         }
 
         let base = crate::pbr_forward::LegacyPushBase {
@@ -2610,19 +2613,11 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                     }
                 }
             }
-            // 合成蒙皮只用于独立演示，避免在编辑器和 Player 的真实场景中插入测试网格。
-            if scene.is_none() && self.skinned_meshes.is_empty() {
-                if let Some(skinned) = &self.pbr_skinned {
-                    let time = self.glfw.get_time() as f32;
-                    skinned.update_palette_animated(time)?;
-                    let skinned_model = crate::pbr_forward::synthetic_skinned_model_matrix(
-                        camera.position,
-                        camera.yaw,
-                        camera.pitch,
-                        time,
-                    );
-                    skinned.record_synthetic(cmd, skinned_model, &base);
-                }
+            if let Some((skinned, time, _)) = demo {
+                let model = crate::pbr_forward::synthetic_skinned_model_matrix(
+                    camera.position, camera.yaw, camera.pitch, time,
+                );
+                skinned.record_synthetic(cmd, model, &base);
             }
             // 半透明读取实体和蒙皮共同写入的深度。编辑器覆盖层在混合完成后绘制。
             if let Some(grid) = crate::pbr_forward::SkyPushConstant::grid(ctx) {
@@ -3134,21 +3129,29 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             let mem_requirements = device.get_buffer_memory_requirements(buffer);
             let mem_props = instance.get_physical_device_memory_properties(physical_device);
             
-            let mem_type_index = Self::find_memory_type(
-                mem_requirements.memory_type_bits,
-                memory_properties,
-                &mem_props
-            );
-            
+            let Some(mem_type_index) = (0..mem_props.memory_type_count).find(|i| {
+                mem_requirements.memory_type_bits & (1 << i) != 0
+                    && mem_props.memory_types[*i as usize].property_flags.contains(memory_properties)
+            }) else {
+                device.destroy_buffer(buffer, None);
+                return Err(format!("No suitable buffer memory for {memory_properties:?}"));
+            };
+
             let memory = device.allocate_memory(&vk::MemoryAllocateInfo {
                 allocation_size: mem_requirements.size,
                 memory_type_index: mem_type_index,
                 ..Default::default()
-            }, None).map_err(|e| format!("Failed to allocate memory: {}", e))?;
-            
-            device.bind_buffer_memory(buffer, memory, 0)
-                .map_err(|e| format!("Failed to bind memory: {}", e))?;
-            
+            }, None).map_err(|e| {
+                device.destroy_buffer(buffer, None);
+                format!("Failed to allocate memory: {e}")
+            })?;
+
+            device.bind_buffer_memory(buffer, memory, 0).map_err(|e| {
+                device.destroy_buffer(buffer, None);
+                device.free_memory(memory, None);
+                format!("Failed to bind memory: {e}")
+            })?;
+
             Ok((buffer, memory))
         }
     }
@@ -3419,32 +3422,14 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         &self.key_state
     }
     
-unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "recreate_swapchain: calling device_wait_idle...", file!(), line!());
-        self.device.device_wait_idle()
-            .map_err(|e| format!("Failed to wait for device idle: {}", e))?;
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "recreate_swapchain: device_wait_idle done, destroying old framebuffers...", file!(), line!());
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "recreate_swapchain: device_wait_idle done", file!(), line!());
-        
-        for (i, framebuffer) in self.framebuffers.iter().enumerate() {
-            self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", &format!("recreate_swapchain: destroying framebuffer {}...", i), file!(), line!());
-            self.device.destroy_framebuffer(*framebuffer, None);
-        }
-        for (i, view) in self.swapchain_image_views.iter().enumerate() {
-            self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", &format!("recreate_swapchain: destroying image_view {}...", i), file!(), line!());
-            self.device.destroy_image_view(*view, None);
-        }
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "recreate_swapchain: old swapchain resources destroyed, creating new swapchain...", file!(), line!());
-        
+    unsafe fn recreate_swapchain(&mut self) -> Result<bool, String> {
         let surface_caps = self.surface_loader.get_physical_device_surface_capabilities(self.physical_device, self.surface)
             .map_err(|e| format!("Failed to get surface caps: {}", e))?;
-        
-        let extent = if surface_caps.current_extent.width != u32::MAX {
-            surface_caps.current_extent
-        } else {
-            self.new_extent
+        let Some(extent) = surface_extent(&surface_caps, self.window.get_framebuffer_size()) else {
+            return Ok(false);
         };
-        
+        self.device.device_wait_idle()
+            .map_err(|e| format!("Failed to wait for device idle: {}", e))?;
         let old_swapchain = self.swapchain;
         
         let swapchain = self.swapchain_loader.create_swapchain(&vk::SwapchainCreateInfoKHR {
@@ -3464,6 +3449,13 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             ..Default::default()
         }, None).map_err(|e| format!("Failed to recreate swapchain: {}", e))?;
         
+        for framebuffer in self.framebuffers.drain(..) {
+            self.device.destroy_framebuffer(framebuffer, None);
+        }
+        for view in self.swapchain_image_views.drain(..) {
+            self.device.destroy_image_view(view, None);
+        }
+        self.swapchain = swapchain;
         self.swapchain_usage = ui_swapchain_usage(&surface_caps);
         self.swapchain_loader.destroy_swapchain(old_swapchain, None);
         
@@ -3520,7 +3512,6 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
                 .map_err(|e| format!("创建呈现信号量失败 {e}"))?;
             self.render_finished_semaphores.push(semaphore);
         }
-        self.swapchain = swapchain;
         self.swapchain_images = swapchain_images;
         self.swapchain_image_views = swapchain_image_views;
         self.framebuffers = framebuffers;
@@ -3536,7 +3527,7 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             line!()
         );
         
-        Ok(())
+        Ok(true)
     }
     
     fn update_ui_layout(&mut self) {
@@ -3596,10 +3587,10 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
         }
         
         if self.needs_resize {
-            unsafe {
-                self.recreate_swapchain()?;
-                self.update_ui_layout();
+            if !unsafe { self.recreate_swapchain()? } {
+                return Ok(true);
             }
+            self.update_ui_layout();
             self.needs_resize = false;
         }
         
@@ -3683,6 +3674,11 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             .map_err(|e| format!("重置帧栅栏失败 {e}"))?;
         self.device.queue_submit(self.queue, &[submit], fence)
             .map_err(|e| format!("提交渲染命令失败 {e}"))?;
+        if self.pbr_forward.is_some() {
+            for gpu in self.skinned_gpu.values_mut() {
+                gpu.palette_dirty = false;
+            }
+        }
         let present = vk::PresentInfoKHR::default()
             .wait_semaphores(&signal)
             .swapchains(std::slice::from_ref(&self.swapchain))
@@ -3815,22 +3811,7 @@ pub fn process_events(&mut self) {
                 WindowEvent::Close => {
                     self.window.set_should_close(true);
                 }
-                WindowEvent::Size(width, height) => {
-                    if width > 0 && height > 0 {
-                        self.needs_resize = true;
-                        self.new_extent = vk::Extent2D { 
-                            width: width as u32, 
-                            height: height as u32 
-                        };
-                        self.dfx.lock().get_logger().lock().log(
-                            LogLevel::Info, 
-                            "GLFW", 
-                            &format!("Window resized to {}x{}", width, height), 
-                            file!(), 
-                            line!()
-                        );
-                    }
-                }
+                WindowEvent::FramebufferSize(..) => self.needs_resize = true,
                 _ => {}
             }
         }
@@ -4607,100 +4588,6 @@ pub fn process_events(&mut self) {
         }
     }
     
-    /// 加载OBJ模型到GPU mesh buffer
-    /// 返回自定义mesh路径字符串（asset://前缀），用于RenderableComponent的mesh_path
-    pub fn load_obj_mesh(&mut self, obj_path: &str) -> Result<String, String> {
-        // 1. 解析OBJ文件
-        let obj_data = crate::mesh_loader::load_obj_file(obj_path)?;
-        
-        // 2. 计算vertex offset（在primitive数据之后追加）
-        let vertex_offset = self.next_custom_mesh_vertex_offset();
-        let vertex_data_bytes = obj_data.vertices.len() * std::mem::size_of::<primitive_meshes::MeshVertex>();
-        
-        // 3. 上传vertex数据到game_mesh_buffer的预留区域
-        unsafe {
-            let byte_offset = vertex_offset as vk::DeviceSize * std::mem::size_of::<primitive_meshes::MeshVertex>() as vk::DeviceSize;
-            let data_ptr = self.device.map_memory(
-                self.game_mesh_buffer_memory,
-                byte_offset,
-                vertex_data_bytes as vk::DeviceSize,
-                vk::MemoryMapFlags::empty()
-            ).map_err(|e| format!("Failed to map mesh buffer: {}", e))?;
-            
-            std::ptr::copy_nonoverlapping(
-                obj_data.vertices.as_ptr() as *const u8,
-                data_ptr as *mut u8,
-                vertex_data_bytes,
-            );
-            self.device.unmap_memory(self.game_mesh_buffer_memory);
-        }
-        
-        // 4. 计算index offset
-        let index_offset = self.next_custom_mesh_index_offset();
-        let index_data_bytes = obj_data.indices.len() * std::mem::size_of::<u32>();
-        
-        // 5. 上传index数据到game_index_buffer
-        unsafe {
-            let byte_offset = index_offset as vk::DeviceSize * std::mem::size_of::<u32>() as vk::DeviceSize;
-            let data_ptr = self.device.map_memory(
-                self.game_index_buffer_memory,
-                byte_offset,
-                index_data_bytes as vk::DeviceSize,
-                vk::MemoryMapFlags::empty()
-            ).map_err(|e| format!("Failed to map index buffer: {}", e))?;
-            
-            std::ptr::copy_nonoverlapping(
-                obj_data.indices.as_ptr() as *const u8,
-                data_ptr as *mut u8,
-                index_data_bytes,
-            );
-            self.device.unmap_memory(self.game_index_buffer_memory);
-        }
-        
-        // 6. 存储CustomMeshInfo
-        let mesh_path = format!("asset://{}", obj_path);
-        self.custom_meshes.insert(mesh_path.clone(), CustomMeshInfo {
-            vertex_offset,
-            vertex_count: obj_data.vertices.len() as u32,
-            index_offset,
-            index_count: obj_data.indices.len() as u32,
-            has_texture: false,  // 初始无纹理
-            texture_descriptor_set: None,
-            specular_strength: 0.3,    // 默认高光强度
-            ambient_strength: 0.15,    // 默认环境光强度
-            shininess: 32.0,           // 默认高光指数
-        });
-        if let Some(scene) = self.scene_ptr.and_then(|ptr| unsafe { ptr.as_ref() }) {
-            scene.register_mesh(&mesh_path, obj_data.mesh.clone());
-        }
-        self.mesh_sources.insert(mesh_path.clone(), obj_data.mesh);
-        self.dirty_dynamic_data = true;
-        
-        Ok(mesh_path)
-    }
-    
-    /// 计算下一个自定义mesh的vertex offset（primitive数据之后）
-    fn next_custom_mesh_vertex_offset(&self) -> u32 {
-        // primitive meshes占用前面的空间
-        let primitive_vertex_count = self.primitive_ranges.values()
-            .map(|r| r.vertex_count)
-            .sum::<u32>();
-        
-        // 自定义mesh追加在后面
-        let custom_vertex_count = self.custom_meshes.values()
-            .map(|m| m.vertex_count)
-            .sum::<u32>();
-        
-        primitive_vertex_count + custom_vertex_count
-    }
-    
-    /// 计算下一个自定义mesh的index offset
-    fn next_custom_mesh_index_offset(&self) -> u32 {
-        self.custom_meshes.values()
-            .map(|m| m.index_count)
-            .sum::<u32>()
-    }
-    
     pub fn cleanup(&mut self) {
         unsafe {
             self.device.device_wait_idle().expect("Failed to wait for device idle");
@@ -4723,7 +4610,6 @@ pub fn process_events(&mut self) {
                     .push((gpu.palette_buffer, gpu.palette_memory));
             }
             self.skinned_gpu.clear();
-            self.skinned_palette_bytes.clear();
             self.skinned_meshes.clear();
             self.flush_retired_preview();
 

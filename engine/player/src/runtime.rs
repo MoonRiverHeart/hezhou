@@ -25,7 +25,7 @@ use crate::manifest::{ManifestError, PlayerManifest};
 use crate::paths::to_native_path;
 use crate::platform::TargetPlatform;
 use crate::runtime_setup::setup_mono_runtime;
-use crate::scene_loader::{load_start_scene, StartSceneSummary};
+use crate::scene_loader::{try_load_start_scene, StartSceneSummary};
 use crate::RUNTIME_ENGINE_VERSION;
 
 /// 运行时命令行选项。
@@ -77,7 +77,7 @@ pub struct RuntimeReport {
     pub imported_assets: ImportedAssetSummary,
     /// 内置 Mono 运行时探测/环境准备结果（runtime/mono）。
     pub mono_runtime: crate::runtime_setup::MonoRuntimeSetup,
-    /// 起始场景摘要（Project JSON 恢复或内置回退）。
+    /// 起始场景摘要。
     pub start_scene: StartSceneSummary,
     /// `--run`/`--host` 模式下的 host 结果（`--validate`/默认模式为 `None`）。
     pub host: Option<HostRunReport>,
@@ -132,6 +132,7 @@ pub enum RuntimeError {
     AssetIndex(AssetIndexError),
     ImportedAssets(ImportedAssetError),
     Host(HostError),
+    InvalidScene(String),
     Io {
         context: String,
         source: std::io::Error,
@@ -153,6 +154,7 @@ impl fmt::Display for RuntimeError {
             Self::Manifest(source) => write!(f, "{source}"),
             Self::AssetIndex(source) => write!(f, "{source}"),
             Self::ImportedAssets(source) => write!(f, "{source}"),
+            Self::InvalidScene(reason) => write!(f, "启动场景无效：{reason}"),
             Self::Host(source) => write!(f, "PlayerHost 失败：{source}"),
             Self::Io { context, source } => write!(f, "{context} 失败：{source}"),
             Self::InvalidRoot { path } => write!(
@@ -399,8 +401,9 @@ pub fn run(options: RuntimeOptions) -> Result<RuntimeReport, RuntimeError> {
     }
     log_info(&mut logger, &imported_assets.summary())?;
 
-    // 8) 加载起始场景：manifest.start_scene → Project JSON → Scene；失败回退内置场景。
-    let mut loaded_scene = load_start_scene(&root, &manifest, &index);
+    // 8) 校验和真实运行共用同一加载路径。
+    let mut loaded_scene = try_load_start_scene(&root, &manifest, &index)
+        .map_err(RuntimeError::InvalidScene)?;
     for warning in &loaded_scene.warnings {
         log_warn(&mut logger, &format!("起始场景：{warning}"))?;
     }

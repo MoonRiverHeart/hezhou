@@ -1,5 +1,6 @@
 {
-  "product_name": "Third Person Demo",
+  "product_name": "{{PROJECT_NAME}}",
+  "third_person_demo": true,
   "executable_name": "third-person-demo",
   "start_scene": "scenes/main.scene",
   "quality": "high",

@@ -151,10 +151,10 @@ fn is_text_file(path: &Path) -> bool {
 }
 
 fn render_placeholders(text: &str, project_name: &str, template: &TemplateMeta) -> String {
-    text.replace("{{PROJECT_NAME}}", project_name)
-        .replace("{{VERSION}}", if template.version.is_empty() { "0.4.0" } else { template.version.as_str() })
+    text.replace("{{VERSION}}", if template.version.is_empty() { "0.4.0" } else { template.version.as_str() })
         .replace("{{TEMPLATE_ID}}", &template.id)
         .replace("{{ENGINE_VERSION}}", ENGINE_VERSION)
+        .replace("{{PROJECT_NAME}}", project_name)
 }
 
 /// 收集需要复制的相对路径（白名单优先；否则递归扫描，排除 template.json）。
@@ -434,6 +434,22 @@ mod tests {
         let scene = std::fs::read_to_string(target.join("assets").join("scenes").join("main.scene")).unwrap();
         assert!(scene.contains("Action Demo"));
         let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn third_person_keeps_the_selected_name_and_explicit_mode() {
+        let target = unique_target("third-person");
+        let name = "月影 QuartzDemo";
+        create_project_from_template("third-person", target.to_str().unwrap(), name).unwrap();
+        let project = hezhou_core::Project::load(target.clone()).unwrap();
+        assert_eq!(project.get_name(), name);
+        let settings = super::super::build_settings::load_or_default(&target);
+        assert_eq!(settings.product_name, name);
+        assert!(settings.third_person_demo);
+        let scene = std::fs::read_to_string(target.join("assets").join(settings.start_scene)).unwrap();
+        let scene: serde_json::Value = serde_json::from_str(&scene).unwrap();
+        assert_eq!(scene["name"], format!("{name} Scene"));
+        std::fs::remove_dir_all(target).unwrap();
     }
 
     #[test]

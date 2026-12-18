@@ -68,13 +68,29 @@ pub struct UiBatch {
     pub vertex_count: u32,
 }
 
+/// 场景纹理由编辑器中的预览控件定位，或在独立窗口中作为 HUD 的底图。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScenePlacement {
+    #[default]
+    Widget,
+    Window,
+}
+
 #[derive(Default)]
 pub struct UiRenderPlan {
+    scene: ScenePlacement,
     vertices: Vec<UiVertex>,
     batches: Vec<UiBatch>,
 }
 
 impl UiRenderPlan {
+    pub fn new(scene: ScenePlacement) -> Self {
+        Self {
+            scene,
+            ..Default::default()
+        }
+    }
+
     pub fn vertices(&self) -> &[UiVertex] {
         &self.vertices
     }
@@ -91,10 +107,13 @@ impl UiRenderPlan {
         extent: [u32; 2],
     ) -> Option<[u32; 2]> {
         tree.perform_layout(atlas);
-        let preview = tree
-            .find_preview_window_extent()
-            .map(|(w, h)| [w as u32, h as u32])
-            .filter(|[w, h]| *w > 0 && *h > 0);
+        let preview = match self.scene {
+            ScenePlacement::Widget => tree
+                .find_preview_window_extent()
+                .map(|(w, h)| [w as u32, h as u32]),
+            ScenePlacement::Window => Some(extent),
+        }
+        .filter(|[w, h]| *w > 0 && *h > 0);
         let data = tree.generate_render_data(atlas);
         // 只预热本帧实际提交的文字和字号。标签、占位符、格式化参数及图标没有额外扫描。
         for item in &data {
@@ -121,6 +140,22 @@ impl UiRenderPlan {
             width: extent[0],
             height: extent[1],
         };
+        // 背景先于任意 HUD 批次，使用与 PreviewWindow 相同的纹理、UV 和像素坐标。
+        if self.scene == ScenePlacement::Window && !extent.contains(&0) {
+            geometry::quad(
+                &mut self.vertices,
+                Rect::new(0., 0., full.width as f32, full.height as f32),
+                crate::Color::white(),
+                Rect::new(0., 0., 1., 1.),
+            );
+            self.batches.push(UiBatch {
+                phase: UiPhase::Background,
+                texture: UiTexture::Preview,
+                clip: full,
+                first_vertex: 0,
+                vertex_count: self.vertices.len() as u32,
+            });
+        }
         let mut clip = full;
         for widget in data {
             let mut phase = UiPhase::from(widget.layer);

@@ -46,6 +46,8 @@ use crate::import::ImportedScene;
 use crate::meta::{self, meta_path_for, AssetMeta, ImportSettings, SubAssetMeta};
 use crate::path::{AssetLocator, LogicalPath};
 
+mod reimport;
+
 /// 默认资产根目录（工程相对逻辑路径）。
 pub const DEFAULT_ASSETS_ROOT: &str = "assets";
 
@@ -206,7 +208,7 @@ impl AssetDatabase {
     /// 扫描资产目录，建立/刷新路径 → ID 映射与依赖图。
     ///
     /// 行为：
-    /// 1. 递归遍历 `assets/`（跳过隐藏文件/目录）；
+    /// 1. 递归遍历 `assets/`（跳过隐藏文件/目录和符号链接）；
     /// 2. 每个非 `.meta` 文件：读取 `.meta`，不存在则新建并写盘；
     /// 3. 注册 `.meta` 中记录的子资产（导入产物）；
     /// 4. 孤立 `.meta`（对应资产已删除）产生告警但不报错。
@@ -214,6 +216,11 @@ impl AssetDatabase {
     /// 该操作是可重复的：移动目录/工程后重新扫描即可恢复引用映射。
     pub fn scan(&mut self) -> AssetResult<ScanReport> {
         let assets_root_fs = self.assets_root_fs();
+        if assets_root_fs.is_symlink() {
+            return Err(AssetError::InvalidPath(format!(
+                "资产根目录不能是符号链接: {}", assets_root_fs.display()
+            )));
+        }
         std::fs::create_dir_all(&assets_root_fs)?;
 
         self.entries.clear();
@@ -240,6 +247,11 @@ impl AssetDatabase {
         for fs_path in asset_files {
             let logical = LogicalPath::from_fs_path(&self.project_root, &fs_path)?;
             let meta_path = meta_path_for(&fs_path);
+            if meta_path.is_symlink() {
+                return Err(AssetError::InvalidPath(format!(
+                    "资产元数据不能是符号链接: {}", meta_path.display()
+                )));
+            }
             let asset_meta = if meta_path.is_file() {
                 report.loaded_meta_files += 1;
                 AssetMeta::load(&meta_path)?
@@ -456,6 +468,11 @@ impl AssetDatabase {
             return Ok(id);
         }
         let fs_path = logical_path.to_fs_path(&self.project_root);
+        if fs_path.ancestors().take_while(|p| *p != self.project_root).any(Path::is_symlink)
+            || meta_path_for(&fs_path).is_symlink()
+        {
+            return Err(AssetError::InvalidPath(format!("资产路径不能包含符号链接: {logical_path}")));
+        }
         if !fs_path.is_file() {
             return Err(AssetError::UnknownPath(logical_path.clone()));
         }
@@ -495,7 +512,8 @@ impl AssetDatabase {
     ///
     /// 子资产 ID 规则：
     /// - 键为 `<kind>:<index>`（如 `mesh:0`、`animation:1`）；
-    /// - 已有 `.meta` 中的子资产 ID 优先复用（重新导入不丢引用）；
+    /// - 按同类型唯一名称、可唯一识别的内容匹配旧 ID，索引仅用作当前定位符；
+    /// - 已删除或无法匹配的旧引用可通过 [`Self::warnings`] 检查；
     /// - 新子资产 ID 由父 UUID 通过 UUID v5 确定性派生（跨机器一致）。
     ///
     /// 依赖规则：
@@ -538,57 +556,13 @@ impl AssetDatabase {
     ) -> AssetResult<GltfImportOutcome> {
         let mut meta = self.meta_for(file_id)?;
 
-        let mut pending: BTreeMap<String, PendingSubAsset> = BTreeMap::new();
-        for (index, mesh) in scene.meshes.iter().enumerate() {
-            ensure_pending(
-                &mut pending,
-                &meta,
-                file_id,
-                AssetKind::Mesh,
-                index,
-                mesh.name.clone(),
-            );
+        if self.id_of(logical) != Some(file_id)
+            || meta.uuid != file_id
+            || meta.kind != AssetKind::Gltf
+        {
+            return Err(AssetError::Import(format!("源资产与元数据不一致: {logical}")));
         }
-        for (index, material) in scene.materials.iter().enumerate() {
-            ensure_pending(
-                &mut pending,
-                &meta,
-                file_id,
-                AssetKind::Material,
-                index,
-                material.name.clone(),
-            );
-        }
-        for (index, texture) in scene.textures.iter().enumerate() {
-            ensure_pending(
-                &mut pending,
-                &meta,
-                file_id,
-                AssetKind::Texture,
-                index,
-                texture.name.clone(),
-            );
-        }
-        for (index, skeleton) in scene.skeletons.iter().enumerate() {
-            ensure_pending(
-                &mut pending,
-                &meta,
-                file_id,
-                AssetKind::Skeleton,
-                index,
-                skeleton.name.clone(),
-            );
-        }
-        for (index, animation) in scene.animations.iter().enumerate() {
-            ensure_pending(
-                &mut pending,
-                &meta,
-                file_id,
-                AssetKind::Animation,
-                index,
-                animation.name.clone(),
-            );
-        }
+        let (mut pending, warnings) = reimport::match_assets(&mut meta, logical, scene)?;
 
         // Mesh -> Material / Skeleton
         for (index, mesh) in scene.meshes.iter().enumerate() {
@@ -675,6 +649,14 @@ impl AssetDatabase {
             }
         }
 
+        for sub in pending.values() {
+            if self.entries.get(&sub.id).is_some_and(|entry| {
+                !entry.locator.is_sub_asset() || entry.locator.path() != logical
+            }) {
+                return Err(AssetError::Import(format!("子资产 UUID 已被其他资产占用: {}", sub.id)));
+            }
+        }
+
         // 写回 `.meta`：子资产表（复用旧 ID）+ 源文件依赖
         meta.sub_assets = pending
             .iter()
@@ -685,6 +667,7 @@ impl AssetDatabase {
                         uuid: sub.id,
                         kind: sub.kind,
                         name: sub.name.clone(),
+                        content_hash: Some(sub.content_hash.clone()),
                         dependencies: sub.deps.iter().copied().collect(),
                     },
                 )
@@ -698,15 +681,11 @@ impl AssetDatabase {
             entry.dependencies = file_dependencies;
         }
 
-        // 清理已不存在的子资产记录
+        // 同一文件的历史定位符必须整体移除，否则交换索引会与旧 UUID 冲突。
         let stale: Vec<AssetId> = self
             .entries
             .values()
-            .filter(|entry| {
-                entry.locator.is_sub_asset()
-                    && entry.locator.path() == logical
-                    && !pending.contains_key(entry.locator.sub_key().unwrap_or(""))
-            })
+            .filter(|entry| entry.locator.is_sub_asset() && entry.locator.path() == logical)
             .map(|entry| entry.id)
             .collect();
         for id in stale {
@@ -735,10 +714,10 @@ impl AssetDatabase {
         }
         sub_assets.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.key.cmp(&b.key)));
 
-        Ok(GltfImportOutcome {
-            scene: scene.clone(),
-            sub_assets,
-        })
+        let mut scene = scene.clone();
+        self.warnings.extend(warnings.iter().cloned());
+        scene.warnings.splice(0..0, warnings);
+        Ok(GltfImportOutcome { scene, sub_assets })
     }
 
     /// 把外部引用文件登记为资产（仅工程 `assets/` 内的文件）。
@@ -786,38 +765,8 @@ struct PendingSubAsset {
     id: AssetId,
     kind: AssetKind,
     name: Option<String>,
+    content_hash: String,
     deps: BTreeSet<AssetId>,
-}
-
-/// 取得（必要时创建）子资产 ID：优先复用 `.meta` 中的旧 ID，否则确定性派生。
-fn ensure_pending(
-    pending: &mut BTreeMap<String, PendingSubAsset>,
-    meta: &AssetMeta,
-    file_id: AssetId,
-    kind: AssetKind,
-    index: usize,
-    name: Option<String>,
-) -> AssetId {
-    let key = format!("{}:{}", kind.as_str(), index);
-    if let Some(existing) = pending.get(&key) {
-        return existing.id;
-    }
-    let id = meta
-        .sub_assets
-        .get(&key)
-        .filter(|sub| sub.kind == kind)
-        .map(|sub| sub.uuid)
-        .unwrap_or_else(|| file_id.derive_child(kind, &key));
-    pending.insert(
-        key,
-        PendingSubAsset {
-            id,
-            kind,
-            name,
-            deps: BTreeSet::from([file_id]),
-        },
-    );
-    id
 }
 
 /// 递归收集文件（按名称排序，跳过隐藏项），保证扫描确定性。
@@ -845,9 +794,11 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> AssetResult<()> {
         if name.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        // 不沿符号链接递归，避免循环扫描和向其他工程写入 .meta。
+        let kind = path.symlink_metadata()?.file_type();
+        if kind.is_dir() {
             collect_files(&path, out)?;
-        } else {
+        } else if kind.is_file() {
             out.push(path);
         }
     }
@@ -877,6 +828,28 @@ mod tests {
         let db = AssetDatabase::new(temp.path()).unwrap();
         assert!(db.is_empty());
         assert_eq!(db.len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_does_not_follow_links_or_write_into_another_project() {
+        use std::os::unix::fs::symlink;
+
+        let temp = crate::test_support::tempdir();
+        let assets = temp.path().join("assets");
+        let outside = temp.path().join("other");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("main.scene"), b"{}").unwrap();
+        symlink(&outside, assets.join("scenes")).unwrap();
+        symlink(&assets, assets.join("loop")).unwrap();
+        symlink(outside.join("main.scene"), assets.join("linked.scene")).unwrap();
+        let mut db = AssetDatabase::open(temp.path()).unwrap();
+        assert!(db.is_empty());
+        let source = LogicalPath::new("assets/scenes/main.scene").unwrap();
+        assert!(db.register_file_asset(&source).is_err());
+        assert!(!outside.join("main.scene.meta").exists());
+        assert!(!assets.join("linked.scene.meta").exists());
     }
 
     #[test]

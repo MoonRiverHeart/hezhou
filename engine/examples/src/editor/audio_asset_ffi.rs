@@ -10,7 +10,9 @@
 //! 本模块不修改 audio/asset crate 源码，仅作为集成层使用其公开 API。
 
 use std::ffi::{CStr, c_char};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use hezhou_asset::{AssetDatabase, AssetKind, LogicalPath};
 use hezhou_audio::{AudioEngine, Listener, PlayOptions, SoundData, Vec3};
@@ -20,7 +22,7 @@ use serde_json::json;
 /// 编辑器级音频引擎（延迟到启动时初始化；无声卡时自动降级）。
 static mut AUDIO: Option<Box<AudioEngine>> = None;
 /// 工程资产数据库。
-static mut ASSET_DB: Option<Box<AssetDatabase>> = None;
+static ASSET_DB: RwLock<Option<AssetDatabase>> = RwLock::new(None);
 /// 最近一次播放的声部 ID（暂停/恢复/停止目标）。
 static mut LAST_VOICE: Option<u64> = None;
 /// 最近一次播放的声音 ID（日志用）。
@@ -41,14 +43,28 @@ fn audio_mut() -> Option<&'static mut AudioEngine> {
     unsafe { (*std::ptr::addr_of_mut!(AUDIO)).as_deref_mut() }
 }
 
-#[allow(static_mut_refs)]
-fn db_ref() -> Option<&'static AssetDatabase> {
-    unsafe { (*std::ptr::addr_of!(ASSET_DB)).as_deref() }
+fn db_ref() -> Option<MappedRwLockReadGuard<'static, AssetDatabase>> {
+    RwLockReadGuard::try_map(ASSET_DB.read(), Option::as_ref).ok()
 }
 
-#[allow(static_mut_refs)]
-fn db_mut() -> Option<&'static mut AssetDatabase> {
-    unsafe { (*std::ptr::addr_of_mut!(ASSET_DB)).as_deref_mut() }
+fn loaded_root() -> Option<PathBuf> {
+    let project = hezhou_core::project::get_project().lock().ok()?;
+    project.is_loaded().then(|| project.get_path().clone())
+}
+
+/// 工程路径取自实际打开的文件。独立资产浏览和启动自检可以在没有工程时单独打开资产库。
+pub(super) fn current_project_root() -> PathBuf {
+    loaded_root()
+        .or_else(|| db_ref().map(|db| db.project_root().to_owned()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// 自检会临时切换工程。结束时原样恢复资产索引，不再访问已删除的临时目录。
+pub(super) fn with_startup_assets<T>(check: impl FnOnce() -> T) -> T {
+    let previous = ASSET_DB.read().clone();
+    let result = check();
+    *ASSET_DB.write() = previous;
+    result
 }
 
 // === 启动/帧/退出钩子（由 editor/mod.rs 调用） ===
@@ -63,7 +79,7 @@ pub(crate) fn startup_init() {
         audio_summary()
     );
 
-    let asset_rc = init_asset_db(Some(Path::new(".")));
+    let asset_rc = asset_scan_impl();
     dfx_info!(
         "Asset",
         "资产数据库初始化: rc={} | {}",
@@ -90,11 +106,8 @@ pub(crate) fn tick(dt_secs: f32) {
 pub(crate) fn shutdown_all() {
     let _ = audio_shutdown_impl();
     let summary = asset_summary();
-    unsafe {
-        if let Some(db) = (*std::ptr::addr_of_mut!(ASSET_DB)).take() {
-            dfx_info!("Asset", "编辑器退出，资产数据库关闭: {}", summary);
-            drop(db);
-        }
+    if ASSET_DB.write().take().is_some() {
+        dfx_info!("Asset", "编辑器退出，资产数据库关闭: {}", summary);
     }
 }
 
@@ -259,34 +272,19 @@ pub(crate) fn audio_backend_name() -> String {
 
 // === 资产实现 ===
 
-fn init_asset_db(root: Option<&Path>) -> i32 {
-    if db_ref().is_some() {
-        return asset_scan_impl();
+/// 先完成扫描再替换索引。新工程无法打开时原有工程仍可使用。
+pub(super) fn open_project_assets(root: &Path) -> Result<(), String> {
+    if !root.is_dir() {
+        return Err(format!("工程目录不存在: {}", root.display()));
     }
-    let root = root.unwrap_or_else(|| Path::new("."));
-    match AssetDatabase::open(root) {
-        Ok(db) => {
-            let summary = summarize_db(&db);
-            let warnings: Vec<String> = db.warnings().to_vec();
-            unsafe { ASSET_DB = Some(Box::new(db)) };
-            if warnings.is_empty() {
-                dfx_info!("Asset", "资产数据库就绪: {}", summary);
-            } else {
-                dfx_warn!(
-                    "Asset",
-                    "资产数据库就绪: {} | 告警 {} 条（首条: {}）",
-                    summary,
-                    warnings.len(),
-                    warnings[0]
-                );
-            }
-            0
-        }
-        Err(error) => {
-            dfx_error!("Asset", "打开资产数据库失败（{}）: {}", root.display(), error);
-            -1
-        }
+    let db = AssetDatabase::open(root)
+        .map_err(|error| format!("打开资产数据库失败（{}）: {error}", root.display()))?;
+    for warning in db.warnings().iter().take(5) {
+        dfx_warn!("Asset", "扫描告警: {}", warning);
     }
+    dfx_info!("Asset", "资产数据库就绪: {}", summarize_db(&db));
+    *ASSET_DB.write() = Some(db);
+    Ok(())
 }
 
 fn summarize_db(db: &AssetDatabase) -> String {
@@ -312,40 +310,27 @@ fn summarize_db(db: &AssetDatabase) -> String {
 fn asset_summary() -> String {
     match db_ref() {
         None => "assets=0 project=-".to_string(),
-        Some(db) => summarize_db(db),
+        Some(db) => summarize_db(&db),
     }
 }
 
 fn asset_scan_impl() -> i32 {
-    let Some(db) = db_mut() else {
-        return -1;
-    };
-    match db.scan() {
-        Ok(report) => {
-            let warnings = db.warnings().to_vec();
-            dfx_info!(
-                "Asset",
-                "资产扫描完成: assets={} sub_assets={} created_meta={} loaded_meta={} warnings={}",
-                report.asset_count,
-                report.sub_asset_count,
-                report.created_meta_files,
-                report.loaded_meta_files,
-                warnings.len()
-            );
-            for warning in report.warnings.iter().take(5) {
-                dfx_warn!("Asset", "扫描告警: {}", warning);
-            }
-            0
-        }
+    scan_root(&current_project_root())
+}
+
+fn scan_root(root: &Path) -> i32 {
+    match open_project_assets(root) {
+        Ok(()) => 0,
         Err(error) => {
-            dfx_error!("Asset", "资产扫描失败: {}", error);
+            dfx_error!("Asset", "{}", error);
             -1
         }
     }
 }
 
 fn asset_import_impl(path_text: &str) -> i32 {
-    let Some(db) = db_mut() else {
+    let mut active = ASSET_DB.write();
+    let Some(db) = active.as_mut() else {
         return -1;
     };
     let logical = if Path::new(path_text).is_absolute() {
@@ -475,10 +460,7 @@ pub(crate) struct ExportAssetRow {
 }
 
 /// 收集 AssetDatabase 中所有文件资产（不含子资产），供 Player dry-run manifest 使用。
-pub(crate) fn export_asset_rows() -> Vec<ExportAssetRow> {
-    let Some(db) = db_ref() else {
-        return Vec::new();
-    };
+pub(crate) fn export_asset_rows(db: &AssetDatabase) -> Vec<ExportAssetRow> {
     let mut rows = Vec::new();
     for entry in db.entries() {
         if entry.is_sub_asset() {
@@ -591,21 +573,19 @@ pub extern "C" fn audio_get_summary(buffer: *mut c_char, buffer_size: usize) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn asset_open_project(path: *const c_char) -> i32 {
-    let root_text = read_c_string(path);
-    let root = root_text.as_deref().filter(|text| !text.is_empty());
-    match root {
-        Some(text) => {
-            let path = Path::new(text);
-            // 重新打开时先丢弃旧数据库，避免工程切换后残留映射。
-            unsafe {
-                if let Some(old) = (*std::ptr::addr_of_mut!(ASSET_DB)).take() {
-                    drop(old);
-                }
-            }
-            init_asset_db(Some(path))
+    let Some(text) = read_c_string(path).filter(|s| !s.is_empty()) else {
+        return asset_scan_impl();
+    };
+    let root = Path::new(&text);
+    if let Some(active) = loaded_root() {
+        // 已载入工程时只允许刷新该工程，防止脚本单独切换索引后读写错目录。
+        if !matches!((root.canonicalize(), active.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+            dfx_error!("Asset", "请先打开目标工程: {}", root.display());
+            return -1;
         }
-        None => init_asset_db(None),
+        return scan_root(&active);
     }
+    scan_root(root)
 }
 
 #[unsafe(no_mangle)]
@@ -697,4 +677,63 @@ pub extern "C" fn asset_texture_list_json(buffer: *mut c_char, buffer_size: usiz
     });
     let value = json!({ "count": textures.len(), "textures": textures });
     write_c_string(buffer, buffer_size, &value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{build_settings, prefab_scene_player_ffi::documents};
+    use hezhou_core::{get_project, Project};
+    use std::ffi::CString;
+
+    #[test]
+    fn switching_project_moves_assets_and_build_settings_together() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_owned();
+        let load = |path: &Path| {
+            let path = CString::new(path.to_str().unwrap()).unwrap();
+            documents::project_load(path.as_ptr())
+        };
+        let a = Project::create_new("A".into(), root.clone()).unwrap();
+        let b = Project::create_new("B".into(), root.clone()).unwrap();
+        let before = std::mem::take(&mut *get_project().lock().unwrap());
+        with_startup_assets(|| {
+            assert!(load(a.get_path()));
+            assert_eq!(current_project_root(), *a.get_path());
+            let bad = b.get_path().join("assets/bad.png.meta");
+            std::fs::write(b.get_path().join("assets/bad.png"), []).unwrap();
+            std::fs::write(&bad, b"corrupt metadata").unwrap();
+            assert!(!load(b.get_path()));
+            assert_eq!(current_project_root(), *a.get_path());
+            assert_eq!(db_ref().unwrap().project_root(), a.get_path());
+            std::fs::remove_file(bad).unwrap();
+
+            assert!(load(&b.get_path().join("project.json")));
+            assert_eq!(current_project_root(), *b.get_path());
+            assert_eq!(db_ref().unwrap().project_root(), b.get_path());
+            let gltf = b.get_path().join("assets/actor.gltf");
+            std::fs::write(&gltf, br#"{"asset":{"version":"2.0"},"materials":[{"name":"Body"}]}"#).unwrap();
+            let path = CString::new(gltf.to_str().unwrap()).unwrap();
+            assert_eq!(asset_import_gltf(path.as_ptr()), 0);
+            assert!(gltf.with_extension("gltf.meta").is_file());
+            assert!(!a.get_path().join("assets/actor.gltf.meta").exists());
+            assert!(db_ref().unwrap().entries().any(|entry| entry.kind == AssetKind::Material));
+            let mut buffer = [0; 4096];
+            let len = build_settings::build_settings_snapshot_json(buffer.as_mut_ptr(), buffer.len());
+            assert!(len > 0);
+            let text = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+            assert!(text.to_str().unwrap().contains(r#""third_person_demo":false"#));
+            let settings = build_settings::BuildSettings::from_json(text.to_str().unwrap()).unwrap();
+            assert_eq!(settings.product_name, "B");
+            assert_eq!(settings.start_scene, "scenes/main.scene");
+            assert_eq!(build_settings::build_settings_save_json(text.as_ptr()), 0);
+            assert!(!build_settings::settings_path(a.get_path()).exists());
+            assert_eq!(build_settings::load_or_default(b.get_path()), settings);
+
+            let old = CString::new(a.get_path().to_str().unwrap()).unwrap();
+            assert_ne!(asset_open_project(old.as_ptr()), 0);
+            assert_eq!(db_ref().unwrap().project_root(), b.get_path());
+        });
+        *get_project().lock().unwrap() = before;
+    }
 }

@@ -13,6 +13,8 @@ EditorScript.cs
 EditorScript.State.cs
 EditorScript.View.cs
 EditorScript.Presenter.cs
+EditorScript.Project.cs
+RegistryRow.cs
 EditorScript.WidgetGallery.cs
 EditorScript.Dock.cs
 EditorScript.CommandPalette.cs

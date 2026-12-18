@@ -101,7 +101,7 @@ impl WidgetTree {
         }
         match widget.widget_type() {
             "PreviewWindow" => self.previews.push(id),
-            "PopupMenu" | "Dropdown" => self.popups.push(id),
+            "PopupMenu" | "Dropdown" | "Dialog" => self.popups.push(id),
             _ => {}
         }
         self.nodes.insert(id, WidgetNode {
@@ -205,6 +205,10 @@ impl WidgetTree {
             match node.widget.widget_type() {
                 "PreviewWindow" => self.previews.retain(|&key| key != id),
                 "PopupMenu" | "Dropdown" => self.popups.retain(|&key| key != id),
+                "Dialog" => {
+                    self.popups.retain(|&key| key != id);
+                    crate::thunk::remove_dialog_result_callback(id.id);
+                }
                 "InputField" | "TextEdit" if crate::thunk::is_input_field_focused(id.id) => {
                     crate::thunk::ui_clear_focused_input_field();
                 }
@@ -258,9 +262,22 @@ impl WidgetTree {
         self.parent_map.get(&id).copied()
     }
 
-    // 弹出层可突破布局裁剪，但不能越过未激活的标签页。
-    fn on_active_page(&self, mut id: WidgetId) -> bool {
-        while let Some(parent) = self.get_parent(id) {
+    // 模态层的输入范围和布局共用父子关系。标签页切换、面板收起及对话框
+    // 隐藏后，旧的焦点、拖动捕获和展开的下拉框都不能继续接收输入。
+    pub(crate) fn accepts_input(&self, mut id: WidgetId, modal: Option<WidgetId>) -> bool {
+        let mut in_scope = modal.is_none();
+        loop {
+            let Some(widget) = self.get_widget(id) else { return false };
+            if !widget.flags().visible || widget.as_any()
+                .downcast_ref::<crate::widgets::Dialog>()
+                .is_some_and(|dialog| !dialog.is_visible())
+            {
+                return false;
+            }
+            in_scope |= Some(id) == modal;
+            let Some(parent) = self.get_parent(id) else {
+                return in_scope && self.root == Some(id);
+            };
             if let Some(tabs) = self.get_widget(parent)
                 .and_then(|w| w.as_any().downcast_ref::<crate::widgets::TabWidget>())
             {
@@ -270,7 +287,15 @@ impl WidgetTree {
             }
             id = parent;
         }
-        true
+    }
+
+    pub(crate) fn modal_dialog(&self) -> Option<WidgetId> {
+        // Overlay 对话框阻止背景交互，Popup 层的浮动面板仍允许场景操作。
+        self.popups.iter().rev().copied().find(|&id| {
+            self.get_widget_layer(id) == RenderLayer::Overlay && self.get_widget(id)
+                .and_then(|w| w.as_any().downcast_ref::<crate::widgets::Dialog>())
+                .is_some_and(|dialog| dialog.is_visible() && self.accepts_input(id, None))
+        })
     }
 
     pub(crate) fn dismiss_others(&mut self, target: WidgetId) {
@@ -293,17 +318,24 @@ impl WidgetTree {
     }
 
     pub fn hit_test(&self, point: Point) -> Option<WidgetId> {
+        let modal = self.modal_dialog();
         // 展开的下拉框可越出父级裁剪区，优先检查后创建的浮层。
         for &id in self.popups.iter().rev() {
             let Some(dropdown) = self.get_widget(id)
                 .and_then(|w| w.as_any().downcast_ref::<crate::widgets::Dropdown>()) else { continue };
-            if dropdown.is_open() && self.on_active_page(id) {
+            if dropdown.is_open() && self.accepts_input(id, modal) {
                 let Some(layout) = self.get_absolute_layout(id) else { continue };
                 let height = (1 + dropdown.options_count()) as f32 * layout.height;
                 if Rect::new(layout.x, layout.y, layout.width, height).contains(&point) {
                     return Some(id);
                 }
             }
+        }
+        if let Some(dialog) = modal {
+            let parent = self.get_parent(dialog).and_then(|id| self.get_absolute_layout(id));
+            let (x, y) = parent.map_or((0., 0.), |layout| (layout.x, layout.y));
+            // 以弹窗接收遮罩区的事件，防止点击或滚轮穿透到场景。
+            return self.hit_test_recursive(dialog, point, x, y).or(Some(dialog));
         }
         self.hit_test_recursive(self.root?, point, 0.0, 0.0)
     }
@@ -474,7 +506,7 @@ impl WidgetTree {
     pub fn preview_bounds(&self, id: WidgetId) -> Option<crate::layout::Layout> {
         let preview = self.get_widget(id)?.as_any().downcast_ref::<crate::widgets::PreviewWindow>()?;
         let view = preview.viewport();
-        if view.extent.contains(&0) || !self.on_active_page(id) {
+        if view.extent.contains(&0) || !self.accepts_input(id, None) {
             return None;
         }
         let mut bounds = crate::layout::Layout::new(view.image.x, view.image.y, view.image.w, view.image.h);
@@ -1210,6 +1242,19 @@ impl WidgetTree {
                         needs_remeasure = true;
                     }
                 }
+            } else if child_type == "TextEdit" && children.len() == 1 {
+                // A document filling a split pane keeps its symmetric inset.
+                if let Some(node) = self.nodes.get_mut(&child_id) {
+                    let mut area = *node.widget.layout();
+                    let width = (panel_layout.width - 2. * area.x).max(1.);
+                    let height = (panel_layout.height - 2. * area.y).max(1.);
+                    if area.width != width || area.height != height {
+                        area.width = width;
+                        area.height = height;
+                        node.widget.set_layout(area);
+                        needs_remeasure = true;
+                    }
+                }
             } else if child_type == "TabWidget" || child_type == "ScrollView" || child_type == "TreeView" || child_type == "GridView" {
                 // Content containers: always fill remaining space within the Panel.
                 // TreeView now lives in its own Panel (inside SplitView), so it can safely
@@ -1326,11 +1371,9 @@ impl WidgetTree {
         };
 
         let (content_id, title_bar_height, button_height, content_scale, content_padding, dialog_layout) = dialog_info;
-        // All calculations in logical pixel coordinates (content_scale applied in draw())
-        let title_height = title_bar_height;  // logical: 36
-        let button_height_logical = button_height;  // logical: 36
-        // Button area has 10px logical padding above buttons
-        let button_area_height = button_height_logical + 10.0;
+        let title_height = title_bar_height * content_scale;
+        let button_area_height = (button_height + 10.) * content_scale;
+        let content_padding = content_padding * content_scale;
 
         // Measure content children to compute required height for auto-sizing
         // Use measure() only (not measure_and_layout) to avoid recursive layout_dialog_children
@@ -1384,22 +1427,18 @@ impl WidgetTree {
                 return;
             }
 
-// Update Dialog layout if height changed, and re-center it on screen (logical coordinates)
-                if dialog_height > dialog_layout.height {
-                    let screen_size = crate::thunk::ui_get_screen_size();
-                    let content_scale = crate::thunk::ui_get_content_scale();
-                    // Convert physical screen size to logical for centering in UI coordinate system
-                    let logical_screen_w = screen_size.0 / content_scale;
-                    let logical_screen_h = screen_size.1 / content_scale;
-                    let new_x = (logical_screen_w - dialog_layout.width) / 2.0;
-                    let new_y = (logical_screen_h - dialog_height) / 2.0;
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        new_x,
-                        new_y,
-                        dialog_layout.width,
-                        dialog_height,
-                    ));
+            // Floating panels retain their explicit position. Modals recenter
+            // in the physical framebuffer even when only the window has resized.
+            let mut layout = dialog_layout;
+            layout.height = dialog_height;
+            if self.get_widget_layer(id) == RenderLayer::Overlay {
+                let (w, h) = crate::thunk::ui_get_screen_size();
+                layout.x = ((w - layout.width) * 0.5).max(0.);
+                layout.y = ((h - layout.height) * 0.5).max(0.);
+            }
+            if let Some(node) = self.nodes.get_mut(&id) {
+                if layout.x != dialog_layout.x || layout.y != dialog_layout.y || layout.height != dialog_layout.height {
+                    node.widget.set_layout(layout);
                 }
             }
 

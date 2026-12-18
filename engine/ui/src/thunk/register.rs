@@ -115,6 +115,10 @@ pub extern "C" fn ui_register_grid_view_click_callback(widget_id: u64, callback:
     dfx_info!("UI", "注册GridViewClick回调: widget={} callback={:?}", widget_id, callback);
 }
 
+pub(crate) fn remove_dialog_result_callback(widget_id: u64) {
+    UI_CALLBACKS.lock().on_dialog_result.remove(&widget_id);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ui_register_dialog_result_callback(widget_id: u64, callback: DialogResultCallback) {
     let mut callbacks = UI_CALLBACKS.lock();

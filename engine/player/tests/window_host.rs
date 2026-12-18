@@ -351,8 +351,11 @@ fn actual_window_host_animates_skinned_clip_via_csharp() {
         log.contains("蒙皮绘制统计：3 顶点 / 1 三角形 / 2 关节；palette 更新 30 次"),
         "日志：{log}"
     );
+    // PlayerGame switches from Idle to Run at frame 1 and Attack at frame 15.
+    // The C# clock and the palette sampler must report the same final clip.
     assert!(
-        log.contains("动画 clip 0/3 `Idle`") && log.contains("speed=1.50"),
+        log.lines().any(|line| line.contains("动画 clip 2/3 `Attack`")
+            && line.contains("speed=1.50")),
         "日志：{log}"
     );
     assert!(log.contains("窗口 host 结束：30 帧"), "日志：{log}");
@@ -373,8 +376,8 @@ fn actual_window_host_animates_skinned_clip_via_csharp() {
         "C# 日志：{csharp_log}"
     );
     assert!(
-        csharp_log.contains("Animation: Shutdown current=0 time=")
-            && csharp_log.contains("speed=1.500"),
+        csharp_log.lines().any(|line| line.contains("Animation: Shutdown current=2 time=")
+            && line.contains("speed=1.500")),
         "C# 日志：{csharp_log}"
     );
 }

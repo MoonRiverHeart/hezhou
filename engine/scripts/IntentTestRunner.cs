@@ -134,9 +134,32 @@ namespace Hezhou
             TestCheck.Require(EditorScript.TestSelectSceneTabEntity(entityId), "场景页实体未同步到项目树");
             TestCheck.Require(EditorScript.TestSelectEntity(entityId), "entity selection failed");
             TestCheck.Equal(entityId, EditorScript.TestGetSelectedEntityId(), "selected id mismatch");
-            TestCheck.Require(EditorScript.TestDeleteSelectedEntity(), "delete selected entity failed");
+            ulong first = EditorScript.TestDefaultCubeId();
+            EditorScript.TestSelectEntity(first);
+            ulong dialog = EditorScript.TestBeginDelete(entityId);
+            TestCheck.Require(dialog != 0, "右键删除未打开确认框");
+            TestCheck.Equal(dialog, EditorScript.TestBeginDelete(), "重复按键打开了第二个确认框");
+            EditorScript.TestConfirmDelete(dialog);
             TestCheck.Equal(before, EditorScript.TestGetEntityCount(), "delete did not restore entity count");
-            return "created, selected and deleted entity " + entityId;
+            TestCheck.Require(Engine.Scene.EntityExists(first) && !Engine.Scene.EntityExists(entityId),
+                "右键删除误删旧选区");
+            EditorScript.TestUndo();
+            TestCheck.Equal(entityId, EditorScript.TestGetSelectedEntityId(), "撤销删除后选区未恢复");
+            TestCheck.Require(EditorScript.TestDeleteSelectedEntity() && !Engine.Scene.EntityExists(entityId),
+                "撤销后第二次删除未生效");
+
+            EditorScript.TestUndo();
+            dialog = EditorScript.TestBeginDelete();
+            EditorScript.TestSelectEntity(first);
+            EditorScript.TestConfirmDelete(dialog);
+            TestCheck.Require(Engine.Scene.EntityExists(first) && !Engine.Scene.EntityExists(entityId),
+                "弹窗打开期间更改选区导致删除目标变化");
+            EditorScript.TestSelectEntity(first);
+            dialog = EditorScript.TestBeginDelete();
+            EditorScript.TestNewScene();
+            EditorScript.TestConfirmDelete(dialog);
+            TestCheck.Equal(3, EditorScript.TestGetEntityCount(), "无效弹窗跨场景删除实体");
+            return "context menu, frozen targets, undo and repeated delete";
         }
 
         private static string ParentChildHierarchy()
@@ -150,11 +173,24 @@ namespace Hezhou
             TestCheck.Equal(parent, EditorScript.TestGetParent(child), "parent id mismatch");
             TestCheck.Equal(1, EditorScript.TestGetChildCount(parent), "child count mismatch");
 
+            TestCheck.Require(Engine.Scene.EntityExists(child), "脚本枚举丢失子实体");
+            var found = Engine.Scene.FindByName("IntentEntity_" + child);
+            TestCheck.Require(found != null && found.Id == child, "子实体按名称查找失败");
+            // 绕过编辑器的托管 Scene 包装层，模拟脚本直接创建的实体。
+            var leaf = Engine.Scene.CreateEntity();
+            Engine.Scene.SetParent(leaf.Id, child);
+            TestCheck.Require(Engine.Scene.EntityExists(leaf.Id), "三级层级未出现在脚本枚举中");
+            TestCheck.Equal(Engine.Scene.EntityCount, EditorScript.TestGetEntityCount(), "实体数量不同步");
+
             // 自环/祖先环必须被拒绝。
             TestCheck.Require(!EditorScript.TestSetParent(parent, child), "cycle was accepted");
 
             TestCheck.Require(EditorScript.TestSetParent(child, 0), "failed to detach child");
-            return "parent/child attached, cycle rejected, child detached";
+            EditorScript.TestNewScene();
+            TestCheck.Equal(3, Engine.Scene.EntityCount, "新场景残留脚本创建的实体");
+            EditorScript.TestUndo();
+            TestCheck.Equal(child, Engine.Scene.GetParent(leaf.Id), "撤销新建后层级未恢复");
+            return "three-level script lookup and scene replacement";
         }
 
         private static string UndoRedoProperty()
@@ -191,16 +227,28 @@ namespace Hezhou
             TestCheck.Equal(first, EditorScript.TestGetSelectedEntityId(), "取消主选项后未恢复上一个实体");
             EditorScript.TestToggleEntitySelection(second);
 
+            EditorScript.TestSetPosition(first, 0f, 25f, 12f);
+            EditorScript.TestSetPosition(second, 0f, 31f, 12f);
+            EditorScript.TestSelectEntity(first);
+            EditorScript.TestToggleEntitySelection(second);
+            TestCheck.Equal("—", EditorScript.TestPositionField(1), "混合值应单独标注不同的分量");
+            TestCheck.Require(EditorScript.TestPositionField(2) != "—", "相同分量显示为混合值");
             EditorScript.TestBatchSetPositionX(42f);
             float[] p1 = EditorScript.TestGetPosition(first);
             float[] p2 = EditorScript.TestGetPosition(second);
             TestCheck.Near(42f, p1[0], "批量修改实体 1 的 X");
             TestCheck.Near(42f, p2[0], "批量修改实体 2 的 X");
+            TestCheck.Near(25f, p1[1], "批量写 X 意外修改了第一个实体的 Y");
+            TestCheck.Near(31f, p2[1], "批量写 X 意外修改了第二个实体的 Y");
 
             int beforeDelete = EditorScript.TestGetEntityCount();
             TestCheck.Require(EditorScript.TestDeleteSelectedEntity(), "multi-select delete failed");
             TestCheck.Equal(beforeDelete - 2, EditorScript.TestGetEntityCount(), "multi-select delete did not remove both entities");
-            return "2 entities selected, batch edit + multi-delete passed";
+            EditorScript.TestUndo();
+            TestCheck.Equal(2, EditorScript.TestGetSelectionCount(), "撤销多选删除后只恢复了主选中项");
+            EditorScript.TestRedo();
+            TestCheck.Equal(beforeDelete - 2, Engine.Scene.EntityCount, "重做多选删除失败");
+            return "batch edit, delete, restore selection and redo";
         }
 
         private static string AssetGrid()
@@ -251,6 +299,9 @@ namespace Hezhou
         {
             EditorScript.TestToggleTextureDock();
             TestCheck.Require(EditorScript.TestIsTextureDockedRight(), "texture dock did not move right");
+            EditorScript.TestSetPropertyTab(0);
+            EditorScript.TestLoadDockLayout();
+            TestCheck.Equal("textures", EditorScript.TestDockPage(false), "右侧纹理页未恢复");
             EditorScript.TestToggleTextureDock();
             TestCheck.Require(!EditorScript.TestIsTextureDockedRight(), "texture dock did not restore");
             return "texture dock right/restore";
@@ -293,16 +344,30 @@ namespace Hezhou
 
         private static string TabReorder()
         {
+            // 上一轮自动化也会持久化排序，先验证重置可回到默认模型页。
+            EditorScript.TestResetDockLayout();
+            TestCheck.Equal("models", EditorScript.TestDockPage(true), "重置布局未恢复默认顺序");
             EditorScript.TestSelectAssetTab(0);
             EditorScript.TestMoveAssetTab(0, 1);
             TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "tab reorder did not update active tab");
+            EditorScript.TestSetPropertyTab(1);
+            EditorScript.TestSaveDockLayout();
+            EditorScript.TestMoveAssetTab(1, 0);
+            EditorScript.TestSelectAssetTab(3);
+            EditorScript.TestSetPropertyTab(0);
+            EditorScript.TestLoadDockLayout();
+            TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "重载布局未恢复资产页顺序");
+            TestCheck.Equal("models", EditorScript.TestDockPage(true), "重载布局未恢复模型页");
+            TestCheck.Equal("transform", EditorScript.TestDockPage(false), "重载布局未恢复变换页");
             EditorScript.TestProjectTab(true);
             TestCheck.Equal(4UL, EditorScript.TestGetAssetTab(), "项目场景入口未切换到场景");
             EditorScript.TestToggleAssetPanel();
             EditorScript.TestProjectTab(false);
             TestCheck.Require(!EditorScript.TestIsAssetCollapsed(), "项目入口未恢复已收起的资产面板");
             TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "资产入口应跟随重排后的模型页");
-            return "tab reordered, project shortcuts followed content";
+            EditorScript.TestResetDockLayout();
+            TestCheck.Equal("models", EditorScript.TestDockPage(true), "重置未恢复资产首页");
+            return "tab order, active pages, reset and project shortcuts";
         }
 
         private static string GizmoScale()
@@ -348,9 +413,15 @@ namespace Hezhou
         {
             ulong parent, child;
             EditorTestActions.DragChild(out parent, out child);
+            int depth = EditorScript.TestUndoDepth();
             EditorScript.TestHierarchyDrop(parent, child);
             TestCheck.Require(EditorScript.TestGetParent(parent) != child, "hierarchy drag created a cycle");
-            return "drag reparent + cycle rejected";
+            TestCheck.Equal(depth, EditorScript.TestUndoDepth(), "失败的拖动写入撤销历史");
+            EditorScript.TestUndo();
+            TestCheck.Equal(0UL, EditorScript.TestGetParent(child), "撤销拖动未恢复原层级");
+            EditorScript.TestRedo();
+            TestCheck.Equal(parent, EditorScript.TestGetParent(child), "重做拖动未恢复父子层级");
+            return "drag reparent, reject a cycle, undo and redo";
         }
 
         private static string ConsoleSourceLocation()
@@ -370,6 +441,12 @@ namespace Hezhou
             EditorScript.TestShowCommandPalette();
             try
             {
+                const string fixture = @"{""plugins"":[{""commands"":[{""id"":""inner""}],""id"":""outer"",""name"":""A } \""B\"""",""enabled"":true},{""id"":""second""}],""more"":[{""id"":""extra""}]}";
+                var rows = new System.Collections.Generic.List<RegistryRow>(RegistryRow.Read(fixture, "plugins"));
+                TestCheck.Equal(2, rows.Count, "插件命令被当作独立插件");
+                TestCheck.Equal("outer", rows[0].Get("id"), "嵌套命令覆盖了插件 ID");
+                TestCheck.Equal("A } \"B\"", rows[0].Get("name"), "插件名称转义");
+                TestCheck.Equal("true", rows[0].Get("enabled"), "插件开关状态");
                 TestCheck.Require(EditorScript.IsCommandPaletteOpen, "命令面板未打开");
                 TestCheck.Require(EditorScript.TestCommandPaletteScrollable(), "命令行未放入滚动区域");
                 int count = EditorScript.TestFilterCommandPalette("");
@@ -400,8 +477,17 @@ namespace Hezhou
             return "icon count=" + count;
         }
 
+        private static IntPtr RotationInstance(ulong id)
+        {
+            ulong instance = UI.SceneGetScriptBindingInstanceId(UI.SceneGetExistingPtr(), id, 0);
+            TestCheck.Require(instance != 0, "旋转脚本实例缺失");
+            return new IntPtr((long)instance);
+        }
+
         private static string BindRotationScript()
         {
+            TestCheck.Require(EditorScript.TestIsBindable("RotationScript.cs") &&
+                !EditorScript.TestIsBindable("EditorScript.Project.cs"), "脚本下拉框包含不可绑定的类型");
             ulong entityId = EditorTestActions.BindRotation();
             string className = EditorScript.TestGetLastBindingClass();
             TestCheck.Equal("RotationScript", className, "绑定脚本类型");
@@ -409,7 +495,28 @@ namespace Hezhou
             string source = System.IO.File.ReadAllText(System.IO.Path.Combine("scripts", "RotationScript.cs"));
             TestCheck.Require(content.Replace("\r\n", "\n") == source.Replace("\r\n", "\n"),
                 "脚本页选中后未读入对应源文件");
-            return "RotationScript bound to entity " + entityId + ", source opened";
+            ulong child = EditorScript.TestCreateMeshEntity(0);
+            EditorScript.TestHierarchyDrop(child, entityId);
+            TestCheck.Require(EditorScript.TestSelectEntity(child), "无法选中子实体");
+            EditorScript.TestSelectScript("RotationScript.cs");
+            EditorScript.TestClickBindButton();
+            var parentInstance = RotationInstance(entityId);
+            HezhouScripts.RotationScript.SetPropertyValue(parentInstance, "rotationSpeed", 13.5f);
+            HezhouScripts.RotationScript.SetPropertyValue(RotationInstance(child), "rotationSpeed", 92f);
+            EditorScript.TestRecreateScriptInstances();
+            TestCheck.Require(parentInstance != RotationInstance(entityId), "热重载未替换旧实例");
+            TestCheck.Near(13.5f, HezhouScripts.RotationScript.GetPropertyValue(
+                RotationInstance(entityId), "rotationSpeed"), "热重载丢失未选中实体的脚本值");
+            TestCheck.Near(92f, HezhouScripts.RotationScript.GetPropertyValue(
+                RotationInstance(child), "rotationSpeed"), "热重载未保留子实体的独立脚本值");
+
+            EditorScript.TestNewScene();
+            EditorScript.TestUndo();
+            TestCheck.Near(13.5f, HezhouScripts.RotationScript.GetPropertyValue(
+                RotationInstance(entityId), "rotationSpeed"), "撤销未恢复脚本值");
+            TestCheck.Near(92f, HezhouScripts.RotationScript.GetPropertyValue(
+                RotationInstance(child), "rotationSpeed"), "撤销未恢复子实体脚本值");
+            return "RotationScript bound, source opened and per-entity values restored";
         }
 
         private static string ConsoleOpenClose()
@@ -421,10 +528,30 @@ namespace Hezhou
 
         private static string RunningPausedEditing()
         {
-            TestCheck.Require(EditorScript.TestSetGameState(1) && EditorScript.TestGetGameState() == 1, "failed to enter Running");
-            TestCheck.Require(EditorScript.TestSetGameState(2) && EditorScript.TestGetGameState() == 2, "failed to enter Paused");
-            TestCheck.Require(EditorScript.TestSetGameState(0) && EditorScript.TestGetGameState() == 0, "failed to return to Editing");
-            return "Editing -> Running -> Paused -> Editing";
+            ulong id = EditorTestActions.BindRotation();
+            HezhouScripts.RotationScript.SetPropertyValue(RotationInstance(id), "rotationSpeed", 73f);
+            float x = EditorScript.TestGetPosition(id)[0];
+            int undoDepth = EditorScript.TestUndoDepth();
+            TestCheck.Require(EditorScript.TestSetGameState(1), "failed to enter Running");
+            EditorScript.TestCaptureUndo();
+            EditorScript.TestSetPosition(id, x + 8f, 1f, 0f);
+            HezhouScripts.RotationScript.SetPropertyValue(RotationInstance(id), "rotationSpeed", 99f);
+            TestCheck.Require(EditorScript.TestSetGameState(2), "failed to enter Paused");
+            TestCheck.Near(x + 8f, EditorScript.TestGetPosition(id)[0], "暂停丢失模拟进度");
+            TestCheck.Require(EditorScript.TestSetGameState(0), "failed to stop");
+            TestCheck.Near(x, EditorScript.TestGetPosition(id)[0], "停止未恢复编辑位置");
+            TestCheck.Near(73f, HezhouScripts.RotationScript.GetPropertyValue(
+                RotationInstance(id), "rotationSpeed"), "停止未恢复试玩前脚本值");
+            TestCheck.Equal(undoDepth, EditorScript.TestUndoDepth(), "试玩影响撤销历史");
+            TestCheck.Equal(id, EditorScript.TestGetSelectedEntityId(), "停止未恢复选区");
+
+            id = EditorScript.TestCreateMeshEntity(0);
+            TestCheck.Require(EditorScript.TestSetGameState(1), "failed to start again");
+            Engine.Scene.DestroyEntity(id);
+            EditorScript.TestEscape();
+            TestCheck.Require(Engine.Scene.EntityExists(id) && EditorScript.TestGetGameState() == 0,
+                "Esc 未恢复试玩期间删除的实体");
+            return "play, pause, stop and Escape restore the edit world";
         }
     }
 }

@@ -2207,7 +2207,7 @@ public static void RegisterResizeCallback(ResizeCallbackDelegate callback)
         public static string SceneManagerCurrentName()
         {
             if (_ffi.scene_manager_current_name == IntPtr.Zero) return "";
-            const int bufferSize = 256;
+            const int bufferSize = 4096;
             IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
             try
             {
@@ -2227,7 +2227,7 @@ public static void RegisterResizeCallback(ResizeCallbackDelegate callback)
         public static string[] SceneManagerNames()
         {
             if (_ffi.scene_manager_names == IntPtr.Zero) return new string[0];
-            const int bufferSize = 2048;
+            const int bufferSize = 65536;
             IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
             try
             {

@@ -24,30 +24,6 @@ namespace Hezhou
             return 1; // default: 位置
         }
 
-        private static void ShowWorkingDirectoryDialog()
-        {
-            ulong rootId = UI.GetRootId();
-            
-            float dialogWidth = 500f;
-            float dialogHeight = 400f;
-            
-            _workingDirectoryDialogId = UI.CreateDialog(rootId, "选择工作目录", dialogWidth, dialogHeight);
-            UI.DialogSetOnResult(_workingDirectoryDialogId, _workingDirectoryDialogResultCallback);
-            
-            ulong contentId = UI.CreateVStack(_workingDirectoryDialogId, 10f);
-            
-            UI.CreateLabel(contentId, dialogWidth - 40f, 30f, "请选择项目工作目录:");
-            
-            _workingDirectoryFileBrowserId = UI.CreateFileBrowser(contentId, 10f, 10f, dialogWidth - 60f, dialogHeight - 120f, "scripts");
-            UI.FileBrowserSetFilter(_workingDirectoryFileBrowserId, "*.cs;*.json;*.txt");
-            UI.FileBrowserSetOnSelect(_workingDirectoryFileBrowserId, _fileBrowserSelectCallback);
-            
-            UI.DialogSetContent(_workingDirectoryDialogId, contentId);
-            UI.DialogAddButton(_workingDirectoryDialogId, "确认", 1);
-            UI.DialogAddButton(_workingDirectoryDialogId, "使用默认目录", 2);
-            UI.DialogShow(_workingDirectoryDialogId);
-        }
-
         // === Main Layout Creation: SplitView-based resizable layout ===
 
         private static void CreateEditorLayout()
@@ -253,7 +229,7 @@ namespace Hezhou
             ulong newProjectButton = UI.CreateButton(projectAssetTabContent, 180f, 26f, "新建项目（模板）");
             UI.SetOnClick(newProjectButton, _newProjectOpenCallback);
             UI.CreateLabel(projectAssetTabContent, 720f, 22f,
-                "模板目录: engine/templates（empty-3d / action-sandbox）");
+                "选择空白、动作或第三人称场景模板");
 
             // 0.3 Profiler 面板（task-39）：CPU 帧时间 ring buffer/FPS/启动耗时/场景与资产统计
             ulong profilerTabContentIdScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
@@ -472,11 +448,11 @@ namespace Hezhou
             _scriptEditorPanel = new Panel(rootId, 0, editorY, editorWidth, editorHeight, ThemeRole.Panel);
             
             // Toolbar: Hot Reload button + label
-            _scriptEditorHotReloadBtnId = UI.CreateButton(_scriptEditorPanel.Id, 100f, 30f, "Hot Reload");
+            _scriptEditorHotReloadBtnId = UI.CreateButton(_scriptEditorPanel.Id, 100f, 30f, "重新编译");
             UI.SetWidgetLayout(_scriptEditorHotReloadBtnId, 10f, 10f, 100f, 30f);
             UI.SetOnClick(_scriptEditorHotReloadBtnId, _hotReloadClickCallback);
             
-            _scriptEditorLabel = new Label(_scriptEditorPanel.Id, 200f, 25f, "Script Editor - NewScript.cs");
+            _scriptEditorLabel = new Label(_scriptEditorPanel.Id, 200f, 25f, "脚本编辑器 · 新脚本");
             UI.SetWidgetLayout(_scriptEditorLabel.Id, 120f, 10f, 300f, 25f);
             
             // Horizontal SplitView: TreePanel(20%) | EditPanel(80%), below toolbar
@@ -496,7 +472,7 @@ namespace Hezhou
             _scriptTextEditId = UI.CreateTextEdit(_scriptEditorEditPanel.Id, editorWidth * 0.8f - 20f, editorHeight - 90f);
             UI.SetTextEditShowLineNumbers(_scriptTextEditId, true);
             UI.SetWidgetLayout(_scriptTextEditId, 10f, 10f, editorWidth * 0.8f - 20f, editorHeight - 90f);
-            UI.TextEditSetText(_scriptTextEditId, "// NewScript.cs\nusing System;\nusing Hezhou;\n\npublic class NewScript\n{\n    public void Start()\n    {\n        Console.WriteLine(\"NewScript started!\");\n    }\n    \n    public void Update(float deltaTime)\n    {\n        // Update logic here\n    }\n}");
+            ResetScriptDocument();
             
             // Initially hidden — only shown when user clicks "编辑器" button
             UI.SetWidgetVisible(_scriptEditorPanel.Id, false);
@@ -871,6 +847,7 @@ namespace Hezhou
             }
             
             _scriptEditorVisible = true;
+            UpdateLayout();
             
             // Refresh directory tree inside the script editor panel
             RefreshDirectoryTree();
@@ -966,6 +943,7 @@ namespace Hezhou
         private static void CreateToolbarMenus()
         {
             _fileMenuId = UI.CreatePopupMenu(0);
+            UI.PopupMenuAddItem(_fileMenuId, "新建项目…", "", 4);
             UI.PopupMenuAddItem(_fileMenuId, "新建场景", "Ctrl+N", 1);
             UI.PopupMenuAddItem(_fileMenuId, "新建脚本", "", 2);
             UI.PopupMenuAddSeparator(_fileMenuId);
@@ -983,7 +961,7 @@ namespace Hezhou
             _saveMenuId = UI.CreatePopupMenu(0);
             UI.PopupMenuAddItem(_saveMenuId, "保存场景", "Ctrl+S", 1);
             UI.PopupMenuAddItem(_saveMenuId, "保存全部", "", 2);
-            UI.PopupMenuAddItem(_saveMenuId, "另存为...", "", 3);
+            UI.PopupMenuAddItem(_saveMenuId, "另存为新项目…", "", 3);
             UI.PopupMenuSetOnClick(_saveMenuId, _saveMenuClickCallback);
             UI.SetWidgetLayer(_saveMenuId, 2);
         }
@@ -1024,7 +1002,7 @@ namespace Hezhou
             _directoryRootNodeId = UI.TreeViewAddNode(_directoryTreeViewId, 0, _currentDirectory, 0, true);
             UI.TreeNodeSetIcon(_directoryRootNodeId, IconId.Folder);
             
-            if (_currentDirectory != "scripts" && Directory.GetParent(_currentDirectory) != null)
+            if (Path.GetFullPath(_currentDirectory) != ProjectScripts && Directory.GetParent(_currentDirectory) != null)
             {
                 _directoryBackNodeId = UI.TreeViewAddNode(_directoryTreeViewId, _directoryRootNodeId, "返回上级", 0, false);
                 UI.TreeNodeSetIcon(_directoryBackNodeId, IconId.Undo);

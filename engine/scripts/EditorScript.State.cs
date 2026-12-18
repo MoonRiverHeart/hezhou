@@ -1,4 +1,5 @@
 using System;
+using ScriptValues = System.Collections.Generic.Dictionary<System.Tuple<ulong, int, string, string>, float>;
 using System.Collections.Generic;
 
 namespace Hezhou
@@ -143,17 +144,14 @@ namespace Hezhou
         private static UI.TreeNodeSelectCallbackDelegate _treeNodeSelectCallback;
         private static UI.TreeNodeRightClickCallbackDelegate _treeNodeRightClickCallback;
         private static UI.GridViewClickCallbackDelegate _gridViewClickCallback;
-        private static UI.FileBrowserSelectCallbackDelegate _fileBrowserSelectCallback;
-        private static UI.DialogResultCallbackDelegate _workingDirectoryDialogResultCallback;
+        private static UI.DialogResultCallbackDelegate _welcomeCallback;
         
         // === Delete Confirmation Dialog State ===
         private static ulong _deleteConfirmDialogId;
+        private static ulong[] _deleteTargets;
         private static UI.DialogResultCallbackDelegate _deleteConfirmDialogResultCallback;
         
         // === Open/Save Dialog State ===
-        private static ulong _openSceneDialogId;
-        private static ulong _openSceneFileBrowserId;
-        private static UI.DialogResultCallbackDelegate _openSceneDialogResultCallback;
         private static ulong _openProjectDialogId;
         private static ulong _openProjectFileBrowserId;
         private static UI.DialogResultCallbackDelegate _openProjectDialogResultCallback;
@@ -162,10 +160,41 @@ namespace Hezhou
         private static UI.DialogResultCallbackDelegate _saveAsDialogResultCallback;
 
         // === Undo/Redo State ===
-        private static List<string> _undoSnapshots = new List<string>();
-        private static List<string> _redoSnapshots = new List<string>();
-        private static List<string> _undoLabels = new List<string>();
-        private static List<string> _redoLabels = new List<string>();
+        // 将场景、目标对象与操作说明一起入栈，恢复失败时保留原历史。
+        private sealed class HistoryEntry
+        {
+            public readonly string Snapshot;
+            public readonly string Label;
+            public readonly ulong[] Selection;
+            public readonly ulong Primary;
+            public readonly ulong Anchor;
+            public readonly ScriptValues Values;
+
+            public HistoryEntry(string snapshot, string label)
+            {
+                Snapshot = snapshot;
+                Label = label ?? "编辑";
+                Selection = _selectedEntityIds.ToArray();
+                Primary = _selectedEntityId;
+                Anchor = _selectionAnchorEntityId;
+                Values = CaptureScriptValues();
+            }
+
+            public bool SameScene(HistoryEntry other)
+            {
+                if (Snapshot != other.Snapshot || Values.Count != other.Values.Count) return false;
+                foreach (var pair in Values)
+                {
+                    float value;
+                    if (!other.Values.TryGetValue(pair.Key, out value) || !value.Equals(pair.Value)) return false;
+                }
+                return true;
+            }
+        }
+
+        private static readonly List<HistoryEntry> _undoSnapshots = new List<HistoryEntry>();
+        private static readonly List<HistoryEntry> _redoSnapshots = new List<HistoryEntry>();
+        private static HistoryEntry _playSnapshot;
         private static bool _isRestoringSnapshot = false;
         private const int MAX_UNDO_SNAPSHOTS = 100;
         private static ulong _undoButtonId;
@@ -387,9 +416,6 @@ namespace Hezhou
         private static ulong _directoryBackNodeId;
 
         // === Working Directory Dialog State ===
-        private static bool _workingDirectorySet = false;
-        private static ulong _workingDirectoryDialogId;
-        private static ulong _workingDirectoryFileBrowserId;
 
         // === Camera State ===
         private static float _savedCameraX = 0f;
@@ -509,17 +535,5 @@ namespace Hezhou
             public float CurrentStep;
             public float CurrentInitial;
         }
-
-        // === Hot Reload值保存状态 ===
-        private struct SavedScriptPropertyValue
-        {
-            public ulong EntityId;
-            public int BindingIndex;
-            public string ClassName;
-            public string PropertyName;
-            public float RuntimeValue;  // 保存的runtime值
-            public ulong MainWidgetId;  // 用于Restore时直接查找propInfo
-        }
-        private static List<SavedScriptPropertyValue> _savedScriptPropertyValues = new List<SavedScriptPropertyValue>();
     }
 }

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${VERSION:-1.0.2}"
 SKIP_BUILD=0
 if [[ "${1:-}" == "--skip-build" ]]; then SKIP_BUILD=1; fi
 
 cd "$ROOT/engine"
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   cargo build -j 1 --release --features mono
+  cargo build -j 1 -p hezhou-player --release --bin hezhou-player --features mono-host
 fi
 
 # Compile editor C# scripts (mcs from mono-devel)
@@ -23,5 +23,5 @@ fi
 
 python3 "$ROOT/installer/linux/build_deb.py" \
   --binary "$ROOT/engine/target/release/mono_editor_demo" \
-  --version "$VERSION" \
+  --version "${VERSION:-}" \
   --out "$ROOT/dist"

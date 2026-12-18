@@ -3,9 +3,9 @@
 //! ## 同步模型
 //!
 //! - 服务器是**唯一权威**：世界状态由游戏逻辑写入 [`ReplicationServer`]；
-//! - 服务器每 tick 记录一份 [`WorldSnapshot`] 历史；客户端通过 [`ReplicationServer::ack`]
-//!   确认已应用的 tick，服务器以该历史快照作为下一次 delta 的 baseline；
-//! - 首次/间隔到期/ack 历史缺失/backpressure 时发**全量**，其余发**增量**（变化实体+删除列表）；
+//! - 每个 tick 首次成功构包时冻结一份 [`WorldSnapshot`]，供所有客户端共享；
+//! - [`ReplicationServer::ack`] 只接受为该客户端成功构建过的帧，不回退已确认进度；
+//! - 未确认、确认基线超过接收窗口或到达间隔时发**全量**，其余发**增量**（变化实体+删除列表）；
 //! - 无预测、无回滚、无插值外推；客户端 [`ReplicationClient`] 只按顺序应用快照，
 //!   [`SnapshotBuffer`] 负责渲染时间插值（丢包时回退到最新帧）；
 //! - 每客户端独立构建，互不影响；`max_snapshot_bytes` 控制 UDP 单包/带宽上限，
@@ -13,7 +13,8 @@
 //!
 //! 本模块是 0.4 原型：不含权威帧循环、输入预测、回滚、可靠重传、加密。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use crate::error::{ReplicationError, SnapshotError};
 use crate::ids::PlayerId;
@@ -21,7 +22,7 @@ use crate::snapshot::{EntityState, SnapshotBuffer, SnapshotPacket, WorldSnapshot
 
 /// 默认全量快照间隔（tick）。
 pub const DEFAULT_FULL_SNAPSHOT_INTERVAL_TICKS: u64 = 60;
-/// 默认服务器快照历史长度（用于 ack baseline 查找）。
+/// 默认服务器快照历史长度，也是客户端用于延迟确认的历史帧数。
 pub const DEFAULT_REPLICATION_HISTORY: usize = 64;
 /// 默认单快照字节上限（适配 1200 字节 UDP 单包，留出 Packet/Message 头开销）。
 pub const DEFAULT_REPLICATION_MAX_SNAPSHOT_BYTES: usize = 1024;
@@ -33,11 +34,11 @@ pub const DEFAULT_REPLICATION_MAX_ENTITIES: usize = 256;
 pub struct ReplicationConfig {
     /// 单个快照编码后最大字节数；超过则背压丢弃。
     pub max_snapshot_bytes: usize,
-    /// 每隔多少 tick 强制一次全量快照（至少 1）。
+    /// 与已确认基线的 tick 差达到此间隔时强制全量（至少 1）。
     pub full_snapshot_interval_ticks: u64,
     /// 世界实体上限。
     pub max_entities: usize,
-    /// 服务器保留的历史快照数量（用于 ack baseline）。
+    /// 待确认帧的保留窗口（tick，至少 1）。已确认的基线单独持有。
     pub history_limit: usize,
 }
 
@@ -68,10 +69,15 @@ pub struct ClientReplicationStats {
 }
 
 #[derive(Debug)]
+struct SentFrame {
+    snapshot: Arc<WorldSnapshot>,
+    recipients: BTreeSet<PlayerId>,
+}
+
+#[derive(Debug)]
 struct ClientReplication {
-    acked_baseline: Option<WorldSnapshot>,
+    acked_baseline: Option<Arc<WorldSnapshot>>,
     acked_tick: u64,
-    needs_full: bool,
     full_snapshots: u64,
     delta_snapshots: u64,
     backpressure_drops: u64,
@@ -83,7 +89,6 @@ impl ClientReplication {
         Self {
             acked_baseline: None,
             acked_tick: 0,
-            needs_full: true,
             full_snapshots: 0,
             delta_snapshots: 0,
             backpressure_drops: 0,
@@ -134,7 +139,7 @@ pub struct ReplicationServer {
     tick: u64,
     server_time_ms: u64,
     entities: BTreeMap<u32, EntityState>,
-    history: VecDeque<WorldSnapshot>,
+    history: VecDeque<SentFrame>,
     clients: BTreeMap<PlayerId, ClientReplication>,
 }
 
@@ -166,13 +171,16 @@ impl ReplicationServer {
         self.server_time_ms
     }
 
-    /// 推进一个 tick：记录当前世界快照到历史。
+    /// 推进时钟。游戏逻辑可在 tick 后、首次成功构包前更新本帧世界。
     pub fn tick(&mut self, server_time_ms: u64) -> u64 {
         self.server_time_ms = server_time_ms;
         self.tick = self.tick.saturating_add(1);
-        let snapshot = self.snapshot();
-        self.history.push_back(snapshot);
-        while self.history.len() > self.config.history_limit.max(1) {
+        let window = self.config.history_limit.max(1) as u64;
+        while self
+            .history
+            .front()
+            .is_some_and(|frame| self.tick.saturating_sub(frame.snapshot.tick) >= window)
+        {
             self.history.pop_front();
         }
         self.tick
@@ -226,9 +234,9 @@ impl ReplicationServer {
         self.entities.clear();
     }
 
-    /// 历史快照（用于 ack 查找）。
+    /// 成功构包的不可变历史。没有构包或全部背压失败的 tick 不可确认。
     pub fn history(&self) -> impl Iterator<Item = &WorldSnapshot> {
-        self.history.iter()
+        self.history.iter().map(|frame| frame.snapshot.as_ref())
     }
 
     /// 注册客户端（重复注册保留现有 ack 状态）。
@@ -240,7 +248,17 @@ impl ReplicationServer {
 
     /// 注销客户端。
     pub fn unregister_client(&mut self, player: PlayerId) -> bool {
-        self.clients.remove(&player).is_some()
+        if self.clients.remove(&player).is_none() {
+            return false;
+        }
+        self.forget_recipient(player);
+        true
+    }
+
+    fn forget_recipient(&mut self, player: PlayerId) {
+        for frame in &mut self.history {
+            frame.recipients.remove(&player);
+        }
     }
 
     /// 客户端是否已注册。
@@ -258,60 +276,69 @@ impl ReplicationServer {
         self.clients.get(&player).map(ClientReplication::stats)
     }
 
-    /// 客户端确认已应用 tick：若历史中存在该 tick 快照，作为下一次 delta 的 baseline。
-    /// 返回 `true` 表示 baseline 已建立；`false` 表示下一步需回退全量。
+    /// 接受为该客户端构建的快照确认。重复确认幂等，过期、乱序或未发送的确认
+    /// 返回 false，不覆盖较新的有效基线。
     pub fn ack(&mut self, player: PlayerId, tick: u64) -> Result<bool, ReplicationError> {
         let Some(client) = self.clients.get_mut(&player) else {
             return Err(ReplicationError::UnknownClient(player));
         };
-        client.acked_tick = tick;
-        if let Some(snapshot) = self
+        if tick < client.acked_tick {
+            return Ok(false);
+        }
+        if client
+            .acked_baseline
+            .as_ref()
+            .is_some_and(|base| base.tick == tick)
+        {
+            return Ok(true);
+        }
+        let Some(frame) = self
             .history
             .iter()
-            .find(|snapshot| snapshot.tick == tick)
-            .cloned()
-        {
-            client.acked_baseline = Some(snapshot);
-            client.needs_full = false;
-            Ok(true)
-        } else {
-            client.acked_baseline = None;
-            client.needs_full = true;
-            Ok(false)
-        }
+            .rev()
+            .find(|frame| frame.snapshot.tick == tick && frame.recipients.contains(&player))
+        else {
+            return Ok(false);
+        };
+        client.acked_tick = tick;
+        client.acked_baseline = Some(Arc::clone(&frame.snapshot));
+        Ok(true)
     }
 
-    /// 强制下一次为全量。
+    /// 强制下一次为全量，忽略此前在途的确认。
     pub fn force_full(&mut self, player: PlayerId) -> Result<(), ReplicationError> {
         let Some(client) = self.clients.get_mut(&player) else {
             return Err(ReplicationError::UnknownClient(player));
         };
-        client.needs_full = true;
         client.acked_baseline = None;
+        self.forget_recipient(player);
         Ok(())
     }
 
-    /// 为单个客户端构建快照：全量或 delta，并做大小上限/背压检查。
+    /// 本 tick 第一次成功构包后，所有客户端都以同一份世界快照构包。
+    /// 后续对世界的修改留至下一 tick 发送。
     pub fn build_packet(&mut self, player: PlayerId) -> Result<ClientSnapshot, ReplicationError> {
-        if !self.clients.contains_key(&player) {
-            return Err(ReplicationError::UnknownClient(player));
-        }
-        let current = self.snapshot();
-        let client = self.clients.get(&player).expect("已检查");
-        let baseline = client.acked_baseline.as_ref();
-        let force_full = client.needs_full || baseline.is_none();
-        let interval_due = baseline
-            .map(|baseline| {
-                current.tick.saturating_sub(baseline.tick)
-                    >= self.config.full_snapshot_interval_ticks.max(1)
-            })
-            .unwrap_or(true);
-        let use_full = force_full || interval_due;
-
-        let packet = if use_full {
-            SnapshotPacket::Full(current)
-        } else {
-            SnapshotPacket::delta_from(baseline.expect("非 full 时已有 baseline"), &current)
+        let client = self
+            .clients
+            .get(&player)
+            .ok_or(ReplicationError::UnknownClient(player))?;
+        let frozen = self
+            .history
+            .back()
+            .filter(|frame| frame.snapshot.tick == self.tick);
+        let current = frozen
+            .map(|frame| Arc::clone(&frame.snapshot))
+            .unwrap_or_else(|| Arc::new(self.snapshot()));
+        let baseline = client.acked_baseline.as_deref().filter(|base| {
+            let age = current.tick.saturating_sub(base.tick);
+            // 客户端在每个 tick 至多保存一帧，超过其接收窗口就发送全量。
+            age > 0
+                && age < self.config.full_snapshot_interval_ticks.max(1)
+                && age <= DEFAULT_REPLICATION_HISTORY as u64
+        });
+        let packet = match baseline {
+            Some(base) => SnapshotPacket::delta_from(base, &current),
+            None => SnapshotPacket::Full((*current).clone()),
         };
         let bytes = match packet.encode_with_limit(self.config.max_snapshot_bytes) {
             Ok(bytes) => bytes,
@@ -325,8 +352,20 @@ impl ReplicationServer {
             }
             Err(error) => return Err(ReplicationError::Snapshot(error)),
         };
+        // 先通过编码和大小检查，再授予该客户端确认此帧的资格。
+        if frozen.is_none() {
+            self.history.push_back(SentFrame {
+                snapshot: current,
+                recipients: BTreeSet::new(),
+            });
+        }
+        self.history
+            .back_mut()
+            .expect("已记录当前帧")
+            .recipients
+            .insert(player);
         let size = bytes.len();
-        let is_full = use_full;
+        let is_full = packet.is_full();
         if let Some(client) = self.clients.get_mut(&player) {
             if is_full {
                 client.full_snapshots = client.full_snapshots.saturating_add(1);
@@ -387,8 +426,8 @@ pub struct ReceiveOutcome {
 /// 客户端复制：接收/应用快照，维护最近 2 帧插值缓冲。
 #[derive(Debug)]
 pub struct ReplicationClient {
-    baseline: Option<WorldSnapshot>,
-    latest: Option<WorldSnapshot>,
+    // 网络确认可能落后于最近收到的快照；与仅用于渲染的插值缓冲独立。
+    history: VecDeque<WorldSnapshot>,
     buffer: SnapshotBuffer,
     last_applied_tick: Option<u64>,
     stats: ReplicationClientStats,
@@ -404,8 +443,7 @@ impl ReplicationClient {
     /// 默认缓冲（最近 2 帧）。
     pub fn new() -> Self {
         Self {
-            baseline: None,
-            latest: None,
+            history: VecDeque::new(),
             buffer: SnapshotBuffer::new(2),
             last_applied_tick: None,
             stats: ReplicationClientStats::default(),
@@ -415,8 +453,7 @@ impl ReplicationClient {
     /// 指定缓冲帧数。
     pub fn with_buffer_capacity(capacity: usize) -> Self {
         Self {
-            baseline: None,
-            latest: None,
+            history: VecDeque::new(),
             buffer: SnapshotBuffer::new(capacity),
             last_applied_tick: None,
             stats: ReplicationClientStats::default(),
@@ -442,13 +479,22 @@ impl ReplicationClient {
             .last_applied_tick
             .map(|last| tick > last.saturating_add(1))
             .unwrap_or(false);
-        let snapshot = packet.apply(self.baseline.as_ref())?;
         let baseline_tick = match packet {
             SnapshotPacket::Delta { base_tick, .. } => Some(*base_tick),
             SnapshotPacket::Full(_) => None,
         };
-        self.baseline = Some(snapshot.clone());
-        self.latest = Some(snapshot.clone());
+        let baseline = baseline_tick.and_then(|base| {
+            self.history
+                .iter()
+                .rev()
+                .find(|snapshot| snapshot.tick == base)
+        });
+        // 若指定帧不在接收窗口，保留原 MissingBaseline / BaseTickMismatch 诊断。
+        let snapshot = packet.apply(baseline.or_else(|| self.latest()))?;
+        if self.history.len() >= DEFAULT_REPLICATION_HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(snapshot.clone());
         self.buffer.push(snapshot);
         self.last_applied_tick = Some(tick);
         self.stats.frames_applied = self.stats.frames_applied.saturating_add(1);
@@ -476,12 +522,12 @@ impl ReplicationClient {
 
     /// 最近应用的快照。
     pub fn latest(&self) -> Option<&WorldSnapshot> {
-        self.latest.as_ref()
+        self.history.back()
     }
 
     /// 当前 baseline（最后一次应用后的完整世界）。
     pub fn baseline(&self) -> Option<&WorldSnapshot> {
-        self.baseline.as_ref()
+        self.latest()
     }
 
     /// 插值缓冲。
@@ -511,8 +557,7 @@ impl ReplicationClient {
 
     /// 重置（服务器重连/强制全量时）。
     pub fn reset(&mut self) {
-        self.baseline = None;
-        self.latest = None;
+        self.history.clear();
         self.buffer.clear();
         self.last_applied_tick = None;
     }

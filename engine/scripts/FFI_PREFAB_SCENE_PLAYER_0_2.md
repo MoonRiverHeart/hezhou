@@ -57,12 +57,12 @@
 ```json
 {
   "project_root": "<工程/工作目录>",
-  "output_dir": "<工程>/logs/player_dry_run",
+  "output_dir": "",
   "product_name": "<Project.GetName() 或 HezhouGame>",
   "version": "0.1.0",
-  "start_scene": "scenes/main.scene.json",
-  "scripts_dir": "<root>/scripts",
-  "runtime_dir": "<root>/runtime/mono",
+  "start_scene": "scenes/main.scene",
+  "scripts_dir": "<root>/scripts/bin/Mono",
+  "runtime_dir": "<root>/runtime",
   "required_font": "fonts/HarmonyOS_Sans_SC.ttf"
 }
 ```
@@ -74,7 +74,7 @@ size/checksum/asset_id）→ `PlayerBuildInput`（脚本目录 + 运行时目录
 输出布局（dry-run 不复制二进制）：
 
 ```text
-<output_dir>/
+<output_dir>/plans/
 ├── export_summary.txt
 ├── windows/
 │   ├── manifest.json     # PlayerManifest（启动场景/窗口/质量档/资产清单）
@@ -84,10 +84,11 @@ size/checksum/asset_id）→ `PlayerBuildInput`（脚本目录 + 运行时目录
     └── ...（同上）
 ```
 
-- 启动场景/字体在 AssetDatabase 中不存在时会生成"合成资产条目"进入计划（`synthetic_count`），
-  便于在真实场景资产接入前验证整条链；C# 状态栏/Console 会展示警告码
-  （`runtime_payload_empty` / `scripts_empty` / `linux_rpath_required` 等）。
-- dry-run **不复制二进制**；真实构建见 §3.1（`player_export_build`）。
+- 预演和真实构建都从请求的工程读取资产，校验启动场景类型并解析 Project JSON。
+  有效的空场景可以导出，丢失的文件和无效场景会使预检失败。
+- 缺失字体时会关闭字体必检并告警。摘要中还会显示 `runtime_payload_empty`、
+  `scripts_empty` 和 `linux_rpath_required` 等警告码。
+- 计划只在 `plans/` 下更新，已发布包内的 `manifest.json` 保持不变。
 
 ### 3.1 真实构建 `player_export_build`（task-25，新增）
 
@@ -103,20 +104,20 @@ size/checksum/asset_id）→ `PlayerBuildInput`（脚本目录 + 运行时目录
 
 构建链（真实复制）：
 
-1. 以 `project_root` 独立打开 `AssetDatabase`（支持 fixture/非当前工程）并扫描；
-2. 启动场景：`start_scene` 显式优先，否则取第一个 `AssetKind::Scene` 资产（记录 locator `assets/<start_scene>`）；
-3. 字体：`required_font` 指定的资产不存在时自动关闭必检并告警（避免无字体工程无法构建）；
-4. `Cooker::plan` + `Cooker::cook_to_dir(<output>/cooked)` 生成 cook manifest/`imported/`/`assets/`；
-5. `CookedAssets::load` → `PlayerBuildInput::with_cooked`，脚本目录 `ScriptAssembly::from_dir`、运行时目录 `RuntimePayload::from_dir`（缺失则警告）；
-6. `PlayerBuilder::build(TargetPlatform::host(), BuildSources::new(exe, assets_root), <output>/<platform>)`：
-   staging → 预检 → 复制 → 校验 → 原子提交；
-7. 用**产物内**可执行文件执行 `--validate --player-root <pkg> --manifest <manifest>`，
-   失败则返回 -1 并清理 `target/` 与 `cooked/`；成功摘要包含 validate 输出。
+1. 打开 `project_root` 的资产数据库。请求未指定工程时采用活动工程。
+2. 启动场景优先使用请求的 `start_scene`，未指定时读取构建设置。无设置文件时优先使用
+   `assets/scenes/main.scene`，其次按路径排序选择场景。
+3. 校验启动场景、平台与构建配置，查找 Player 可执行文件。
+4. 在输出目录的独立暂存区内烘焙资产，再调用 `PlayerBuilder::build` 复制当前平台的交付文件。
+5. 用暂存包内的可执行文件执行 `--validate --player-root <pkg> --manifest <manifest>`。
+   失败时丢弃暂存区，保留原有包和烘焙目录。
+6. 验证通过后，依次替换 `cooked/` 和平台目录。只替换空目录或可识别的旧产物。
+   提交失败时按相反顺序还原，若无法还原，错误信息会给出保留的备份路径。
 
-输出布局：
+输出布局
 
 ```text
-<output_dir>/                     # 默认 <工程>/exports/player
+<output_dir>/                     # 默认 <工程>/exports/<product_name>
 ├── cooked/                       # Cooker 输出（cook_manifest.json + imported/ + assets/）
 └── windows/ 或 linux/            # 仅当前平台（TargetPlatform::host()）
     ├── <executable>.exe / 无后缀
@@ -130,10 +131,11 @@ size/checksum/asset_id）→ `PlayerBuildInput`（脚本目录 + 运行时目录
 
 - **只构建当前平台**：另一平台需在对应平台运行构建（`BuildError::CrossPlatformBuildUnsupported`），
   摘要中会注明；
-- Player 可执行文件默认查找编辑器可执行文件同目录的 `hezhou-player[.exe]`（开发环境
-  `cargo build -p hezhou-player` 产物）；安装版可按请求 `executable_path` 指定；
-- 真实 C# 程序集/运行时需由工程提供（`scripts/bin/Mono`、`runtime/mono`）；缺失时只产生 warning，
-  包仍生成但运行依赖系统 Mono（见 `runtime_payload_empty` / `scripts_empty`）；
+- 安装版从编辑器同目录读取 `hezhou-player[.exe]`，也可以显式指定 `executable_path`。
+  开发环境可运行 `cargo build -p hezhou-player --bin hezhou-player --features mono-host`。
+- 编辑器优先选用工程中的 `scripts/bin/Mono` 程序集和 `runtime/` 目录，
+  缺失时可使用宿主的程序集与安装目录中的运行时。`runtime_dir` 指向 `runtime/`，
+  整个 `mono/` 子目录会随包保留。缺少运行时的包依赖系统 Mono。
 - 真实构建同步执行（fixture 约 1~2 秒），构建期间编辑器 UI 不刷新；大工程可后续搬到后台线程。
 
 ## 4. 编辑器 UI 用法
@@ -148,38 +150,19 @@ size/checksum/asset_id）→ `PlayerBuildInput`（脚本目录 + 运行时目录
 | 加载场景文件 | FileBrowser 选择 Project JSON → 注册槽并切换（首次自动把当前场景存为 `main`） | 「加载并切换场景: xxx」 |
 | 捕获选中为 Prefab | 当前选中实体 → `assets/prefabs/prefab_<id>_<hhmmss>.prefab.json` | 「Prefab 已保存: …」 |
 | 实例化 Prefab | FileBrowser 选择 `.prefab.json` → 实例化到根/位置 (0,0,0) 并选中 | 「Prefab 实例化: root=…」 |
-| 导出 Player（DryRun） | 生成双平台计划到 `logs/player_dry_run` | 「Player dry-run 完成」 |
-| 导出 Player（Build） | 真实构建当前平台到 `exports/player/<platform>/`（Cooker + build + validate） | 「Player 真实构建 完成」/「失败（详见 Console）」 |
+| 导出 Player（DryRun） | 生成双平台计划到 `exports/<product_name>/plans/` | 「Player dry-run 完成」 |
+| 导出 Player（Build） | 真实构建当前平台到 `exports/<product_name>/<platform>/`（Cooker + build + validate） | 「Player 真实构建 完成」/「失败（详见 Console）」 |
 
 - 场景槽状态标签：`场景: <当前槽>  槽=N`；导出摘要显示在「Player 导出: …」标签。
 - 所有失败只写 Console 日志 + 状态栏提示，不崩溃。
 
-## 5. 启动自检（真实运行证据）
+## 5. 启动自检
 
-`TestRunner.TestPrefabScenePlayerFfi()` / `TestPlayerBuildFfi()` 在 C# Initialize 阶段运行：
-Prefab 捕获→实例化→删除新增实体、SceneManager 保存/切换/卸载、Player 双平台 dry-run 计划生成，
-以及 logs/ 下最小 fixture 工程的 **真实构建 + `--validate`**。
-
-2026-11-01 本机冒烟（debug 编辑器）：
-
-```
-[Prefab] 捕获 Prefab 成功: __ffi_selftest_prefab（entity=1）-> logs\...prefab.json
-[Prefab] 实例化 Prefab 成功: ...（root=2, entities=1, parent=0）
-[SceneManager] 保存场景槽: __ffi_selftest_scene__（实体 1，场景槽 1）
-[SceneManager] 切换场景: __ffi_selftest_scene__ -> __ffi_selftest_scene__（实体数 1）
-[Player] Player 导出 dry-run 完成:
-  资产: 28（合成条目 2）  [windows] 文件 30 ...  [linux] 文件 30 ...
-[Player] 真实构建完成: 8 个文件，2005340 B -> ...\logs\player_build_selftest\windows
-[Player] Player 真实构建成功:
-  validate: 通过（hezhoubuildselftest.exe --validate）
-  hezhou-player 0.1.0 启动检查通过：HezhouBuildSelfTest v0.1.0（Windows，质量 high）；资产索引 3 条
-[TestRunner] ===== 测试完成: PASS=71, FAIL=0 =====
-```
-
-真实构建自检 fixture（`logs/player_build_fixture/`，自检后清理）：
-`assets/scenes/main.scene` + `assets/fonts/HarmonyOS_Sans_SC.ttf` + `assets/audio/test.wav` + `runtime/README.txt`，
-经 `player_export_build` 生成 `logs/player_build_selftest/windows/` 并由产物内 exe 执行 `--validate` 通过。
-（fixture 场景内容是占位 JSON，validate 会回退内置测试场景但不影响启动检查；真实工程应放有效 Project JSON。）
+`TestRunner.TestPrefabScenePlayerFfi()` 覆盖 Prefab 捕获、实例化、场景切换和双平台预演。
+`TestPlayerBuildFfi()` 在编辑器同目录存在 Player 时构建当前平台包，
+检查清单和包内可执行文件的 `--validate` 返回结果。两个自检分别使用
+`logs/` 下独立的临时工程，以实时场景快照生成有效的 `assets/scenes/main.scene`，
+完成后清除自己的测试目录。
 
 ## 6. 剩余 TODO
 

@@ -15,6 +15,7 @@
 //! - [`post`]: Tonemap + Gamma + Bloom 设置与 CPU 参考实现
 //! - [`quality`]: 低/中/高质量档与 [`RenderSettings`] 聚合
 
+mod asset_sources;
 pub mod pipeline;
 pub mod context;
 pub mod environment;
@@ -29,6 +30,7 @@ pub mod shadow;
 pub mod post;
 pub mod quality;
 
+pub use asset_sources::{AssetSources, AssetVersion};
 pub use pipeline::{RenderPipeline, RenderPassOutput};
 pub use context::{RenderContext, RenderMode, CameraParams, ViewportExtent};
 pub use resource::{PipelineResourceDesc, PipelineResources, ResourceManager};

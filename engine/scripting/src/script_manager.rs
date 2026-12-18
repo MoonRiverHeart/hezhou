@@ -188,7 +188,12 @@ impl ScriptManager {
             let name = unsafe { std::ffi::CStr::from_ptr(name_cstr) }
                 .to_str()
                 .unwrap_or("?");
-            if name == method_name {
+            let accepts_args = name == method_name && unsafe {
+                let sig = wrapped_mono::binds::mono_method_signature(method_ptr);
+                !sig.is_null()
+                    && wrapped_mono::binds::mono_signature_get_param_count(sig) as i32 == param_count
+            };
+            if accepts_args {
                 found_method_ptr = method_ptr;
                 break;
             }
@@ -201,24 +206,23 @@ impl ScriptManager {
             )));
         }
 
-        let mut params: Vec<*mut std::os::raw::c_void> = Vec::new();
-        if param_count > 0 {
-            if let Some(float_val) = arg_float {
-                let float_ptr = &float_val as *const f32 as *mut std::os::raw::c_void;
-                params.push(float_ptr);
-            }
+        // Mono borrows argument storage through the synchronous invocation. Moving a
+        // value into an if-let binding would end its lifetime before the call.
+        let mut float_storage = arg_float;
+        if param_count != i32::from(float_storage.is_some()) {
+            return Err(ScriptError::InvokeFailed(format!(
+                "{method_name} expects {param_count} arguments but received {}",
+                usize::from(float_storage.is_some())
+            )));
         }
+        let mut params = float_storage.as_mut().map(|v| [std::ptr::from_mut(v).cast()]);
 
         let mut exc_ptr: *mut wrapped_mono::binds::MonoObject = std::ptr::null_mut();
         let result_obj = unsafe {
             wrapped_mono::binds::mono_runtime_invoke(
                 found_method_ptr,
                 std::ptr::null_mut(),
-                if params.is_empty() {
-                    std::ptr::null_mut()
-                } else {
-                    params.as_mut_ptr() as *mut *mut std::os::raw::c_void
-                },
+                params.as_mut().map_or(std::ptr::null_mut(), |p| p.as_mut_ptr()),
                 &mut exc_ptr as *mut *mut wrapped_mono::binds::MonoObject,
             )
         };
@@ -276,7 +280,12 @@ impl ScriptManager {
             let name = unsafe { std::ffi::CStr::from_ptr(name_cstr) }
                 .to_str()
                 .unwrap_or("?");
-            if name == method_name {
+            let accepts_args = name == method_name && unsafe {
+                let sig = wrapped_mono::binds::mono_method_signature(method_ptr);
+                !sig.is_null()
+                    && wrapped_mono::binds::mono_signature_get_param_count(sig) as i32 == param_count
+            };
+            if accepts_args {
                 found_method_ptr = method_ptr;
                 break;
             }

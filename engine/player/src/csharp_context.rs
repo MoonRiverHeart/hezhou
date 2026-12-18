@@ -564,10 +564,8 @@ fn with_scene<R>(scene: *mut Scene, default: R, f: impl FnOnce(&mut Scene) -> R)
 }
 
 fn find_entity(scene: &Scene, entity_id: u64) -> Option<Entity> {
-    scene
-        .get_all_entities()
-        .into_iter()
-        .find(|entity| entity.id == entity_id)
+    let entity = Entity::new(entity_id);
+    scene.world.entity_exists(entity).then_some(entity)
 }
 
 /// `scene_entity_count(scene)`：实体数量（空指针/panic → 0）。
@@ -1579,6 +1577,14 @@ mod tests {
         assert_eq!(unsafe { character_remove(world, entity_id) }, 0);
         assert_eq!(unsafe { character_remove(world, entity_id) }, -1);
         assert_eq!(unsafe { character_grounded(world, entity_id) }, 0);
+
+        // 同一帧的后续托管回调也不能再读写已销毁角色。
+        assert_eq!(unsafe { character_create(world, entity_id, 0.3, 1.8) }, 0);
+        assert_eq!(unsafe { scene_destroy_entity(context.scene, entity_id) }, 0);
+        assert_eq!(unsafe { character_step(world, entity_id, 1., 0., 0, 0.02) }, -1);
+        assert_eq!(unsafe { character_position(world, entity_id, &mut x, &mut y, &mut z) }, -1);
+        assert_eq!(unsafe { character_grounded(world, entity_id) }, 0);
+        assert_eq!(unsafe { character_remove(world, entity_id) }, -1);
     }
 
     #[test]

@@ -57,7 +57,7 @@ pwsh -File engine/scripts/diagnostics.ps1 -SelfTest -OutDir test-results/diagnos
 | `-LogDirs <dir[]>` | 额外日志目录（可多个） |
 | `-IncludePaths <path[]>` | 额外要包含的文件/目录（仍做敏感文件过滤、文本-only、大小限制与脱敏） |
 | `-EnvAllowlist <name[]>` | 环境变量白名单（默认只记录 OS/CPU/CI/GITHUB_SHA 等，且值仍脱敏） |
-| `-MaxFileMB <n>` | 单文件上限（默认 10 MB；文本超限保留尾部并标记 truncated） |
+| `-MaxFileMB <n>` | 单文件默认上限为 10 MB。超限的 JSON 文件跳过，其他文本保留尾部并标记 truncated |
 | `-MaxTotalMB <n>` | 诊断包内容总上限（默认 50 MB；超出即停止收集并告警） |
 | `-MaxFilesPerDir <n>` | 每个目录最多文件数（默认 300，按修改时间倒序） |
 | `-MaxAssetEntries <n>` | 工程/Player 资产索引最多条目（默认 5000） |
@@ -129,7 +129,9 @@ pwsh -File engine/scripts/diagnostics.ps1 -SelfTest -OutDir test-results/diagnos
 | 用户名/机器名 | `<user>` / `<computer>`（含 `DOMAIN\user` 形式） |
 | 绝对路径 | `-ProjectRoot` → `<project_root>`，`-PlayerRoot` → `<player_root>`，仓库根 → `<hezhou_root>` |
 | 密码/令牌/密钥 | `password=…`、`token=…`、`api_key=…`、`client_secret=…`、`Authorization` 等值 → `<REDACTED>` |
-| Bearer/JWT/云密钥 | `Bearer …`、`ghp_…`、`sk-…`、`AKIA…`、私有密钥块 → `<REDACTED>` |
+| 认证信息和云密钥 | 脱敏 `Bearer …`、`Basic …`、`github_pat_…`、`ghp_…`、`sk-…`、`AKIA…` 及私有密钥块 |
+
+脚本先解析 JSON，再按字段名递归脱敏工程配置、Player 配置和生成的摘要。敏感字段的整个值会替换为 `<REDACTED>`，包括数组和对象。其它字符串仍按日志规则处理。无法解析或嵌套超过 64 层的 JSON 会跳过，报告中省略解析器可能引用的原文。
 
 统计写入 `summary.json.redaction`（`path_replacements`、`secret_replacements` 等）。
 
@@ -175,7 +177,7 @@ extra/<path>... (来自 -IncludePaths，仅文本)
 
 限制与行为：
 
-- 单文件默认 ≤10 MB（文本超限保留尾部并 `truncated=true`），总内容默认 ≤50 MB；
+- 单文件默认 ≤10 MB，超限 JSON 整份跳过以免截断后丢失敏感字段名。其他文本保留尾部并标记 `truncated=true`。总内容默认 ≤50 MB。
 - 每个日志目录 ≤300 个文件（按修改时间倒序），防止超大日志拖垮；
 - zip 创建失败会以退出码 2 报错并打印原因（不会生成半成品 zip）；
 - 输出目录不存在会自动创建；用户目录需可写。
@@ -189,7 +191,8 @@ extra/<path>... (来自 -IncludePaths，仅文本)
 - 断言必需文件存在（日志、崩溃、工程、Player、extra）；
 - 断言敏感/二进制文件（`token.txt`、`credentials.env`、`client.pfx`、`memory.dmp`、`id_rsa`、
   `Game.dll`、`mono.dll`）不在 zip 中；
-- 断言 zip 内所有文本不包含家目录、用户名、fixture 密码/token/Bearer/private key；
+- 扫描 zip 内所有文本和单独导出的摘要、报告，检查家目录、用户名、密码、令牌和私钥是否已脱敏。
+- 解析包内所有 JSON，验证嵌套配置、转义键名、单元素数组和正常参数。确认损坏的 JSON 未收录。
 - 断言 `summary.json` 标记 `self_test`、工程/Player 摘要正确；
 - 用不存在的 `-ProjectRoot/-PlayerRoot/-LogDirs/-IncludePaths` 再跑一次，断言安全降级（不抛异常、仍生成 zip）。
 

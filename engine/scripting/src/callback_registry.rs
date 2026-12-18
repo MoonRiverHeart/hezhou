@@ -106,14 +106,18 @@ impl CallbackRegistry {
         self.task_callbacks.insert(name, entry);
     }
 
-    pub fn trigger_sync(&self, name: &str, arg: ScriptValue) -> Result<ScriptValue, ScriptError> {
-        let entry = self
-            .sync_callbacks
+    /// 复制同步回调和上下文，允许桥接层在调用脚本前释放注册表锁。
+    pub fn sync_callback(&self, name: &str) -> Option<(SyncCallback, usize)> {
+        self.sync_callbacks
             .get(name)
-            .ok_or_else(|| ScriptError::CallbackNotFound(name.to_string()))?;
+            .map(|entry| (entry.callback, entry.closure_context.unwrap_or(0)))
+    }
 
-        let context = entry.closure_context.unwrap_or(0);
-        Ok((entry.callback)(arg, context))
+    pub fn trigger_sync(&self, name: &str, arg: ScriptValue) -> Result<ScriptValue, ScriptError> {
+        let (callback, context) = self
+            .sync_callback(name)
+            .ok_or_else(|| ScriptError::CallbackNotFound(name.to_string()))?;
+        Ok(callback(arg, context))
     }
 
     pub fn trigger_async(

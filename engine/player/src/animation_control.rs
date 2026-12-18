@@ -2,13 +2,14 @@
 //! 播放状态，joint palette 由该状态驱动（不再固定 first clip + elapsed）。
 //!
 //! C# 通过 `PlayerCSharpContext` v3 的 animation 函数指针查询/控制本状态；Rust 每帧
-//! 调用 [`PlayerAnimationState::advance`] 推进时间，再用 [`SelectedSkinnedAsset::palette_for_clip`]
-//! 采样当前 clip/time 生成 palette。
+//! 使用状态图时与 v6 共用时钟。play/seek 接管当前剪辑，set_state/trigger 交还状态图。
+//! 暂停和倍速对两种采样方式都有效，倒放使用当前剪辑。
 //!
-//! 限制（0.2）：单 clip 切换，无混合/状态机/事件；时间循环 0..duration；
+//! 手动控制剪辑时不进行状态混合，时间循环 0..duration。
 //! speed 限制在 [-8, 8]；无 clip 时状态为空（current=-1）。
 
 use crate::skinned_asset::SelectedSkinnedAsset;
+use std::{cell::Cell, rc::Rc};
 
 /// 单个动画 clip 的运行时信息。
 #[derive(Clone, Debug, PartialEq)]
@@ -19,14 +20,31 @@ pub struct AnimationClipEntry {
     pub duration: f32,
 }
 
-/// 蒙皮动画运行时状态（窗口 host 持有）。
+/// 两个 ABI 句柄共享同一个播放位置，回调按调用顺序立即生效。
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Playback {
+    pub current: Cell<i32>,
+    pub time: Cell<f32>,
+    pub speed: Cell<f32>,
+    pub playing: Cell<bool>,
+    pub graph: Cell<bool>,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct PlayerAnimationState {
     clips: Vec<AnimationClipEntry>,
-    current: i32,
-    time: f32,
-    speed: f32,
-    playing: bool,
+    pub(crate) playback: Rc<Playback>,
+}
+
+impl Clone for PlayerAnimationState {
+    fn clone(&self) -> Self {
+        let playback = (*self.playback).clone();
+        playback.graph.set(false);
+        Self {
+            clips: self.clips.clone(),
+            playback: Rc::new(playback),
+        }
+    }
 }
 
 /// 动画运行时操作错误（C# ABI 返回 0/-1 前用于日志/边界）。
@@ -62,13 +80,7 @@ pub const MAX_ANIMATION_SPEED: f32 = 8.0;
 impl PlayerAnimationState {
     /// 空状态（无蒙皮/无动画）。
     pub fn empty() -> Self {
-        Self {
-            clips: Vec::new(),
-            current: -1,
-            time: 0.0,
-            speed: DEFAULT_ANIMATION_SPEED,
-            playing: false,
-        }
+        Self::new(Vec::new())
     }
 
     /// 从 clip 列表构造；默认选中第一个 clip、time=0、speed=1、playing=true。
@@ -77,10 +89,13 @@ impl PlayerAnimationState {
         let current = if has_clips { 0 } else { -1 };
         Self {
             clips,
-            current,
-            time: 0.0,
-            speed: DEFAULT_ANIMATION_SPEED,
-            playing: has_clips,
+            playback: Rc::new(Playback {
+                current: Cell::new(current),
+                time: Cell::new(0.0),
+                speed: Cell::new(DEFAULT_ANIMATION_SPEED),
+                playing: Cell::new(has_clips),
+                graph: Cell::new(false),
+            }),
         }
     }
 
@@ -129,31 +144,31 @@ impl PlayerAnimationState {
 
     /// 当前 clip 下标（-1 = 无）。
     pub fn current(&self) -> i32 {
-        self.current
+        self.playback.current.get()
     }
 
     /// 当前 clip 的 usize 下标（无 clip → None）。
     pub fn current_index(&self) -> Option<usize> {
-        if self.current < 0 {
+        if self.current() < 0 {
             None
         } else {
-            Some(self.current as usize)
+            Some(self.current() as usize)
         }
     }
 
     /// 当前时间（秒）。
     pub fn time(&self) -> f32 {
-        self.time
+        self.playback.time.get()
     }
 
     /// 当前播放速度。
     pub fn speed(&self) -> f32 {
-        self.speed
+        self.playback.speed.get()
     }
 
     /// 是否在播放。
     pub fn is_playing(&self) -> bool {
-        self.playing && self.current_index().is_some()
+        self.playback.playing.get() && (self.playback.graph.get() || self.current_index().is_some())
     }
 
     /// 播放指定 clip（重置 time=0；越界返回错误）。
@@ -164,9 +179,10 @@ impl PlayerAnimationState {
                 count: self.clips.len(),
             });
         }
-        self.current = index as i32;
-        self.time = 0.0;
-        self.playing = true;
+        self.playback.graph.set(false);
+        self.playback.current.set(index as i32);
+        self.playback.time.set(0.0);
+        self.playback.playing.set(true);
         Ok(())
     }
 
@@ -179,11 +195,12 @@ impl PlayerAnimationState {
         if !seconds.is_finite() {
             return Err(AnimationControlError::NoClips);
         }
-        self.time = if duration > 0.0 {
+        self.playback.graph.set(false);
+        self.playback.time.set(if duration > 0.0 {
             seconds.clamp(0.0, duration)
         } else {
             0.0
-        };
+        });
         Ok(())
     }
 
@@ -192,18 +209,26 @@ impl PlayerAnimationState {
         if !speed.is_finite() {
             return Err(AnimationControlError::InvalidSpeed { speed });
         }
-        self.speed = speed.clamp(-MAX_ANIMATION_SPEED, MAX_ANIMATION_SPEED);
+        if speed < 0.0 && self.playback.graph.get() {
+            if self.current_index().is_none() {
+                return Err(AnimationControlError::NoClips);
+            }
+            self.playback.graph.set(false);
+        }
+        self.playback
+            .speed
+            .set(speed.clamp(-MAX_ANIMATION_SPEED, MAX_ANIMATION_SPEED));
         Ok(())
     }
 
     /// 设置是否播放。
     pub fn set_playing(&mut self, playing: bool) {
-        self.playing = playing;
+        self.playback.playing.set(playing);
     }
 
     /// 每帧推进时间（仅在 playing 且当前 clip 时长 > 0 时）。
     pub fn advance(&mut self, dt_seconds: f32) {
-        if !self.playing {
+        if self.playback.graph.get() || !self.is_playing() || self.speed() == 0. {
             return;
         }
         let Some(index) = self.current_index() else {
@@ -213,8 +238,8 @@ impl PlayerAnimationState {
         if duration <= 0.0 || !dt_seconds.is_finite() || dt_seconds <= 0.0 {
             return;
         }
-        let next = self.time + dt_seconds * self.speed;
-        self.time = next.rem_euclid(duration);
+        let next = self.time() + dt_seconds * self.speed();
+        self.playback.time.set(next.rem_euclid(duration));
     }
 
     /// 单行状态摘要（日志/诊断）。
@@ -222,16 +247,19 @@ impl PlayerAnimationState {
         if self.clips.is_empty() {
             return "无动画 clip".to_string();
         }
-        let clip = &self.clips[self.current.max(0) as usize];
+        let Some(index) = self.current_index() else {
+            return "状态图使用绑定姿态".into();
+        };
+        let clip = &self.clips[index];
         format!(
             "clip {}/{} `{}` t={:.3}/{:.3}s speed={:.2} playing={}",
-            self.current,
+            self.current(),
             self.clips.len(),
             clip.name.as_deref().unwrap_or("<unnamed>"),
-            self.time,
+            self.time(),
             clip.duration,
-            self.speed,
-            self.playing
+            self.speed(),
+            self.is_playing()
         )
     }
 }
@@ -313,7 +341,11 @@ mod tests {
         state.advance(0.2);
         assert!((state.time() - 0.4).abs() < 1e-6);
         state.advance(0.4);
-        assert!((state.time() - 0.2).abs() < 1e-6, "应循环: {}", state.time());
+        assert!(
+            (state.time() - 0.2).abs() < 1e-6,
+            "应循环: {}",
+            state.time()
+        );
         state.set_playing(false);
         state.advance(0.5);
         assert!((state.time() - 0.2).abs() < 1e-6);

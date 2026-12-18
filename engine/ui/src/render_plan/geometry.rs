@@ -13,7 +13,7 @@ fn triangle(out: &mut Vec<UiVertex>, a: Point, b: Point, c: Point, color: Color)
     out.extend([a, b, c].map(|p| vertex(p.x, p.y, color, 0., 0.)));
 }
 
-fn quad(out: &mut Vec<UiVertex>, rect: Rect, color: Color, uv: Rect) {
+pub(super) fn quad(out: &mut Vec<UiVertex>, rect: Rect, color: Color, uv: Rect) {
     if rect.width <= 0. || rect.height <= 0. || color.a <= 0. {
         return;
     }

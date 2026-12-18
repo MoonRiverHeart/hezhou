@@ -7,20 +7,17 @@
 //! - 切走前先把当前编辑状态写回当前场景槽（`Project::snapshot_to_json` + 重新注册）；
 //! - Prefab 直接使用 `core::Prefab::{capture_from_scene, save_file, load_file}` 与
 //!   `Scene::instantiate_prefab_with`；
-//! - Player 导出只做 **dry-run**：从 AssetDatabase 生成资产清单 + 当前脚本/运行时目录，
-//!   调 `PlayerBuilder::plan_both_targets()`，把双平台 `manifest.json/plan.json/file-list.txt`
-//!   写到输出目录；不复制真实二进制（运行时 host 后续实现）。
-//!
+//! - Player 导出在工程根校验启动场景，实际构建在独立暂存区完成验证后才替换旧包。
 //! 所有失败只写日志并返回错误码，不 panic。
 
-use std::cell::UnsafeCell;
+pub(super) mod documents;
 use std::ffi::{c_char, c_void, CStr};
 use std::path::{Path, PathBuf};
 
 use hezhou_asset::cook::{COOK_MANIFEST_FILE, Cooker};
 use hezhou_asset::{AssetDatabase, AssetKind, LogicalPath};
 use hezhou_core::{
-    Entity, Prefab, PrefabInstantiateOptions, PrefabOverrides, Project, Scene, SceneManager, Vec3,
+    Entity, Prefab, PrefabInstantiateOptions, PrefabOverrides, Scene, SceneManager, Vec3,
 };
 use hezhou_dfx::*;
 use hezhou_player::{
@@ -32,34 +29,10 @@ use serde::Deserialize;
 
 use super::build_settings::{self, BuildSettings};
 
-/// 单线程编辑器全局：SceneManager（内部 Scene 含非 Send/Sync 组件，用 UnsafeCell 包装）。
-struct SceneManagerSlot(UnsafeCell<Option<Box<SceneManager>>>);
-// 编辑器为单线程 UI 循环；与现有 static mut 全局模式一致。
-unsafe impl Sync for SceneManagerSlot {}
+static LAST_EXPORT_SUMMARY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-#[allow(clippy::declare_interior_mutable_const)]
-const EMPTY_MANAGER_SLOT: SceneManagerSlot = SceneManagerSlot(UnsafeCell::new(None));
-
-static SCENE_MANAGER: SceneManagerSlot = EMPTY_MANAGER_SLOT;
-static mut LAST_EXPORT_SUMMARY: Option<String> = None;
-
-/// 编辑器启动时初始化场景管理器（不加载任何场景槽）。
 pub(crate) fn startup_init() {
-    unsafe {
-        let slot = &mut *SCENE_MANAGER.0.get();
-        if slot.is_none() {
-            *slot = Some(Box::new(SceneManager::new()));
-        }
-    }
-    dfx_info!("SceneManager", "场景管理器已初始化（场景槽 0，当前无）");
-}
-
-fn manager_mut() -> Option<&'static mut SceneManager> {
-    unsafe { (&mut *SCENE_MANAGER.0.get()).as_deref_mut() }
-}
-
-fn manager_ref() -> Option<&'static SceneManager> {
-    unsafe { (&*SCENE_MANAGER.0.get()).as_deref() }
+    documents::reset();
 }
 
 fn editor_scene_mut() -> Option<&'static mut Scene> {
@@ -175,180 +148,9 @@ fn prefab_instantiate_impl(
     }
 }
 
-// === SceneManager ===
-
-fn scene_manager_save_current_impl(name: &str) -> i32 {
-    let Some(scene) = editor_scene_mut() else {
-        dfx_error!("SceneManager", "保存失败: 场景未初始化");
-        return -1;
-    };
-    let json = match Project::snapshot_to_json(scene) {
-        Ok(json) => json,
-        Err(error) => {
-            dfx_error!("SceneManager", "场景快照失败（{}）: {}", name, error);
-            return -1;
-        }
-    };
-    let entity_count = scene.get_all_entities().len();
-
-    let Some(mgr) = manager_mut() else {
-        dfx_error!("SceneManager", "保存失败: 管理器未初始化");
-        return -1;
-    };
-    if let Err(error) = mgr.load_scene_from_project_json(name, &json) {
-        dfx_error!("SceneManager", "保存场景槽失败（{}）: {}", name, error);
-        return -1;
-    }
-    if mgr.current_name().is_none() {
-        if let Err(error) = mgr.switch_to(name) {
-            dfx_error!("SceneManager", "设置当前场景失败（{}）: {}", name, error);
-            return -1;
-        }
-    }
-    dfx_info!(
-        "SceneManager",
-        "保存场景槽: {}（实体 {}，场景槽 {}，当前 {:?}）",
-        name,
-        entity_count,
-        mgr.scene_count(),
-        mgr.current_name()
-    );
-    0
-}
-
-fn scene_manager_load_file_impl(name: &str, path: &str) -> i32 {
-    let json = match std::fs::read_to_string(path) {
-        Ok(json) => json,
-        Err(error) => {
-            dfx_error!("SceneManager", "读取场景文件失败（{}）: {}", path, error);
-            return -1;
-        }
-    };
-    let Some(mgr) = manager_mut() else {
-        dfx_error!("SceneManager", "加载失败: 管理器未初始化");
-        return -1;
-    };
-    match mgr.load_scene_from_project_json(name, &json) {
-        Ok(()) => {
-            dfx_info!(
-                "SceneManager",
-                "加载场景文件到槽: {} <- {}（场景槽 {}，当前 {:?}）",
-                name,
-                path,
-                mgr.scene_count(),
-                mgr.current_name()
-            );
-            0
-        }
-        Err(error) => {
-            dfx_error!("SceneManager", "场景文件解析失败（{}）: {}", path, error);
-            -1
-        }
-    }
-}
-
-fn scene_manager_switch_impl(name: &str) -> i32 {
-    let Some(mgr) = manager_mut() else {
-        dfx_error!("SceneManager", "切换失败: 管理器未初始化");
-        return -1;
-    };
-    let Some(current) = mgr.current_name().map(str::to_string) else {
-        dfx_warn!(
-            "SceneManager",
-            "切换失败: 当前编辑场景尚未保存为场景槽（先执行「保存当前场景」）"
-        );
-        return -2;
-    };
-
-    // 1) 当前编辑状态写回当前场景槽。
-    if let Some(scene) = editor_scene_mut() {
-        match Project::snapshot_to_json(scene) {
-            Ok(json) => {
-                if let Err(error) = mgr.load_scene_from_project_json(&current, &json) {
-                    dfx_warn!("SceneManager", "写回当前场景槽失败（{}）: {}", current, error);
-                }
-            }
-            Err(error) => {
-                dfx_warn!("SceneManager", "当前场景快照失败（{}）: {}", current, error);
-            }
-        }
-    }
-
-    if !mgr.is_loaded(name) {
-        dfx_error!("SceneManager", "切换失败: 场景槽不存在: {}", name);
-        return -1;
-    }
-
-    // 2) 目标槽快照 → 恢复到编辑场景（SCENE 指针保持不变）。
-    let target_json = match mgr.scene(name) {
-        Some(scene) => match Project::snapshot_to_json(scene) {
-            Ok(json) => json,
-            Err(error) => {
-                dfx_error!("SceneManager", "目标场景快照失败（{}）: {}", name, error);
-                return -1;
-            }
-        },
-        None => {
-            dfx_error!("SceneManager", "切换失败: 场景槽不存在: {}", name);
-            return -1;
-        }
-    };
-
-    let Some(scene) = editor_scene_mut() else {
-        dfx_error!("SceneManager", "切换失败: 场景未初始化");
-        return -1;
-    };
-    if let Err(error) = Project::restore_from_json(&target_json, scene) {
-        dfx_error!("SceneManager", "恢复场景失败（{}）: {}", name, error);
-        return -1;
-    }
-    if let Err(error) = mgr.switch_to(name) {
-        dfx_error!("SceneManager", "切换当前场景失败（{}）: {}", name, error);
-        return -1;
-    }
-
-    dfx_info!(
-        "SceneManager",
-        "切换场景: {} -> {}（实体数 {}）",
-        current,
-        name,
-        scene.get_all_entities().len()
-    );
-    0
-}
-
-fn scene_manager_unload_impl(name: &str) -> i32 {
-    let Some(mgr) = manager_mut() else {
-        return -1;
-    };
-    let was_current = mgr.current_name() == Some(name);
-    match mgr.unload_scene(name) {
-        Ok(scene) => {
-            if was_current {
-                dfx_warn!(
-                    "SceneManager",
-                    "已卸载当前场景槽 {}（编辑场景保留最后一次内容；请保存到新场景槽或重新加载）",
-                    name
-                );
-            } else {
-                dfx_info!(
-                    "SceneManager",
-                    "已卸载场景槽: {}（实体数 {}，剩余 {}）",
-                    name,
-                    scene.get_all_entities().len(),
-                    mgr.scene_count()
-                );
-            }
-            0
-        }
-        Err(error) => {
-            dfx_error!("SceneManager", "卸载失败（{}）: {}", name, error);
-            -1
-        }
-    }
-}
-
 // === Player 导出 dry-run ===
+
+use hezhou_player::{builder::StagedBuild, PlayerBuildPlan};
 
 #[derive(Debug, Deserialize)]
 struct PlayerExportRequest {
@@ -422,6 +224,7 @@ fn apply_build_settings(
         .with_quality(quality_tier(&settings.quality))
         .with_window(window_config(settings, product_name));
     config.log_dir = settings.log_dir.clone();
+    config.third_person_demo = settings.third_person_demo;
     config
 }
 
@@ -433,15 +236,45 @@ fn target_allowed(settings: &BuildSettings, target: TargetPlatform) -> bool {
         .any(|candidate| candidate.trim().eq_ignore_ascii_case(target.as_str()))
 }
 
+/// 安装版在用户目录工作。Player 和捆绑运行时只从编辑器所在目录解析。
+fn editor_directory() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|error| format!("获取编辑器路径失败：{error}"))?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "无法确定编辑器安装目录".to_string())
+}
+
+/// 工程可提供自己的运行时和程序集。兼容直接放在 scripts 下的旧版 DLL。
+fn default_payload_paths(project: &Path, install: &Path) -> (PathBuf, PathBuf) {
+    let scripts = project.join("scripts");
+    let compiled = scripts.join("bin/Mono");
+    let bundled = install.join("scripts/bin/Mono");
+    let scripts = if compiled.is_dir() {
+        compiled
+    } else if !bundled.is_dir() || std::fs::read_dir(&scripts).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+        })
+    }) {
+        scripts
+    } else {
+        bundled
+    };
+    let runtime = project.join("runtime");
+    let runtime = if runtime.is_dir() { runtime } else { install.join("runtime") };
+    (scripts, runtime)
+}
+
 fn resolve_export_paths(request: &PlayerExportRequest) -> Result<ResolvedExportPaths, String> {
-    let cwd = std::env::current_dir().map_err(|error| format!("获取当前目录失败: {error}"))?;
     let project_root = if request.project_root.trim().is_empty() {
-        cwd.clone()
+        super::audio_asset_ffi::current_project_root()
     } else {
         PathBuf::from(&request.project_root)
     };
     // Build Settings 优先：缺失字段从设置取；无文件时从工程推断默认值。
-    let settings = super::build_settings::load_or_default(&project_root);
+    let settings = build_settings::load_or_default(&project_root);
 
     let product_name = if request.product_name.trim().is_empty() {
         if settings.product_name.trim().is_empty() {
@@ -454,6 +287,11 @@ fn resolve_export_paths(request: &PlayerExportRequest) -> Result<ResolvedExportP
     };
     // 默认输出到 <project>/exports/<product>/<platform>。
     let output_dir = if request.output_dir.trim().is_empty() {
+        if Path::new(&product_name).file_name() != Some(product_name.as_ref())
+            || product_name.contains(['\\', ':'])
+        {
+            return Err("产品名不能用作导出目录".to_string());
+        }
         project_root.join("exports").join(&product_name)
     } else {
         PathBuf::from(&request.output_dir)
@@ -468,24 +306,19 @@ fn resolve_export_paths(request: &PlayerExportRequest) -> Result<ResolvedExportP
         request.version.clone()
     };
     let start_scene = if request.start_scene.trim().is_empty() {
-        if settings.start_scene.trim().is_empty() {
-            "scenes/main.scene.json".to_string()
-        } else {
-            settings.start_scene.trim().to_string()
-        }
+        settings.start_scene.trim()
     } else {
-        request.start_scene.clone()
+        request.start_scene.trim()
     };
-    let scripts_dir = if request.scripts_dir.trim().is_empty() {
-        project_root.join("scripts")
-    } else {
-        PathBuf::from(&request.scripts_dir)
-    };
-    let runtime_dir = if request.runtime_dir.trim().is_empty() {
-        project_root.join("runtime").join("mono")
-    } else {
-        PathBuf::from(&request.runtime_dir)
-    };
+    let start_scene = hezhou_player::normalize_asset_relative(start_scene)
+        .map_err(|error| format!("请选择有效的启动场景：{error}"))?;
+    let (mut scripts_dir, mut runtime_dir) = default_payload_paths(&project_root, &editor_directory()?);
+    if !request.scripts_dir.trim().is_empty() {
+        scripts_dir = PathBuf::from(&request.scripts_dir);
+    }
+    if !request.runtime_dir.trim().is_empty() {
+        runtime_dir = PathBuf::from(&request.runtime_dir);
+    }
     let required_font = request
         .required_font
         .clone()
@@ -509,24 +342,80 @@ fn resolve_export_paths(request: &PlayerExportRequest) -> Result<ResolvedExportP
     })
 }
 
+/// 预演与实际构建均以请求的工程为准，不从另一个工程的全局数据库合成启动场景。
+fn export_database(paths: &ResolvedExportPaths) -> Result<AssetDatabase, String> {
+    let locator = LogicalPath::new(format!("assets/{}", paths.start_scene))
+        .map_err(|error| format!("启动场景路径非法：{error}"))?;
+    let scene_file = locator.to_fs_path(&paths.project_root);
+    if !scene_file.is_file() {
+        return Err(format!("启动场景不存在：{}", scene_file.display()));
+    }
+    let db = AssetDatabase::open(&paths.project_root)
+        .map_err(|error| format!("打开资产数据库失败（{}）：{error}", paths.project_root.display()))?;
+    if !matches!(db.entry_by_path(&locator), Some(entry) if entry.kind == AssetKind::Scene) {
+        return Err(format!("请选择工程中的场景资产：{}", locator.as_str()));
+    }
+    hezhou_player::scene_loader::load_project_scene(&scene_file)?;
+    Ok(db)
+}
+
+fn export_font(paths: &ResolvedExportPaths, db: &AssetDatabase) -> Result<Option<String>, String> {
+    let Some(font) = paths.required_font.as_deref() else { return Ok(None) };
+    let font = hezhou_player::normalize_asset_relative(font)
+        .map_err(|error| format!("字体路径非法：{error}"))?;
+    let locator = LogicalPath::new(format!("assets/{font}"))
+        .map_err(|error| format!("字体路径非法：{error}"))?;
+    if db.id_of(&locator).is_some() {
+        return Ok(Some(font));
+    }
+    dfx_warn!("Player", "字体资产不存在，关闭字体必检：{}", locator.as_str());
+    Ok(None)
+}
+
+fn plans_directory(dir: &Path) -> bool {
+    dir.join("export_summary.txt").symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && std::fs::read_dir(dir).is_ok_and(|entries| entries.count() == 3)
+        && PlayerBuildPlan::is_plan_directory(&dir.join("windows"))
+        && PlayerBuildPlan::is_plan_directory(&dir.join("linux"))
+}
+
+/// 预演与真实打包使用完全相同的配置、脚本和运行时目录。
+fn prepare_build_input(
+    paths: &ResolvedExportPaths,
+    db: &AssetDatabase,
+    target: TargetPlatform,
+    assets: PlayerCookManifest,
+) -> Result<PlayerBuildInput, String> {
+    let config = PlayerBuildConfig::new(
+        paths.product_name.clone(),
+        paths.version.clone(),
+        paths.start_scene.clone(),
+        target,
+    )
+    .with_required_font(export_font(paths, db)?);
+    let config = apply_build_settings(config, &paths.settings, &paths.product_name);
+    config.validate().map_err(|errors| format!("Player 构建配置校验失败：{}", errors.summary()))?;
+    let mut input = PlayerBuildInput::new(config, assets);
+    if paths.scripts_dir.is_dir() {
+        input.scripts = ScriptAssembly::from_dir(&paths.scripts_dir)
+            .map_err(|error| format!("读取脚本目录 {} 失败：{error}", paths.scripts_dir.display()))?;
+    }
+    if paths.runtime_dir.is_dir() {
+        input.runtime = RuntimePayload::from_dir(&paths.runtime_dir)
+            .map_err(|error| format!("读取运行时目录 {} 失败：{error}", paths.runtime_dir.display()))?;
+    }
+    Ok(input)
+}
+
 fn player_export_impl(request_json: &str) -> Result<String, String> {
     let request: PlayerExportRequest =
         serde_json::from_str(request_json).map_err(|error| format!("请求 JSON 解析失败: {error}"))?;
 
     let resolved = resolve_export_paths(&request)?;
-    let required_font = resolved.required_font.clone();
-    let settings = resolved.settings.clone();
-    let project_root = resolved.project_root;
-    let output_dir = resolved.output_dir;
-    let product_name = resolved.product_name;
-    let version = resolved.version;
-    let start_scene = resolved.start_scene;
-    let scripts_dir = resolved.scripts_dir;
-    let runtime_dir = resolved.runtime_dir;
-
-    // 1) 资产清单：AssetDatabase 文件资产（相对 assets/ 路径）+ 启动场景/字体兜底条目。
-    let rows = super::audio_asset_ffi::export_asset_rows();
-    let mut assets: Vec<ManifestAsset> = rows
+    let db = export_database(&resolved)?;
+    // 仅包含工程中实际存在的资产。
+    let rows = super::audio_asset_ffi::export_asset_rows(&db);
+    let assets: Vec<ManifestAsset> = rows
         .iter()
         .map(|row| {
             let mut asset = ManifestAsset::new(&row.path, &row.kind);
@@ -536,69 +425,24 @@ fn player_export_impl(request_json: &str) -> Result<String, String> {
             asset
         })
         .collect();
-    let has_asset = |assets: &[ManifestAsset], path: &str| {
-        assets.iter().any(|asset| asset.path == path)
-    };
-    let mut synthetic_count = 0usize;
-    if !has_asset(&assets, &start_scene) {
-        let mut asset = ManifestAsset::new(start_scene.clone(), "scene");
-        asset.asset_id = None;
-        assets.push(asset);
-        synthetic_count += 1;
-    }
-    if let Some(font) = required_font.as_deref() {
-        if !font.trim().is_empty() && !has_asset(&assets, font) {
-            assets.push(ManifestAsset::new(font.to_string(), "font"));
-            synthetic_count += 1;
-        }
-    }
-    assets.sort_by(|left, right| left.path.cmp(&right.path));
-
-    // 2) 构建配置 + 脚本/运行时输入。
-    let mut config = PlayerBuildConfig::new(
-        product_name.clone(),
-        version.clone(),
-        start_scene.clone(),
-        TargetPlatform::Windows,
-    );
-    config = config.with_required_font(required_font.clone());
-    config = apply_build_settings(config, &settings, &product_name);
-
-    let scripts = match ScriptAssembly::from_dir(&scripts_dir) {
-        Ok(scripts) => scripts,
-        Err(error) => {
-            dfx_warn!("Player", "脚本目录不可用（{}）: {}", scripts_dir.display(), error);
-            Vec::new()
-        }
-    };
-    let runtime = if runtime_dir.is_dir() {
-        match RuntimePayload::from_dir(&runtime_dir) {
-            Ok(payload) => payload,
-            Err(error) => {
-                dfx_warn!("Player", "运行时目录读取失败（{}）: {}", runtime_dir.display(), error);
-                RuntimePayload::empty()
-            }
-        }
-    } else {
-        RuntimePayload::empty()
-    };
-
-    let mut input = PlayerBuildInput::new(config, PlayerCookManifest::new(assets));
-    input.scripts = scripts;
-    input.runtime = runtime;
+    let input = prepare_build_input(&resolved, &db, TargetPlatform::Windows, PlayerCookManifest::new(assets))?;
+    let ResolvedExportPaths { settings, output_dir, product_name, version, start_scene, .. } = resolved;
     let script_count = input.scripts.len();
     let runtime_empty = input.runtime.is_empty();
 
-    // 3) 双平台 dry-run 计划。
+    // 双平台 dry-run 计划。
     let plans = PlayerBuilder::new(input)
         .plan_both_targets()
         .map_err(|error| format!("生成双平台计划失败: {error}"))?;
 
-    std::fs::create_dir_all(&output_dir)
-        .map_err(|error| format!("创建输出目录失败（{}）: {error}", output_dir.display()))?;
+    // 预演只更新 plans，不能写入已发布包中的 manifest.json。
+    let stage = StagedBuild::new(&output_dir)
+        .map_err(|error| format!("创建计划暂存区失败：{error}"))?;
+    let output_dir = output_dir.join("plans");
+    let plans_dir = stage.path().join("plans");
 
     let mut summary = String::new();
-    summary.push_str("Player 导出 dry-run（不复制二进制，运行时 host 后续实现）\n");
+    summary.push_str("Player 导出 dry-run（不复制二进制）\n");
     summary.push_str(&format!("  输出目录: {}\n", output_dir.display()));
     summary.push_str(&format!("  产品: {}  版本: {}\n", product_name, version));
     summary.push_str(&format!("  启动场景: assets/{}\n", start_scene));
@@ -613,9 +457,8 @@ fn player_export_impl(request_json: &str) -> Result<String, String> {
         settings.window.mode
     ));
     summary.push_str(&format!(
-        "  资产: {}（合成条目 {}）  脚本: {}  运行时: {}\n",
-        rows.len() + synthetic_count,
-        synthetic_count,
+        "  资产: {}  脚本: {}  运行时: {}\n",
+        rows.len(),
         script_count,
         if runtime_empty {
             "空（warnings 会提示）".to_string()
@@ -627,7 +470,7 @@ fn player_export_impl(request_json: &str) -> Result<String, String> {
     let mut total_known = 0u64;
     for plan in &plans {
         let target_dir = output_dir.join(plan.target.as_str());
-        plan.write_plan(&target_dir)
+        plan.write_plan(&plans_dir.join(plan.target.as_str()))
             .map_err(|error| format!("写计划失败（{}）: {error}", target_dir.display()))?;
         let warning_codes: Vec<&str> = plan.warnings.iter().map(|warning| warning.code()).collect();
         total_known += plan.total_known_size();
@@ -647,8 +490,10 @@ fn player_export_impl(request_json: &str) -> Result<String, String> {
     summary.push_str(&format!("  已知总大小: {} B\n", total_known));
 
     let summary_path = output_dir.join("export_summary.txt");
-    std::fs::write(&summary_path, &summary)
+    std::fs::write(plans_dir.join("export_summary.txt"), &summary)
         .map_err(|error| format!("写摘要失败（{}）: {error}", summary_path.display()))?;
+    stage.publish(&["plans".as_ref()], plans_directory)
+        .map_err(|error| format!("提交双平台计划失败：{error}"))?;
     summary.push_str(&format!("  摘要文件: {}\n", summary_path.display()));
 
     dfx_info!("Player", "Player 导出 dry-run 完成:\n{}", summary);
@@ -670,110 +515,49 @@ fn resolve_player_executable(request: &PlayerExportRequest) -> Result<PathBuf, S
         return Ok(path);
     }
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
+    bundled_player(&editor_directory()?)
+}
+
+fn bundled_player(exe_dir: &Path) -> Result<PathBuf, String> {
     let candidate = exe_dir.join(format!("hezhou-player{}", std::env::consts::EXE_SUFFIX));
     if candidate.is_file() {
         return Ok(candidate);
     }
     Err(format!(
-        "未找到 Player 可执行文件（{}）；请先 `cargo build -p hezhou-player`，或在请求 JSON 中提供 executable_path",
+        "编辑器同目录缺少 Player（{}）。请修复安装包，开发环境可运行 `cargo build -p hezhou-player --bin hezhou-player --features mono-host`，或提供 executable_path",
         candidate.display()
     ))
 }
 
-/// 真实构建入口：失败时清理 staging/半成品（`target_dir` 与 `cooked/`）。
+/// 预检、烘焙、构建或启动校验失败均不得碰触上一次的交付结果。
 fn player_export_build_impl(request_json: &str) -> Result<String, String> {
     let request: PlayerExportRequest =
         serde_json::from_str(request_json).map_err(|error| format!("请求 JSON 解析失败: {error}"))?;
     let parsed = resolve_export_paths(&request)?;
     let target = TargetPlatform::host();
-    let target_dir = parsed.output_dir.join(target.as_str());
-    let cook_dir = parsed.output_dir.join("cooked");
-
-    let result = player_export_build_inner(request, parsed, target, target_dir.clone(), cook_dir.clone());
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&target_dir);
-        let _ = std::fs::remove_dir_all(&cook_dir);
+    let db = export_database(&parsed)?;
+    // 缺少可执行文件或配置无效时，尽早返回，避免烘焙整个工程。
+    let executable = resolve_player_executable(&request)?;
+    if !target_allowed(&parsed.settings, target) {
+        return Err(format!(
+            "Build Settings targets 不包含当前平台 {}（targets: {}）",
+            target.as_str(),
+            parsed.settings.targets.join(",")
+        ));
     }
-    result
-}
-
-fn player_export_build_inner(
-    request: PlayerExportRequest,
-    parsed: ResolvedExportPaths,
-    target: TargetPlatform,
-    target_dir: PathBuf,
-    cook_dir: PathBuf,
-) -> Result<String, String> {
-    // 1) 工程资产数据库（独立实例，支持 fixture/非当前工程）。
-    let mut db = AssetDatabase::open(&parsed.project_root).map_err(|error| {
-        format!(
-            "打开资产数据库失败（{}）: {error}",
-            parsed.project_root.display()
-        )
-    })?;
+    let mut input = prepare_build_input(&parsed, &db, target, PlayerCookManifest::default())?;
+    let script_count = input.scripts.len();
     let roots: Vec<hezhou_asset::AssetId> = db
         .entries()
         .filter(|entry| !entry.is_sub_asset())
         .map(|entry| entry.id)
         .collect();
-    if roots.is_empty() {
-        return Err(format!(
-            "工程 assets/ 为空（{}）",
-            parsed.project_root.join("assets").display()
-        ));
-    }
 
-    // 2) 启动场景：显式请求优先，否则取第一个 Scene 资产。
-    let start_scene = if !parsed.start_scene.trim().is_empty() {
-        parsed.start_scene.trim().to_string()
-    } else {
-        let scene_asset = db
-            .entries()
-            .find(|entry| entry.kind == AssetKind::Scene && !entry.is_sub_asset())
-            .ok_or_else(|| {
-                "工程缺少场景资产（.scene/.hzscene）；请在请求 JSON 指定 start_scene 或添加场景资产"
-                    .to_string()
-            })?;
-        scene_asset
-            .locator
-            .path()
-            .strip_prefix(db.assets_root())
-            .map(|path| path.as_str().to_string())
-            .ok_or_else(|| "场景资产不在 assets/ 根目录下".to_string())?
-    };
-    let start_locator = LogicalPath::new(format!("assets/{start_scene}"))
-        .map_err(|error| format!("启动场景路径非法（{start_scene}）: {error}"))?;
-    if db.id_of(&start_locator).is_none() {
-        return Err(format!(
-            "启动场景不在资产库: {}（先扫描工程或检查路径）",
-            start_locator.as_str()
-        ));
-    }
-
-    // 3) 字体：请求配置但资产不存在时关闭必检并告警（避免无字体工程无法构建）。
-    let mut required_font = parsed.required_font.clone();
-    if let Some(font) = required_font.clone() {
-        let font_locator = LogicalPath::new(format!("assets/{font}"))
-            .map_err(|error| format!("字体路径非法（{font}）: {error}"))?;
-        if db.id_of(&font_locator).is_none() {
-            dfx_warn!(
-                "Player",
-                "字体资产不存在，真实构建关闭字体必检: {}",
-                font_locator.as_str()
-            );
-            required_font = None;
-        }
-    }
-
-    // 4) Cooker：确定性 cook manifest + 产物（imported/ + assets/）。
-    if cook_dir.exists() {
-        std::fs::remove_dir_all(&cook_dir)
-            .map_err(|error| format!("清理旧 cook 目录失败（{}）: {error}", cook_dir.display()))?;
-    }
+    // 同一暂存区内完成 cook、打包与真实 Player 启动校验。
+    let stage = StagedBuild::new(&parsed.output_dir)
+        .map_err(|error| format!("创建构建暂存区失败：{error}"))?;
+    let target_dir = stage.path().join(target.as_str());
+    let cook_dir = stage.path().join("cooked");
     let cooker = Cooker::new(&db);
     let manifest = cooker
         .plan(&roots)
@@ -793,86 +577,22 @@ fn player_export_build_inner(
         cook_dir.display()
     );
 
-    // 5) 构建配置 + 脚本/运行时输入。
-    let mut config = PlayerBuildConfig::new(
-        parsed.product_name.clone(),
-        parsed.version.clone(),
-        start_scene.clone(),
-        target,
-    );
-    config = config.with_required_font(required_font.clone());
-    config = apply_build_settings(config, &parsed.settings, &parsed.product_name);
-    if !target_allowed(&parsed.settings, target) {
-        return Err(format!(
-            "Build Settings targets 不包含当前平台 {}（targets: {}）",
-            target.as_str(),
-            parsed.settings.targets.join(",")
-        ));
-    }
-    config
-        .validate()
-        .map_err(|errors| format!("Player 构建配置校验失败: {}", errors.summary()))?;
-
-    let scripts = match ScriptAssembly::from_dir(&parsed.scripts_dir) {
-        Ok(scripts) => scripts,
-        Err(error) => {
-            dfx_warn!(
-                "Player",
-                "脚本目录不可用（{}）: {}",
-                parsed.scripts_dir.display(),
-                error
-            );
-            Vec::new()
-        }
-    };
-    let runtime = if parsed.runtime_dir.is_dir() {
-        match RuntimePayload::from_dir(&parsed.runtime_dir) {
-            Ok(payload) => payload,
-            Err(error) => {
-                dfx_warn!(
-                    "Player",
-                    "运行时目录读取失败（{}）: {}",
-                    parsed.runtime_dir.display(),
-                    error
-                );
-                RuntimePayload::empty()
-            }
-        }
-    } else {
-        RuntimePayload::empty()
-    };
-    let script_count = scripts.len();
-
-    let mut input = PlayerBuildInput::new(config, PlayerCookManifest::default());
-    input.scripts = scripts;
-    input.runtime = runtime;
     input.cooked = Some(cooked);
 
-    // 6) Player 可执行文件 + 真实构建（仅当前平台）。
-    let executable = resolve_player_executable(&request)?;
-    std::fs::create_dir_all(&parsed.output_dir).map_err(|error| {
-        format!(
-            "创建输出目录失败（{}）: {error}",
-            parsed.output_dir.display()
-        )
-    })?;
-    if target_dir.exists() {
-        std::fs::remove_dir_all(&target_dir)
-            .map_err(|error| format!("清理旧产物失败（{}）: {error}", target_dir.display()))?;
-    }
-    let sources = BuildSources::new(executable.clone(), parsed.project_root.join("assets"));
-    let output = PlayerBuilder::new(input)
+    // 当前平台的实际构建。
+    let sources = BuildSources::new(executable, parsed.project_root.join("assets"));
+    let mut output = PlayerBuilder::new(input)
         .build(target, &sources, &target_dir)
         .map_err(|error| format!("Player 真实构建失败: {error}"))?;
     dfx_info!(
         "Player",
-        "真实构建完成: {} 个文件，{} B -> {}",
+        "临时产物已生成: {} 个文件，{} B -> {}",
         output.files.len(),
         output.total_bytes,
         output.output_dir.display()
     );
 
-    // 7) 用产物内可执行文件做 `--validate` 启动检查（含资产索引）。
+    // 用产物内可执行文件做 `--validate` 启动检查（含资产索引）。
     let packaged_exe = output
         .files
         .iter()
@@ -899,7 +619,24 @@ fn player_export_build_inner(
         ));
     }
 
-    // 8) 摘要。
+    // 两个目录都已验证，按事务发布。旧版仍可识别，其他用户目录一律拒绝替换。
+    let validate_stdout = validate_stdout.replace(
+        stage.path().to_string_lossy().as_ref(), parsed.output_dir.to_string_lossy().as_ref(),
+    );
+    stage.publish(&["cooked".as_ref(), target.as_str().as_ref()], |dir| {
+        if dir.ends_with("cooked") {
+            let manifest = dir.join(COOK_MANIFEST_FILE);
+            manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                && CookedAssets::load(&manifest).is_ok()
+        } else {
+            PlayerBuilder::is_output_directory(dir)
+        }
+    }).map_err(|error| format!("提交构建结果失败：{error}"))?;
+    output.output_dir = parsed.output_dir.join(target.as_str());
+    output.manifest_path = output.output_dir.join("manifest.json");
+    let cook_dir = parsed.output_dir.join("cooked");
+
+    // 摘要。
     let mut summary = String::new();
     summary.push_str(&output.report());
     summary.push_str(&format!("  源工程  : {}\n", parsed.project_root.display()));
@@ -961,7 +698,7 @@ pub extern "C" fn scene_manager_save_current(name: *const c_char) -> i32 {
     if name.trim().is_empty() {
         return -1;
     }
-    scene_manager_save_current_impl(&name)
+    documents::save_current(&name)
 }
 
 #[unsafe(no_mangle)]
@@ -969,7 +706,7 @@ pub extern "C" fn scene_manager_load_file(name: *const c_char, path: *const c_ch
     let (Some(name), Some(path)) = (read_c_string(name), read_c_string(path)) else {
         return -1;
     };
-    scene_manager_load_file_impl(&name, &path)
+    documents::load_file(&name, &path)
 }
 
 #[unsafe(no_mangle)]
@@ -977,7 +714,7 @@ pub extern "C" fn scene_manager_switch(name: *const c_char) -> i32 {
     let Some(name) = read_c_string(name) else {
         return -1;
     };
-    scene_manager_switch_impl(&name)
+    documents::switch(&name)
 }
 
 #[unsafe(no_mangle)]
@@ -985,79 +722,60 @@ pub extern "C" fn scene_manager_unload(name: *const c_char) -> i32 {
     let Some(name) = read_c_string(name) else {
         return -1;
     };
-    scene_manager_unload_impl(&name)
+    documents::unload(&name)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn scene_manager_count() -> i32 {
-    manager_ref().map(|mgr| mgr.scene_count() as i32).unwrap_or(0)
+    documents::read(|mgr| mgr.scene_count() as i32)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn scene_manager_current_name(buffer: *mut c_char, buffer_size: usize) -> usize {
-    let name = manager_ref()
-        .and_then(|mgr| mgr.current_name().map(str::to_string))
-        .unwrap_or_default();
+    let name = documents::read(|mgr| mgr.current_name().unwrap_or_default().to_owned());
     write_c_string(buffer, buffer_size, &name)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn scene_manager_names(buffer: *mut c_char, buffer_size: usize) -> usize {
-    let names = manager_ref()
-        .map(|mgr| mgr.scene_names().join("\u{0}"))
-        .unwrap_or_default();
+    let names = documents::read(|mgr| mgr.scene_names().join("\u{0}"));
     write_c_string(buffer, buffer_size, &names)
+}
+
+fn run_export(
+    request_json: *const c_char,
+    action: &str,
+    export: fn(&str) -> Result<String, String>,
+) -> i32 {
+    let result = read_c_string(request_json)
+        .ok_or_else(|| "请求 JSON 为空或编码非法".to_string())
+        .and_then(|json| export(&json));
+    let (status, summary) = match result {
+        Ok(summary) => (0, summary),
+        Err(error) => {
+            let text = format!("Player {action}失败: {error}");
+            dfx_error!("Player", "{}", text);
+            (-1, text)
+        }
+    };
+    *LAST_EXPORT_SUMMARY.lock().unwrap_or_else(|error| error.into_inner()) = Some(summary);
+    status
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn player_export_dry_run(request_json: *const c_char) -> i32 {
-    let Some(request_json) = read_c_string(request_json) else {
-        let text = "Player 导出失败: 请求 JSON 为空".to_string();
-        dfx_error!("Player", "{}", text);
-        unsafe { LAST_EXPORT_SUMMARY = Some(text) };
-        return -1;
-    };
-    match player_export_impl(&request_json) {
-        Ok(summary) => {
-            unsafe { LAST_EXPORT_SUMMARY = Some(summary) };
-            0
-        }
-        Err(error) => {
-            let text = format!("Player 导出失败: {error}");
-            dfx_error!("Player", "{}", text);
-            unsafe { LAST_EXPORT_SUMMARY = Some(text) };
-            -1
-        }
-    }
+    run_export(request_json, "导出", player_export_impl)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn player_export_build(request_json: *const c_char) -> i32 {
-    let Some(request_json) = read_c_string(request_json) else {
-        let text = "Player 真实构建失败: 请求 JSON 为空".to_string();
-        dfx_error!("Player", "{}", text);
-        unsafe { LAST_EXPORT_SUMMARY = Some(text) };
-        return -1;
-    };
-    match player_export_build_impl(&request_json) {
-        Ok(summary) => {
-            unsafe { LAST_EXPORT_SUMMARY = Some(summary) };
-            0
-        }
-        Err(error) => {
-            let text = format!("Player 真实构建失败: {error}");
-            dfx_error!("Player", "{}", text);
-            unsafe { LAST_EXPORT_SUMMARY = Some(text) };
-            -1
-        }
-    }
+    run_export(request_json, "真实构建", player_export_build_impl)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn player_export_summary(buffer: *mut c_char, buffer_size: usize) -> usize {
-    let text = unsafe { LAST_EXPORT_SUMMARY.clone() }
-        .unwrap_or_else(|| "尚未执行 Player 导出 dry-run".to_string());
-    write_c_string(buffer, buffer_size, &text)
+    let summary = LAST_EXPORT_SUMMARY.lock().unwrap_or_else(|error| error.into_inner());
+    write_c_string(buffer, buffer_size, summary.as_deref().unwrap_or("尚未执行 Player 导出"))
 }
 
 #[cfg(test)]
@@ -1079,5 +797,80 @@ mod tests {
         assert_eq!(written, 7);
         assert_eq!(buffer[7], 0);
     }
+
+    #[test]
+    fn installed_player_and_dependencies_follow_the_editor_location() {
+        use std::fs;
+        let temp = StagedBuild::new(&std::env::temp_dir()).unwrap();
+        let install = temp.path().join("安装目录");
+        let project = temp.path().join("工程目录");
+        let player = install.join(format!("hezhou-player{}", std::env::consts::EXE_SUFFIX));
+        let runtime = install.join("runtime");
+        let scripts = install.join("scripts/bin/Mono");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::create_dir_all(runtime.join("mono")).unwrap();
+        fs::create_dir_all(project.join("scripts")).unwrap();
+        fs::write(project.join(player.file_name().unwrap()), b"project").unwrap();
+        assert!(bundled_player(&install).is_err());
+        fs::write(&player, b"installed").unwrap();
+        assert_eq!(bundled_player(&install).unwrap(), player);
+        assert_eq!(default_payload_paths(&project, &install), (scripts, runtime));
+
+        fs::write(project.join("scripts/Game.dll"), b"legacy").unwrap();
+        assert_eq!(default_payload_paths(&project, &install).0, project.join("scripts"));
+        fs::create_dir_all(project.join("scripts/bin/Mono")).unwrap();
+        fs::create_dir_all(project.join("runtime/mono")).unwrap();
+        assert_eq!(default_payload_paths(&project, &install),
+                   (project.join("scripts/bin/Mono"), project.join("runtime")));
+    }
+
+    #[test]
+    fn export_rejects_non_scenes_and_preserves_existing_outputs() {
+        use std::fs;
+        let temp = StagedBuild::new(&std::env::temp_dir()).unwrap();
+        let root = temp.path();
+        let assets = root.join("assets");
+        let out = root.join("build");
+        let target = out.join(TargetPlatform::host().as_str());
+        let cooked = out.join("cooked");
+        for path in [&assets, &target, &cooked] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let previous = target.join("manifest.json");
+        let previous_cook = cooked.join(COOK_MANIFEST_FILE);
+        fs::write(&previous, b"original player").unwrap();
+        fs::write(&previous_cook, b"original cook").unwrap();
+        fs::write(assets.join("broken.scene"), "{}").unwrap();
+        let scene = hezhou_core::Project::snapshot_to_json(&Scene::new()).unwrap();
+        fs::write(assets.join("icon.svg"), &scene).unwrap();
+        fs::write(assets.join("empty.scene"), &scene).unwrap();
+
+        let mut request = serde_json::json!({
+            "project_root": root,
+            "output_dir": out,
+            "product_name": "SelfTest",
+            "version": "1.0.0",
+            "executable_path": std::env::current_exe().unwrap()
+        });
+        for bad in ["missing.scene", "broken.scene", "icon.svg"] {
+            request["start_scene"] = bad.into();
+            assert!(player_export_impl(&request.to_string()).is_err(), "{bad}");
+            assert!(player_export_build_impl(&request.to_string()).is_err(), "{bad}");
+        }
+
+        request["start_scene"] = "empty.scene".into();
+        let json = request.to_string();
+        player_export_impl(&json).expect("空场景应可预演");
+        player_export_impl(&json).expect("可更新原计划");
+        assert!(out.join("plans/linux/plan.json").is_file());
+        assert!(out.join("plans/windows/plan.json").is_file());
+        // 测试程序会拒绝 --validate。已完成的烘焙和构建都应被丢弃。
+        let error = player_export_build_impl(&json).unwrap_err();
+        assert!(error.contains("validate"), "{error}");
+        assert_eq!(fs::read(&previous).unwrap(), b"original player");
+        assert_eq!(fs::read(&previous_cook).unwrap(), b"original cook");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 3);
+    }
+
 }
 

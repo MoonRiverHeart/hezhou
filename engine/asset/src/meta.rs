@@ -236,9 +236,12 @@ pub struct SubAssetMeta {
     pub uuid: AssetId,
     /// 子资产类型。
     pub kind: AssetKind,
-    /// 导入器中的可读名称（不参与身份判定）。
+    /// 导入器中的可读名称。同类型下唯一时用于重导入匹配。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// 不含名称的导入内容摘要。旧 .meta 没有摘要时只迁移唯一名称。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
     /// 直接依赖（UUID，保存时排序去重）。
     #[serde(default)]
     pub dependencies: Vec<AssetId>,
@@ -251,6 +254,7 @@ impl SubAssetMeta {
             uuid,
             kind,
             name,
+            content_hash: None,
             dependencies: Vec::new(),
         }
     }

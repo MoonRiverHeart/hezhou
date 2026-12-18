@@ -38,5 +38,11 @@ Install:
 1. Install the matching `.cer` into `Trusted Root Certification Authorities`
 2. `Add-AppxPackage .\HezhouEditor-0.1.0.msix`
 
-The package is a full-trust MSIX; the editor copies read-only assets to
-`%LOCALAPPDATA%\Hezhou\Editor` at first launch.
+Both packages include the Player, templates, package registry and plugins.
+When using `-SkipBuild`, prepare the editor and its managed DLL, then build the
+Player from `engine/` with
+`cargo build --release -p hezhou-player --bin hezhou-player --features mono-host`.
+
+The editor copies runtime files to `%LOCALAPPDATA%\Hezhou\Editor` at first
+launch. Updates replace only unedited files recorded in the local manifest.
+Local edits, custom scripts and prefabs stay in place.

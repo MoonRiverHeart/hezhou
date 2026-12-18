@@ -11,6 +11,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 thiserror = "2"
 base64 = "0.22"
+sha1_smol = "1"
 # glTF/GLB 导入仅在 `gltf` feature 下编译；关闭后 crate 仍提供导入数据契约与接口桩。
 gltf = { version = "1.4", default-features = false, features = ["import", "names"], optional = true }
 # animation 桥接（可选）：把导入数据转成 hezhou-animation 的 glTF 契约。

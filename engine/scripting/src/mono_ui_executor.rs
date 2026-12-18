@@ -108,8 +108,14 @@ impl MonoUIExecutor {
     }
 
     pub fn reload(&mut self) -> Result<(), ScriptError> {
-        let new_name = self.manager.reload(&self.dll_path)?;
-        self.assembly_name = new_name;
+        self.reload_from(&self.dll_path.clone())
+    }
+
+    /// Installed editors start from the packaged DLL. A successful live
+    /// build can switch subsequent reloads to a writable output location.
+    pub fn reload_from(&mut self, dll_path: &str) -> Result<(), ScriptError> {
+        self.assembly_name = self.manager.reload(dll_path)?;
+        self.dll_path = dll_path.to_owned();
         Ok(())
     }
 

@@ -2,68 +2,94 @@
 use super::{LogLevel, TextureCacheEntry, UIVulkanRenderer};
 use crate::pbr_forward::{run_one_shot, transition_image};
 use ash::vk;
+use hezhou_render_pipeline::{AssetSources, AssetVersion};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct MaterialTextures {
-    root: PathBuf,
-    packaged: Option<HashMap<String, String>>,
+    pub(super) sources: Arc<AssetSources>,
     failed: HashSet<String>,
-    pub(super) uploads: HashMap<PathBuf, TextureCacheEntry>,
-}
-
-impl MaterialTextures {
-    fn resolve(&self, key: &str) -> Result<PathBuf, String> {
-        let key = key.replace('\\', "/");
-        let Some(outputs) = &self.packaged else {
-            return Ok(self.root.join(key));
-        };
-        // 包内不允许回退到编辑器的绝对路径，也不允许通过符号链接跳出资产目录。
-        let relative = key.strip_prefix("assets/").unwrap_or(&key);
-        let output = outputs.get(&key).or_else(|| outputs.get(relative));
-        let path = output.map(String::as_str).unwrap_or(relative);
-        if !Path::new(path)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err("包内纹理必须使用资产相对路径".into());
-        }
-        let root = self.root.canonicalize().map_err(|e| e.to_string())?;
-        let file = root.join(path).canonicalize().map_err(|e| e.to_string())?;
-        if !file.starts_with(root) {
-            return Err("纹理位于包外".into());
-        }
-        Ok(file)
-    }
+    pub(super) uploads: HashMap<AssetVersion, TextureCacheEntry>,
+    last_check: Option<Instant>,
 }
 
 impl UIVulkanRenderer {
     /// Player 提供包内 assets 目录和源路径到烘焙输出的映射。
     pub fn set_packaged_textures(&mut self, root: &Path, outputs: HashMap<String, String>) {
-        self.material_textures.packaged = Some(outputs);
-        self.reset_texture_sources(root);
+        self.reset_texture_sources(AssetSources::packaged(root, outputs));
     }
 
-    fn reset_texture_sources(&mut self, root: &Path) {
-        self.material_textures.root = root.to_owned();
+    fn reset_texture_sources(&mut self, sources: AssetSources) {
+        self.release_old_textures(true);
+        self.material_textures.sources = Arc::new(sources);
         self.material_textures.failed.clear();
         self.texture_cache.clear();
         self.dirty_dynamic_data = true;
     }
 
-    fn update_texture_root(&mut self) {
-        if self.material_textures.packaged.is_none() {
-            if let Ok(project) = hezhou_core::project::get_project().lock() {
-                if project.get_path() != &self.material_textures.root {
-                    self.reset_texture_sources(project.get_path());
-                }
+    /// 工程切换或文件替换时，等待旧帧结束，再移除所有别名和对应的 GPU 资源。
+    fn release_old_textures(&mut self, all: bool) {
+        let retired: Vec<_> = self
+            .material_textures
+            .uploads
+            .keys()
+            .filter(|version| all || version.changed())
+            .cloned()
+            .collect();
+        if retired.is_empty() {
+            return;
+        }
+        unsafe {
+            if self.device.device_wait_idle().is_err() {
+                return;
             }
+            for version in retired {
+                let Some(entry) = self.material_textures.uploads.remove(&version) else {
+                    continue;
+                };
+                self.texture_cache
+                    .retain(|_, alias| alias.image != entry.image);
+                let _ = self
+                    .device
+                    .free_descriptor_sets(self.texture_descriptor_pool, &[entry.descriptor_set]);
+                self.device.destroy_sampler(entry.sampler, None);
+                self.device.destroy_image_view(entry.view, None);
+                self.device.destroy_image(entry.image, None);
+                self.device.free_memory(entry.memory, None);
+            }
+        }
+        self.dirty_dynamic_data = true;
+    }
+
+    fn update_texture_root(&mut self, force: bool) {
+        let Some(root) = self.material_textures.sources.project_root() else {
+            return;
+        };
+        let next = hezhou_core::project::get_project()
+            .lock()
+            .ok()
+            .and_then(|project| {
+                (project.get_path() != root).then(|| AssetSources::project(project.get_path()))
+            });
+        if let Some(sources) = next {
+            self.reset_texture_sources(sources);
+        } else if force
+            || self
+                .material_textures
+                .last_check
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            // 仅在编辑器每秒检查一次文件版本，不在每帧或每个实体上访问磁盘。
+            self.release_old_textures(false);
+            self.material_textures.last_check = Some(Instant::now());
         }
     }
 
     pub(super) fn sync_material_textures(&mut self, scene: &hezhou_core::Scene) {
-        self.update_texture_root();
+        self.update_texture_root(false);
         for (entity, renderable) in scene.world.query::<hezhou_core::RenderableComponent>() {
             let (_, texture) = self.pbr_material_overrides.resolve_renderable(
                 entity.id,
@@ -91,7 +117,7 @@ impl UIVulkanRenderer {
 
     /// 手动绑定可重试此前缺失的文件。先验证上传成功，再由编辑器写入 ECS。
     pub fn load_texture_from_file(&mut self, key: &str) -> Result<(), String> {
-        self.update_texture_root();
+        self.update_texture_root(true);
         if !self.texture_cache.contains_key(key) {
             self.prepare_texture(key)?;
             self.material_textures.failed.remove(key);
@@ -100,11 +126,13 @@ impl UIVulkanRenderer {
     }
 
     fn prepare_texture(&mut self, key: &str) -> Result<(), String> {
-        let file = self.material_textures.resolve(key)?;
+        let file = AssetVersion::new(self.material_textures.sources.resolve(key)?);
         let texture = match self.material_textures.uploads.get(&file) {
             Some(texture) => texture.clone(),
             None => {
-                let image = image::open(&file).map_err(|e| e.to_string())?.into_rgba8();
+                let image = image::open(file.path())
+                    .map_err(|e| e.to_string())?
+                    .into_rgba8();
                 let texture = self.upload_material_texture(&image)?;
                 self.material_textures.uploads.insert(file, texture.clone());
                 texture

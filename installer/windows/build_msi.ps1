@@ -23,6 +23,8 @@ if (-not $SkipBuild) {
     try {
         cargo build -j 1 --release --features mono
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+        cargo build -j 1 -p hezhou-player --release --bin hezhou-player --features mono-host
+        if ($LASTEXITCODE -ne 0) { throw "Player build failed" }
     } finally { Pop-Location }
 
     $monoBuild = Join-Path $Engine "scripts\build_mono.ps1"
@@ -39,21 +41,16 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 
 Copy-Item (Join-Path $Engine "target\release\mono_editor_demo.exe") $Stage
 Copy-Item (Join-Path $Engine "target\release\hezhou_launcher.exe") $Stage
+Copy-Item (Join-Path $Engine "target\release\hezhou-player.exe") $Stage
 $scriptsStage = Join-Path $Stage "scripts"
 New-Item -ItemType Directory -Force $scriptsStage | Out-Null
 Copy-Item (Join-Path $Engine "scripts\*.cs") $scriptsStage
 Copy-Item (Join-Path $Engine "scripts\editor-sources.rsp") $scriptsStage
 $editorDll = Join-Path $Engine "scripts\bin\Mono\EditorScript.dll"
-if (Test-Path $editorDll) {
-    New-Item -ItemType Directory -Force (Join-Path $scriptsStage "bin\Mono") | Out-Null
-    Copy-Item $editorDll (Join-Path $scriptsStage "bin\Mono\EditorScript.dll") -Force
-}
-Copy-Item (Join-Path $Engine "assets") (Join-Path $Stage "assets") -Recurse
-$fontDir = Join-Path $Engine "fonts"
-if (Test-Path $fontDir) {
-    Copy-Item $fontDir (Join-Path $Stage "fonts") -Recurse
-} else {
-    Write-Warning "engine/fonts not present; editor will use a system font"
+New-Item -ItemType Directory -Force (Join-Path $scriptsStage "bin\Mono") | Out-Null
+Copy-Item $editorDll (Join-Path $scriptsStage "bin\Mono\EditorScript.dll") -Force
+foreach ($payload in @("assets", "fonts", "templates", "packages", "plugins")) {
+    Copy-Item (Join-Path $Engine $payload) (Join-Path $Stage $payload) -Recurse
 }
 Copy-Item (Join-Path $Engine "FIXES.md") (Join-Path $Stage "CHANGELOG.md") -ErrorAction SilentlyContinue
 
