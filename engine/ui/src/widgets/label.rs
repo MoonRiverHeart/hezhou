@@ -197,7 +197,14 @@ fn draw(&mut self, canvas: &mut Canvas) {
                 vertical: VerticalAlignment::Center,
             });
 
-        canvas.draw_text(Rect::new(0.0, 0.0, width, height), &self.text, &text_style);
+        let bounds = Rect::new(0.0, 0.0, width, height);
+        if self.wrap_mode == WrapMode::Truncate {
+            canvas.set_clip_rect(bounds);
+        }
+        canvas.draw_text(bounds, &self.text, &text_style);
+        if self.wrap_mode == WrapMode::Truncate {
+            canvas.clear_clip();
+        }
     }
 
     fn measure(&self, font_atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {

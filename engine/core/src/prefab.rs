@@ -52,8 +52,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::ecs::{
-    BoundsComponent, DirectionalLightComponent, Entity, LocalTransform, PbrMaterial,
-    RenderableComponent, Scene,
+    DirectionalLightComponent, Entity, EntityBundle, LocalTransform, PbrMaterial,
+    RenderableComponent, Scene, ScriptBinding,
 };
 use crate::math::{Quaternion, Vec3};
 
@@ -122,6 +122,34 @@ impl Default for PrefabEntity {
             visible: true,
             children: Vec::new(),
             nested_prefab: None,
+        }
+    }
+}
+
+impl From<&PrefabEntity> for EntityBundle {
+    fn from(spec: &PrefabEntity) -> Self {
+        Self {
+            name: (!spec.name.trim().is_empty()).then(|| spec.name.clone()),
+            transform: spec.transform.to_local_transform(),
+            renderable: spec.renderable.as_ref().map(|renderable| RenderableComponent {
+                mesh_path: renderable.mesh_path.clone(),
+                material_path: renderable.material.clone(),
+                texture_path: renderable.texture.clone(),
+                visible: spec.visible,
+                cast_shadow: renderable.cast_shadow,
+                receive_shadow: renderable.receive_shadow,
+                pbr_material: renderable.pbr_material.clone(),
+            }),
+            light: spec.light.map(PrefabLight::to_component),
+            scripts: spec.scripts.iter()
+                .filter(|script| !script.script_path.is_empty() || !script.class_name.is_empty())
+                .map(|script| ScriptBinding {
+                    script_path: script.script_path.clone(),
+                    class_name: script.class_name.clone(),
+                    enabled: script.enabled,
+                    ..ScriptBinding::default()
+                })
+                .collect(),
         }
     }
 }
@@ -685,13 +713,11 @@ impl Prefab {
     }
 }
 
-// LocalTransform 的 Default 是零四元数（非单位旋转），不能用 unwrap_or_default 代替 new()。
-#[allow(clippy::unwrap_or_default)]
 fn capture_entity(scene: &Scene, entity: Entity) -> PrefabEntity {
     let transform = scene
         .world
         .get_component::<LocalTransform>(entity)
-        .unwrap_or_else(LocalTransform::new);
+        .unwrap_or_default();
     let renderable = scene.world.get_component::<RenderableComponent>(entity);
     let light = scene
         .world
@@ -717,7 +743,7 @@ fn capture_entity(scene: &Scene, entity: Entity) -> PrefabEntity {
         .map(|renderable| renderable.visible)
         .unwrap_or(true);
 
-    // 父子关系来自 HashMap，按实体 ID 排序保证捕获结果稳定。
+    // 固定子节点顺序，使不同插入顺序产生相同快照。
     let mut child_entities = scene.get_children(entity);
     child_entities.sort_by_key(|child| child.id);
 
@@ -729,7 +755,7 @@ fn capture_entity(scene: &Scene, entity: Entity) -> PrefabEntity {
             mesh_path: renderable.mesh_path,
             material: renderable.material_path,
             texture: renderable.texture_path,
-            pbr_material: renderable.pbr_material.clone(),
+            pbr_material: renderable.pbr_material,
             cast_shadow: renderable.cast_shadow,
             receive_shadow: renderable.receive_shadow,
         }),
@@ -781,8 +807,16 @@ impl Scene {
             stack: vec![prefab.name.clone()],
             instance: PrefabInstance::default(),
         };
-        let root =
-            self.instantiate_prefab_entity(&prefab.root, options.parent, 0, &mut context, "")?;
+        let root = match self.instantiate_prefab_entity(&prefab.root, options.parent, 0, &mut context, "") {
+            Ok(root) => root,
+            Err(error) => {
+                // 逆序移除本次创建的子树，保留已存在的父级、选择和脚本。
+                for entity in context.instance.entities.into_iter().rev() {
+                    self.remove_entity(entity);
+                }
+                return Err(error);
+            }
+        };
         if let Some(overrides) = options.overrides {
             self.apply_prefab_overrides(root, overrides);
         }
@@ -824,7 +858,7 @@ impl Scene {
         context: &mut InstantiateContext<'_>,
         parent_path: &str,
     ) -> Result<Entity, PrefabError> {
-        let entity = self.create_entity();
+        let entity = self.spawn(spec.into());
         if let Some(parent) = parent {
             self.set_parent(entity, Some(parent));
         }
@@ -835,9 +869,6 @@ impl Scene {
         } else {
             spec.name.clone()
         };
-        if !spec.name.trim().is_empty() {
-            self.set_entity_name(entity, spec.name.clone());
-        }
         let raw_path = if parent_path.is_empty() {
             display_name
         } else {
@@ -847,44 +878,6 @@ impl Scene {
         context.instance.entities.push(entity);
         context.instance.paths.push(path.clone());
         context.instance.by_path.insert(path.clone(), entity);
-
-        // Transform
-        self.world
-            .add_component(entity, spec.transform.to_local_transform());
-
-        // Renderable（visible 在实体级统一处理）
-        if let Some(renderable) = &spec.renderable {
-            let component = RenderableComponent {
-                mesh_path: renderable.mesh_path.clone(),
-                material_path: renderable.material.clone(),
-                texture_path: renderable.texture.clone(),
-                visible: spec.visible,
-                cast_shadow: renderable.cast_shadow,
-                receive_shadow: renderable.receive_shadow,
-                pbr_material: renderable.pbr_material.clone().map(PbrMaterial::sanitized),
-            };
-            self.world.add_component(entity, component);
-            self.world.add_component(entity, BoundsComponent::cube(2.0));
-        }
-
-        // Directional light
-        if let Some(light) = &spec.light {
-            self.world.add_component(entity, light.to_component());
-        }
-
-        // 脚本绑定：重建 ScriptComponent + ScriptBinding，保留 enabled 状态。
-        for script in &spec.scripts {
-            if script.script_path.is_empty() && script.class_name.is_empty() {
-                continue;
-            }
-            self.attach_script_binding(
-                entity,
-                script.script_path.clone(),
-                script.class_name.clone(),
-            );
-            let index = self.get_script_binding_count(entity).saturating_sub(1);
-            self.set_script_binding_enabled(entity, index, script.enabled);
-        }
 
         // 普通子实体
         for child in &spec.children {

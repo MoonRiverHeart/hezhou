@@ -46,6 +46,10 @@ impl<'a> ScaledCanvas<'a> {
         Self { canvas, scale }
     }
 
+    pub fn text(&mut self, r: LumaRect, text: &str, style: &crate::TextStyle) {
+        self.canvas.draw_text(self.rect(r), text, style);
+    }
+
     pub fn rect(&self, r: LumaRect) -> Rect {
         let s = self.scale;
         Rect::new(r.x * s, r.y * s, r.w * s, r.h * s)

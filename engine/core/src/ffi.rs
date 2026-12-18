@@ -173,10 +173,10 @@ pub extern "C" fn ecs_get_entity_children(
     }
     unsafe {
         let entity = Entity::new(entity_id);
-        let children = (*world).get_children(entity);
+        let children = (*world).children(entity);
         let count = children.len().min(max_count as usize) as u32;
-        for i in 0..count as usize {
-            *out_children.add(i) = children[i].id;
+        for (i, child) in children.iter().take(count as usize).enumerate() {
+            *out_children.add(i) = child.id;
         }
         count
     }
@@ -229,7 +229,7 @@ pub extern "C" fn ecs_get_transform_component(
     }
     unsafe {
         let entity = Entity::new(entity_id);
-        if let Some(component) = (*world).get_component::<TransformComponent>(entity) {
+        if let Some(component) = (*world).get_component_ref::<TransformComponent>(entity) {
             if !out_position.is_null() {
                 *out_position = component.position.x;
                 *out_position.add(1) = component.position.y;
@@ -265,9 +265,8 @@ pub extern "C" fn ecs_set_transform_position(
     }
     unsafe {
         let entity = Entity::new(entity_id);
-        if let Some(mut component) = (*world).get_component::<TransformComponent>(entity) {
+        if let Some(component) = (*world).get_component_mut::<TransformComponent>(entity) {
             component.position = Vec3::new(x, y, z);
-            (*world).add_component(entity, component);
         }
     }
 }
@@ -286,9 +285,8 @@ pub extern "C" fn ecs_set_transform_rotation(
     }
     unsafe {
         let entity = Entity::new(entity_id);
-        if let Some(mut component) = (*world).get_component::<TransformComponent>(entity) {
+        if let Some(component) = (*world).get_component_mut::<TransformComponent>(entity) {
             component.rotation = Quaternion { x, y, z, w };
-            (*world).add_component(entity, component);
         }
     }
 }
@@ -306,9 +304,8 @@ pub extern "C" fn ecs_set_transform_scale(
     }
     unsafe {
         let entity = Entity::new(entity_id);
-        if let Some(mut component) = (*world).get_component::<TransformComponent>(entity) {
+        if let Some(component) = (*world).get_component_mut::<TransformComponent>(entity) {
             component.scale = Vec3::new(x, y, z);
-            (*world).add_component(entity, component);
         }
     }
 }
@@ -326,20 +323,25 @@ pub extern "C" fn ecs_add_name_component(world: *mut World, entity_id: u64, name
     }
 }
 
+/// 返回以 NUL 结尾的名称，指针在同一线程下次调用该函数或线程退出前有效。
 #[unsafe(no_mangle)]
 pub extern "C" fn ecs_get_name_component(world: *const World, entity_id: u64) -> *const c_char {
     if world.is_null() {
         return std::ptr::null();
     }
-    static EMPTY_NAME: &[u8] = b"\0";
-    unsafe {
-        let entity = Entity::new(entity_id);
-        if let Some(component) = (*world).get_component::<NameComponent>(entity) {
-            component.name.as_ptr() as *const c_char
-        } else {
-            EMPTY_NAME.as_ptr() as *const c_char
-        }
+    // 保留每线程一份返回缓冲，不能返回临时克隆或者没有终止符的 Rust 字符串。
+    thread_local! {
+        static NAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
+    let Some(component) = (unsafe { (*world).get_component_ref::<NameComponent>(Entity::new(entity_id)) }) else {
+        return c"".as_ptr();
+    };
+    NAME.with_borrow_mut(|bytes| {
+        bytes.clear();
+        bytes.extend_from_slice(component.name.as_bytes());
+        bytes.push(0);
+        bytes.as_ptr().cast()
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -362,7 +364,7 @@ pub extern "C" fn ecs_get_tag_component(world: *const World, entity_id: u64) -> 
     unsafe {
         let entity = Entity::new(entity_id);
         (*world)
-            .get_component::<TagComponent>(entity)
+            .get_component_ref::<TagComponent>(entity)
             .map(|c| c.tag)
             .unwrap_or(0)
     }

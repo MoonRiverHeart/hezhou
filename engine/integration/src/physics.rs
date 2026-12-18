@@ -19,12 +19,11 @@
 //! ## 每帧顺序（与 README 一致）
 //!
 //! ```text
-//! let fixed_dt = adapter.timestep().step();
-//! let output = gameplay_motor.step(fixed_dt, &input, &adapter.character_query_for(player));
-//! adapter.sync_character_transform(player, output.position); // 角色 body 只做同步，不积分
-//! let result = adapter.advance(frame_dt);                     // 只推进动态刚体
-//! let contacts = hitbox_runtime.detect(&adapter.combat_hit_query_for(player), &hitbox, &pose);
-//! // contacts -> DamageEvent::from_contact -> resolve_damage(...)
+//! adapter.advance_with(frame_dt, |physics, dt| {
+//!     let output = motor.step(dt, &input, &physics.character_query_for(player));
+//!     physics.sync_character_transform(player, output.position);
+//!     // 在此用同一 dt 处理相机、战斗与动画；随后仅推进一次动态刚体。
+//! });
 //! ```
 //!
 //! ## 已知限制（physics 0.2 轴对齐形状）
@@ -411,8 +410,24 @@ impl PhysicsCombatAdapter {
     /// 只推进**动态刚体**；角色是 `Kinematic` body，不走这里的积分，
     /// 位置由 [`Self::sync_character_transform`] 从 gameplay motor 同步。
     pub fn advance(&mut self, frame_dt: f32) -> FixedStepResult {
-        let steps = self.world.advance_fixed(&mut self.timestep, frame_dt);
-        FixedStepResult::new(steps, self.timestep.alpha(), self.timestep.step())
+        self.advance_with(frame_dt, |_, _| {})
+    }
+
+    /// 只取一次固定步数。每个子步先同步角色和战斗逻辑，再推进动态刚体，
+    /// 避免低帧率时多个角色查询都看到同一个物理快照。无子步时不调用回调。
+    /// 回调中的 dt 为固定步长，不能再次调用 advance 或 fixed_step。
+    pub fn advance_with(
+        &mut self,
+        frame_dt: f32,
+        mut before_step: impl FnMut(&mut Self, f32),
+    ) -> FixedStepResult {
+        let steps = self.timestep.advance(frame_dt);
+        let dt = self.timestep.step();
+        for _ in 0..steps {
+            before_step(self, dt);
+            self.world.step(dt);
+        }
+        FixedStepResult::new(steps, self.timestep.alpha(), dt)
     }
 
     /// 强制执行一次固定步（调试/确定性模拟用；跳过累加器）。

@@ -54,6 +54,10 @@ impl Slider {
     }
 
     pub fn set_range(&mut self, min: f32, max: f32) {
+        // 脚本元数据可能尚未完成一对上下界的修改，保留上次有效区间。
+        if min > max || !(max - min).is_finite() {
+            return;
+        }
         self.min = min;
         self.max = max;
         self.value = self.value.clamp(min, max);

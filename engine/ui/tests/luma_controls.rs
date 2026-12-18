@@ -88,5 +88,40 @@ fn input_field_draws_themed_frame_around_native_placeholder() {
         theme::pack_rgba(theme::colors().input_border)
     );
     assert_eq!(fill(&draw[1]), theme::pack_rgba(theme::colors().input_bg));
-    assert!(matches!(&draw[2], DrawCommand::Text {text, ..} if text == "搜索命令".as_bytes()));
+    // 文字受输入框裁剪，结束后必须恢复父控件的裁剪区域。
+    assert!(matches!(&draw[2..], [
+        DrawCommand::ClipRect { .. },
+        DrawCommand::Text { text, .. },
+        DrawCommand::ClearClip,
+    ] if text == "搜索命令".as_bytes()));
+}
+
+#[test]
+fn grid_scroll_uses_the_drawn_row_and_preserves_custom_cell_size() {
+    use hezhou_ui::{GridView, WheelData};
+    let mut grid = GridView::new().with_cell_size(48.);
+    grid.set_content_scale(2.);
+    grid.set_layout(Layout::new(0., 0., 240., 128.));
+    for i in 0..6 {
+        grid.add_item(format!("item {i}"), i);
+    }
+    grid.on_event(
+        &Event::new(EventType::MouseWheel, 0)
+            .with_data(EventData::Wheel(WheelData::new(32., 32., 0., -2.8))),
+    );
+    let commands = commands(&mut grid);
+    let visible: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            DrawCommand::Text { text, .. } => std::str::from_utf8(text).ok(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(visible, ["item 2", "item 3"]);
+    for kind in [EventType::TouchBegin, EventType::TouchEnd] {
+        grid.on_event(
+            &Event::new(kind, 0).with_data(EventData::Touch(TouchData::new(32., 32., 0))),
+        );
+    }
+    assert_eq!(grid.selected_user_data(), Some(2));
 }

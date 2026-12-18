@@ -120,7 +120,7 @@ pub(crate) fn snapshot_json() -> String {
 
     // 场景/渲染统计：全局指针由编辑器主线程维护，这里只读。
     let (entity_count, pbr_entity_count, skinned_mesh_count) = unsafe {
-        match (super::SCENE, super::RENDERER) {
+        match (super::scene_ffi_impl::current(), super::RENDERER.get()) {
             (Some(scene_ptr), Some(renderer_ptr)) => {
                 let scene = &*scene_ptr;
                 let renderer = &*renderer_ptr;

@@ -10,6 +10,7 @@ from __future__ import annotations
 import pathlib
 import struct
 import sys
+import zlib
 
 EXPECTED = [
     "01_rotation_script_binding.png",
@@ -49,12 +50,28 @@ EXPECTED = [
 
 
 def png_size(path: pathlib.Path) -> tuple[int, int]:
-    with path.open("rb") as f:
-        header = f.read(24)
-    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("not a PNG")
-    width, height = struct.unpack(">II", header[16:24])
-    return width, height
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("PNG 签名错误")
+    offset = 8
+    dimensions = None
+    pixels = False
+    while offset + 12 <= len(data):
+        length, tag = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + length
+        if end + 4 > len(data):
+            raise ValueError("PNG 数据块不完整")
+        crc, = struct.unpack_from(">I", data, end)
+        if zlib.crc32(data[offset + 4:end]) != crc:
+            raise ValueError("PNG 校验和错误")
+        if tag == b"IHDR" and length == 13 and offset == 8:
+            dimensions = struct.unpack_from(">II", data, offset + 8)
+        if tag == b"IDAT" and length:
+            pixels = True
+        if tag == b"IEND" and length == 0 and pixels and dimensions:
+            return dimensions
+        offset = end + 4
+    raise ValueError("PNG 缺少图像或结束标记")
 
 
 def main(root: str) -> int:
@@ -77,6 +94,12 @@ def main(root: str) -> int:
         if width != 1280 or height != 720:
             errors.append(f"截图尺寸异常: {name} = {width}x{height}")
         print(f"visual OK: {name} {width}x{height} {path.stat().st_size} bytes")
+
+    # 核对几组操作前后必须产生可见变化的场景，捕捉重复写入同一帧的回归。
+    for before, after in [(6, 7), (11, 12), (23, 24), (25, 26), (28, 29), (32, 33)]:
+        left, right = (base / EXPECTED[i - 1] for i in (before, after))
+        if left.is_file() and right.is_file() and left.read_bytes() == right.read_bytes():
+            errors.append(f"操作前后截图相同 {left.name} / {right.name}")
 
     if errors:
         print("VISUAL CHECK FAILED")

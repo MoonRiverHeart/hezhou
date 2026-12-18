@@ -229,3 +229,19 @@ fn forward_push_provides_motor_external_velocity() {
     );
     idle.cancel();
 }
+
+#[test]
+fn queued_action_survives_a_frame_that_crosses_the_whole_combo_window() {
+    let graph = test_graph();
+    let mut state = ComboState::new();
+    start_light_1(&mut state, &graph);
+    state.update(0.13, &graph);
+    assert_eq!(
+        state.press(LIGHT_2, &graph, &ComboConfig::default()),
+        ComboInputResult::Queued(LIGHT_2)
+    );
+    let update = state.update(0.36, &graph);
+    assert_eq!(update.chained, Some(LIGHT_2));
+    // 首招的 0.17 秒窗口起点之后的时间由第二招消耗。
+    assert!((state.current().unwrap().elapsed() - 0.32).abs() < 1e-5);
+}

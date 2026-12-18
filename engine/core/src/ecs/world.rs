@@ -1,129 +1,229 @@
-use crate::ecs::*;
-use std::any::Any;
-use std::collections::HashMap;
+use super::storage::ComponentPools;
+use super::{Component, Entity, EntityId, System, SystemScheduler};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct HierarchyNode {
+    parent: Option<Entity>,
+    children: Vec<Entity>,
+}
+
+/// 只有带场景的 World 需要记录结构变化；系统可以直接创建、删除、移动实体。
+pub(super) enum WorldChange {
+    Created(Entity),
+    Destroyed(Entity),
+    RootAdded(Entity),
+    RootRemoved(Entity),
+    Cleared,
+}
 
 pub struct World {
     next_entity_id: EntityId,
-    entities: HashMap<EntityId, Entity>,
-    components: HashMap<ComponentTypeId, HashMap<EntityId, Box<dyn Any>>>,
+    entities: BTreeMap<Entity, HierarchyNode>,
+    components: ComponentPools,
     scheduler: SystemScheduler,
-    parent_map: HashMap<EntityId, Option<EntityId>>,
+    changes: Option<Vec<WorldChange>>,
 }
 
 impl World {
     pub fn new() -> Self {
         Self {
             next_entity_id: 1,
-            entities: HashMap::new(),
-            components: HashMap::new(),
+            entities: BTreeMap::new(),
+            components: ComponentPools::default(),
             scheduler: SystemScheduler::new(),
-            parent_map: HashMap::new(),
+            changes: None,
         }
+    }
+
+    pub(super) fn for_scene() -> Self {
+        Self {
+            changes: Some(Vec::new()),
+            ..Self::new()
+        }
+    }
+
+    fn record(&mut self, change: WorldChange) {
+        if let Some(changes) = &mut self.changes {
+            changes.push(change);
+        }
+    }
+
+    pub(super) fn drain_changes(&mut self) -> impl Iterator<Item = WorldChange> + '_ {
+        self.changes
+            .iter_mut()
+            .flat_map(|changes| changes.drain(..))
     }
 
     pub fn create_entity(&mut self) -> Entity {
-        let id = self.next_entity_id;
-        self.next_entity_id += 1;
-
-        let entity = Entity::new(id);
-        self.entities.insert(id, entity);
-        self.parent_map.insert(id, None);
-
-        entity
+        loop {
+            let id = self.next_entity_id;
+            self.next_entity_id = id.checked_add(1).unwrap_or(1);
+            if let Some(entity) = self.create_entity_with_id(id) {
+                return entity;
+            }
+        }
     }
 
-    /// 以指定 ID 创建实体（工程加载/撤销快照恢复需要保持 ID 稳定）。
-    /// 返回 None 表示 ID 非法或已存在。
+    /// 以指定 ID 恢复工程/撤销快照。零和已占用的 ID 均不可用。
     pub fn create_entity_with_id(&mut self, id: EntityId) -> Option<Entity> {
-        if id == 0 || self.entities.contains_key(&id) {
+        let entity = Entity::new(id);
+        if !entity.is_valid() || self.entity_exists(entity) {
             return None;
         }
         if id >= self.next_entity_id {
-            self.next_entity_id = id + 1;
+            self.next_entity_id = id.checked_add(1).unwrap_or(self.next_entity_id);
         }
-        let entity = Entity::new(id);
-        self.entities.insert(id, entity);
-        self.parent_map.insert(id, None);
+        self.entities.insert(entity, HierarchyNode::default());
+        self.record(WorldChange::Created(entity));
         Some(entity)
     }
 
     pub fn destroy_entity(&mut self, entity: Entity) {
-        self.entities.remove(&entity.id);
-        self.parent_map.remove(&entity.id);
-
-        for (_, component_map) in &mut self.components {
-            component_map.remove(&entity.id);
+        let Some(node) = self.entities.remove(&entity) else {
+            return;
+        };
+        if let Some(parent) = node.parent {
+            self.detach_child(parent, entity);
+        } else {
+            self.record(WorldChange::RootRemoved(entity));
         }
+        self.record(WorldChange::Destroyed(entity));
+        for child in node.children {
+            self.entities.get_mut(&child).unwrap().parent = None;
+            self.record(WorldChange::RootAdded(child));
+        }
+        self.components.remove_entity(entity);
     }
 
     pub fn entity_exists(&self, entity: Entity) -> bool {
-        self.entities.contains_key(&entity.id)
+        self.entities.contains_key(&entity)
     }
 
-    pub fn add_component<T: Component + 'static>(&mut self, entity: Entity, component: T) {
-        let type_id = T::type_id();
-
-        if !self.components.contains_key(&type_id) {
-            self.components.insert(type_id, HashMap::new());
+    pub fn add_component<T: Component>(&mut self, entity: Entity, component: T) {
+        if self.entity_exists(entity) {
+            self.components.insert(entity, component);
         }
-
-        self.components
-            .get_mut(&type_id)
-            .unwrap()
-            .insert(entity.id, Box::new(component));
     }
 
-    pub fn get_component<T: Component + Clone + 'static>(&self, entity: Entity) -> Option<T> {
-        let type_id = T::type_id();
+    /// 兼容需要独立副本的调用；帧内读写优先使用借用接口。
+    pub fn get_component<T: Component>(&self, entity: Entity) -> Option<T> {
+        self.get_component_ref(entity).cloned()
+    }
 
-        self.components
-            .get(&type_id)
-            .and_then(|map| map.get(&entity.id))
-            .and_then(|boxed| boxed.downcast_ref::<T>())
-            .cloned()
+    pub fn get_component_ref<T: Component>(&self, entity: Entity) -> Option<&T> {
+        self.components.get()?.get(&entity)
+    }
+
+    pub fn get_component_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
+        self.components.get_mut()?.get_mut(&entity)
     }
 
     pub fn has_component<T: Component>(&self, entity: Entity) -> bool {
-        let type_id = T::type_id();
-        self.components
-            .get(&type_id)
-            .map(|map| map.contains_key(&entity.id))
-            .unwrap_or(false)
+        self.get_component_ref::<T>(entity).is_some()
     }
 
     pub fn remove_component<T: Component>(&mut self, entity: Entity) {
-        let type_id = T::type_id();
-
-        if let Some(component_map) = self.components.get_mut(&type_id) {
-            component_map.remove(&entity.id);
+        if let Some(pool) = self.components.get_mut::<T>() {
+            pool.remove(&entity);
         }
     }
 
-    pub fn set_parent(&mut self, entity: Entity, parent: Option<Entity>) {
-        if let Some(p) = parent {
-            self.parent_map.insert(entity.id, Some(p.id));
-        } else {
-            self.parent_map.insert(entity.id, None);
+    /// 只遍历拥有该组件的实体。若需按 ID 排序可使用 entities。
+    pub fn query<T: Component>(&self) -> impl Iterator<Item = (Entity, &T)> {
+        self.components
+            .get::<T>()
+            .into_iter()
+            .flatten()
+            .map(|(&entity, value)| (entity, value))
+    }
+
+    pub fn query_mut<T: Component>(&mut self) -> impl Iterator<Item = (Entity, &mut T)> {
+        self.components
+            .get_mut::<T>()
+            .into_iter()
+            .flatten()
+            .map(|(&entity, value)| (entity, value))
+    }
+
+    /// 两个组件池的交集。将数量较少的组件置于第一位。
+    pub fn query_pair<A: Component, B: Component>(&self) -> impl Iterator<Item = (Entity, &A, &B)> {
+        let right = self.components.get::<B>();
+        self.query::<A>()
+            .filter_map(move |(entity, left)| Some((entity, left, right?.get(&entity)?)))
+    }
+
+    /// 在不同类型的两个池中联合修改组件。相同类型请使用 query_mut。
+    pub fn for_each_pair_mut<A: Component, B: Component>(
+        &mut self,
+        mut visit: impl FnMut(Entity, &mut A, &mut B),
+    ) {
+        if let Some((left, right)) = self.components.pair_mut::<A, B>() {
+            for (&entity, a) in left {
+                if let Some(b) = right.get_mut(&entity) {
+                    visit(entity, a, b);
+                }
+            }
         }
+    }
+
+    fn detach_child(&mut self, parent: Entity, child: Entity) {
+        self.entities
+            .get_mut(&parent)
+            .unwrap()
+            .children
+            .retain(|e| *e != child);
+    }
+
+    /// 层级由 World 统一维护，场景、系统和直接调用均不能引入悬空引用或环。
+    pub fn set_parent(&mut self, entity: Entity, parent: Option<Entity>) {
+        let Some(node) = self.entities.get(&entity) else {
+            return;
+        };
+        let previous = node.parent;
+        if previous == parent {
+            return;
+        }
+        let mut ancestor = parent;
+        while let Some(current) = ancestor {
+            if current == entity {
+                return;
+            }
+            let Some(node) = self.entities.get(&current) else {
+                return;
+            };
+            ancestor = node.parent;
+        }
+
+        if let Some(previous) = previous {
+            self.detach_child(previous, entity);
+        } else {
+            self.record(WorldChange::RootRemoved(entity));
+        }
+        if let Some(parent) = parent {
+            self.entities
+                .get_mut(&parent)
+                .unwrap()
+                .children
+                .push(entity);
+        } else {
+            self.record(WorldChange::RootAdded(entity));
+        }
+        self.entities.get_mut(&entity).unwrap().parent = parent;
     }
 
     pub fn get_parent(&self, entity: Entity) -> Option<Entity> {
-        self.parent_map
-            .get(&entity.id)
-            .and_then(|parent_id| parent_id.map(|id| Entity::new(id)))
+        self.entities.get(&entity)?.parent
+    }
+
+    pub fn children(&self, parent: Entity) -> &[Entity] {
+        self.entities
+            .get(&parent)
+            .map_or(&[], |node| &node.children)
     }
 
     pub fn get_children(&self, parent: Entity) -> Vec<Entity> {
-        self.parent_map
-            .iter()
-            .filter_map(|(child_id, parent_id)| {
-                if *parent_id == Some(parent.id) {
-                    Some(Entity::new(*child_id))
-                } else {
-                    None
-                }
-            })
-            .collect()
+        self.children(parent).to_vec()
     }
 
     pub fn add_system(&mut self, system: Box<dyn System>) {
@@ -131,9 +231,20 @@ impl World {
     }
 
     pub fn update(&mut self, delta_time: f32) {
-        let mut scheduler = std::mem::take(&mut self.scheduler);
-        scheduler.update(self, delta_time);
-        self.scheduler = scheduler;
+        if self.scheduler.is_updating() || !delta_time.is_finite() || delta_time < 0.0 {
+            return;
+        }
+        let mut scheduler = std::mem::replace(&mut self.scheduler, SystemScheduler::deferred());
+        // 宿主可能捕获扩展系统的 panic。恢复调度器后再传递错误，避免之后每帧
+        // 都被识别为递归调用。中断帧尚未提交的系统注册操作随此帧丢弃。
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scheduler.update(self, delta_time);
+        }));
+        let mut deferred = std::mem::replace(&mut self.scheduler, scheduler);
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+        self.scheduler.apply_changes(&mut deferred);
     }
 
     pub fn scheduler_mut(&mut self) -> &mut SystemScheduler {
@@ -144,17 +255,22 @@ impl World {
         self.entities.len()
     }
 
-    /// 遍历所有实体（包括子实体），用于工程保存/快照。
-    pub fn all_entities(&self) -> Vec<Entity> {
-        self.entities.values().copied().collect()
+    pub fn entities(&self) -> impl ExactSizeIterator<Item = Entity> + '_ {
+        self.entities.keys().copied()
     }
 
-    /// 清空所有实体及其组件、父子关系。
-    /// 保留 next_entity_id，避免旧引用与重新创建的实体 ID 冲突。
+    pub fn all_entities(&self) -> Vec<Entity> {
+        self.entities().collect()
+    }
+
+    /// 清空实体、组件和层级，保留 ID 游标，避免自动分配时立即复用旧引用。
     pub fn clear(&mut self) {
         self.entities.clear();
-        self.components.clear();
-        self.parent_map.clear();
+        self.components = ComponentPools::default();
+        if let Some(changes) = &mut self.changes {
+            changes.clear();
+            changes.push(WorldChange::Cleared);
+        }
     }
 }
 

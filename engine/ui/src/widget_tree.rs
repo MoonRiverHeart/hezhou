@@ -101,8 +101,15 @@ impl WidgetTree {
         self.children_map.insert(id, Vec::new());
     }
 
-    pub fn add_widget(&mut self, widget: Box<dyn Widget>, parent: WidgetId) {
+    pub fn add_widget(&mut self, mut widget: Box<dyn Widget>, parent: WidgetId) {
         let id = widget.id();
+        if let Some(node) = widget.as_any_mut().downcast_mut::<crate::widgets::TreeNode>() {
+            if let Some(view) = self.get_widget_mut(parent)
+                .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::TreeView>())
+            {
+                view.bind(node);
+            }
+        }
 
         // Child inherits parent's render layer so Overlay/Popup widgets' children
         // are rendered on the same layer as their parent (not hidden behind it).
@@ -146,8 +153,31 @@ impl WidgetTree {
 
     pub fn remove_widget(&mut self, id: WidgetId) {
         if let Some(parent_id) = self.parent_map.remove(&id) {
+            // 树中所有行都是 TreeView 的直接子控件。删除逻辑分支时一次性解除
+            // 整个分支的物理绑定，避免深树递归和逐行扫描同一个兄弟列表。
+            let mut removed_branch = false;
+            if self.children_map.contains_key(&parent_id) {
+                if let Some(tabs) = self.get_widget_mut(parent_id)
+                    .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::TabWidget>())
+                {
+                    tabs.remove_child(id);
+                }
+                if let Some(view) = self.get_widget_mut(parent_id)
+                    .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::TreeView>())
+                {
+                    for child in view.remove_subtree(id).into_iter().skip(1) {
+                        removed_branch = true;
+                        self.parent_map.remove(&child);
+                        self.remove_widget(child);
+                    }
+                }
+            }
             if let Some(children) = self.children_map.get_mut(&parent_id) {
-                children.retain(|child| *child != id);
+                if removed_branch {
+                    children.retain(|child| self.parent_map.contains_key(child));
+                } else {
+                    children.retain(|child| *child != id);
+                }
                 if children.is_empty() {
                     if let Some(scroll) = self.get_widget_mut(parent_id)
                         .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::ScrollView>())
@@ -191,6 +221,16 @@ impl WidgetTree {
         }
     }
 
+    // 拖动时只同步已注册的页面，不移除脚本刚创建且尚未绑定的子控件。
+    pub(crate) fn sync_tab_order(&mut self, id: WidgetId) {
+        let (Some(node), Some(children)) = (self.nodes.get(&id), self.children_map.get_mut(&id))
+        else { return };
+        let pages = node.widget.children();
+        if children.len() == pages.len() && children != pages {
+            children.copy_from_slice(pages);
+        }
+    }
+
     pub fn get_children(&self, id: WidgetId) -> &[WidgetId] {
         self.children_map
             .get(&id)
@@ -202,13 +242,28 @@ impl WidgetTree {
         self.parent_map.get(&id).copied()
     }
 
+    // 弹出层可突破布局裁剪，但不能越过未激活的标签页。
+    fn on_active_page(&self, mut id: WidgetId) -> bool {
+        while let Some(parent) = self.get_parent(id) {
+            if let Some(tabs) = self.get_widget(parent)
+                .and_then(|w| w.as_any().downcast_ref::<crate::widgets::TabWidget>())
+            {
+                if tabs.active_content() != Some(id) {
+                    return false;
+                }
+            }
+            id = parent;
+        }
+        true
+    }
+
     pub fn hit_test(&self, point: Point) -> Option<WidgetId> {
         // 优先检查open Dropdown — popup区域可能超出ScrollView/TreeView的ClipRect范围
         // 常规hit_test从root递归，受每个parent的bounds限制，无法路由到超出parent bounds的popup
         for node in self.nodes.values() {
             if node.widget.as_ref().widget_type() == "Dropdown" {
                 if let Some(dropdown) = node.widget.as_ref().as_any().downcast_ref::<crate::widgets::Dropdown>() {
-                    if dropdown.is_open() {
+                    if dropdown.is_open() && self.on_active_page(node.widget.id()) {
                         let Some(layout) = self.get_absolute_layout(node.widget.id()) else { continue };
                         let popup_height = dropdown.options_count() as f32 * layout.height;
                         let popup_bounds = Rect::new(layout.x, layout.y, layout.width, layout.height + popup_height);
@@ -225,6 +280,26 @@ impl WidgetTree {
     
     pub fn get_all_widget_ids(&self) -> Vec<WidgetId> {
         self.nodes.keys().cloned().collect()
+    }
+
+    // 布局、绘制和命中均按页面 ID 选择内容，重排后不依赖控件创建顺序。
+    fn visible_children(&self, id: WidgetId) -> Vec<WidgetId> {
+        let Some(widget) = self.get_widget(id) else { return Vec::new() };
+        if let Some(view) = widget.as_any().downcast_ref::<crate::widgets::TreeView>() {
+            view.viewport_nodes()
+        } else if let Some(tabs) = widget.as_any().downcast_ref::<crate::widgets::TabWidget>() {
+            tabs.active_content().filter(|&child| self.get_parent(child) == Some(id)).into_iter().collect()
+        } else {
+            self.get_children(id).to_vec()
+        }
+    }
+
+    // 滚动内容的绘制裁剪和指针命中共用同一条视口边界。
+    fn viewport_width(widget: &dyn Widget) -> Option<f32> {
+        use crate::widgets::{ScrollView, TreeView};
+        widget.as_any().downcast_ref::<ScrollView>()
+            .map(ScrollView::viewport_width)
+            .or_else(|| widget.as_any().downcast_ref::<TreeView>().map(TreeView::viewport_width))
     }
 
     fn hit_test_recursive(&self, id: WidgetId, point: Point, parent_abs_x: f32, parent_abs_y: f32) -> Option<WidgetId> {
@@ -264,24 +339,12 @@ impl WidgetTree {
             };
             if abs_bounds.contains(&point) {
                 // 子内容可能超出裁剪区，滚动条槽始终由视口接收事件。
-                if let Some(scroll) = node.widget.as_any().downcast_ref::<crate::widgets::ScrollView>() {
-                    if point.x >= abs_x + scroll.viewport_width() {
-                        return Some(id);
-                    }
+                let viewport = Self::viewport_width(node.widget.as_ref());
+                if viewport.is_some_and(|width| point.x >= abs_x + width) {
+                    return Some(id);
                 }
-                // For TreeView widgets, only hit-test visible (expanded) nodes
-                let children: Vec<WidgetId> = {
-                    if node.widget.as_ref().widget_type() == "TreeView" {
-                        if let Some(tree_view) = node.widget.as_ref().as_any().downcast_ref::<crate::widgets::TreeView>() {
-                            tree_view.get_visible_nodes(self)
-                        } else {
-                            self.get_children(id).to_vec()
-                        }
-                    } else {
-                        self.get_children(id).to_vec()
-                    }
-                };
-                
+                let children = self.visible_children(id);
+
                 // Sort children by render layer (highest first: Overlay→Popup→Content→Background)
                 // so that Popup layer widgets are hit-tested before Content layer widgets
                 // covering the same screen area. This ensures menus and dialogs are clickable
@@ -313,6 +376,30 @@ impl WidgetTree {
             }
         }
         None
+    }
+
+    /// 原子地迁移同一个页面及其子树，保留输入、滚动位置和回调。
+    pub fn transfer_tab(&mut self, source: WidgetId, destination: WidgetId, page: WidgetId, at: usize) -> bool {
+        use crate::widgets::TabWidget;
+        if source == destination || self.get_parent(page) != Some(source)
+            || !self.nodes.contains_key(&page) || self.find_path(destination).contains(&page) {
+            return false;
+        }
+        let [Some(from), Some(to)] = self.nodes.get_disjoint_mut([&source, &destination]) else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (
+            from.widget.as_any_mut().downcast_mut::<TabWidget>(),
+            to.widget.as_any_mut().downcast_mut::<TabWidget>(),
+        ) else { return false };
+        if !from.transfer_to(to, page, at) {
+            return false;
+        }
+        self.children_map.insert(source, from.content_ids());
+        self.children_map.insert(destination, to.content_ids());
+        self.parent_map.insert(page, destination);
+        self.nodes.get_mut(&page).unwrap().widget.set_parent(destination);
+        true
     }
 
     pub fn find_path(&self, target: WidgetId) -> Vec<WidgetId> {
@@ -448,8 +535,11 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
     
     /// 递归收集所有wrap_mode=Wrap的Label信息
     fn collect_wrap_labels(&self, id: WidgetId, font_atlas: &FontAtlas, result: &mut Vec<(WidgetId, f32, f32)>) {
-        let children = self.get_children(id).to_vec();
-        
+        if self.get_widget(id).is_some_and(|widget| widget.widget_type() == "TreeView") {
+            return;
+        }
+        let children = self.visible_children(id);
+
         for &child_id in &children {
             if let Some(node) = self.nodes.get(&child_id) {
                 if !node.widget.as_ref().flags().visible {
@@ -500,6 +590,12 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         let layout = *node.widget.layout();
         
         if let Some(parent_id) = self.parent_map.get(&id) {
+            if node.widget.widget_type() == "TreeNode" && self.get_widget(*parent_id)
+                .and_then(|w| w.as_any().downcast_ref::<crate::widgets::TreeView>())
+                .is_some_and(|view| !view.in_viewport(id))
+            {
+                return None;
+            }
             let parent_layout = self.get_absolute_layout(*parent_id)?;
             Some(crate::layout::Layout::new(
                 parent_layout.x + layout.x,
@@ -520,12 +616,12 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             }
         }
 
-        let children = self.get_children(id).to_vec();
-
-        let mut child_sizes = Vec::new();
-        for &child_id in &children {
-            let size = self.measure_and_layout(child_id, font_atlas);
-            child_sizes.push(size);
+        // 属性行使用面板的可用宽度，不能先按子控件的固定尺寸测量。
+        if let Some(field) = self.get_widget(id)
+            .and_then(|w| w.as_any().downcast_ref::<crate::widgets::HStack>())
+            .and_then(|row| row.inspector)
+        {
+            return self.layout_inspector_row(id, field);
         }
 
         let widget_type = self
@@ -533,6 +629,18 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             .get(&id)
             .map(|n| n.widget.widget_type())
             .unwrap_or("");
+
+        // Luma 分配行、分栏和当前页面尺寸后再测量内容，避免重复遍历嵌套分栏或隐藏页面。
+        let children = match widget_type {
+            "TreeView" | "TabWidget" => Vec::new(),
+            "SplitView" if self.get_children(id).len() >= 2 => self.get_children(id)[2..].to_vec(),
+            _ => self.get_children(id).to_vec(),
+        };
+        let mut child_sizes = Vec::new();
+        for &child_id in &children {
+            let size = self.measure_and_layout(child_id, font_atlas);
+            child_sizes.push(size);
+        }
 
         let (width, height) = match widget_type {
             "HStack" | "List" => {
@@ -676,7 +784,7 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                 self.layout_list_children(id, &children, &child_sizes);
             }
             "TreeView" => {
-                self.layout_tree_view_children(id, font_atlas);
+                self.layout_tree_view_children(id);
             }
             "Dialog" => {
                 self.layout_dialog_children(id, font_atlas);
@@ -979,117 +1087,27 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         }
     }
 
-    fn layout_tree_view_children(&mut self, id: WidgetId, _font_atlas: &FontAtlas) {
-        let tree_view_info = {
-            if let Some(node) = self.nodes.get(&id) {
-                if let Some(tree_view) = node.widget.as_any().downcast_ref::<crate::widgets::TreeView>() {
-                    let root_nodes = tree_view.root_nodes().to_vec();
-                    let node_height = tree_view.node_height();
-                    let indent_width = tree_view.indent_width();
-                    let tree_layout = *tree_view.layout();
-                    (root_nodes, node_height, indent_width, tree_layout)
-                } else {
-                    return;
-                }
-            } else {
-                return;
-            }
-        };
-        
-        let (root_nodes, node_height, indent_width, tree_layout) = tree_view_info;
-        
-        let mut y_offset = 0.0f32;
-        for root_id in root_nodes {
-            self.layout_tree_nodes_recursive(root_id, &mut y_offset, node_height, indent_width, tree_layout.width, id);
-        }
-        
-        if let Some(node) = self.nodes.get_mut(&id) {
-            if let Some(tree_view) = node.widget.as_any_mut().downcast_mut::<crate::widgets::TreeView>() {
-                let current_layout = *tree_view.layout();
-                tree_view.set_layout(crate::layout::Layout::new(
-                    current_layout.x,
-                    current_layout.y,
-                    current_layout.width,
-                    y_offset.max(current_layout.height),
-                ));
-            }
+    fn layout_tree_view_children(&mut self, id: WidgetId) {
+        use crate::widgets::TreeView;
+        if let Some(view) = self.get_widget_mut(id)
+            .and_then(|w| w.as_any_mut().downcast_mut::<TreeView>())
+        {
+            let rows = view.rows();
+            TreeView::apply_rows(self, rows);
         }
     }
 
     fn layout_split_view_children(&mut self, id: WidgetId, font_atlas: &crate::font_atlas::FontAtlas) {
-        let split_info = {
-            if let Some(node) = self.nodes.get(&id) {
-                if let Some(split_view) = node.widget.as_any().downcast_ref::<crate::widgets::SplitView>() {
-                    (split_view.split_ratio, split_view.divider_thickness, split_view.content_scale, split_view.orientation, *split_view.layout())
-                } else {
-                    return;
-                }
-            } else {
-                return;
+        let Some(split) = self.get_widget(id)
+            .and_then(|widget| widget.as_any().downcast_ref::<crate::widgets::SplitView>())
+        else { return };
+        let panes = split.panes();
+        let &[first, second, ..] = self.get_children(id) else { return };
+        for (child, layout) in [first, second].into_iter().zip(panes) {
+            if let Some(node) = self.nodes.get_mut(&child) {
+                node.widget.set_layout(layout);
+                self.measure_and_layout(child, font_atlas);
             }
-        };
-
-        let (ratio, divider_thickness, content_scale, orientation, layout) = split_info;
-        let thickness = divider_thickness * content_scale;
-        let children = self.get_children(id).to_vec();
-
-        if children.len() < 2 {
-            return;
-        }
-
-        match orientation {
-            crate::widgets::SplitOrientation::Horizontal => {
-                // Clamp child widths to minimum 0.0 — negative sizes cause
-                // layout_panel_children to skip propagation entirely, leaving
-                // PreviewWindow and other content invisible.
-                let first_width = f32::max(0.0, layout.width * ratio - thickness / 2.0);
-                let second_width = f32::max(0.0, layout.width * (1.0 - ratio) - thickness / 2.0);
-                let second_x = layout.width * ratio + thickness / 2.0;
-
-                if let Some(node) = self.nodes.get_mut(&children[0]) {
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        0.0,
-                        0.0,
-                        first_width,
-                        layout.height,
-                    ));
-                }
-                if let Some(node) = self.nodes.get_mut(&children[1]) {
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        second_x,
-                        0.0,
-                        second_width,
-                        layout.height,
-                    ));
-                }
-            }
-            crate::widgets::SplitOrientation::Vertical => {
-                let first_height = f32::max(0.0, layout.height * ratio - thickness / 2.0);
-                let second_height = f32::max(0.0, layout.height * (1.0 - ratio) - thickness / 2.0);
-                let second_y = layout.height * ratio + thickness / 2.0;
-
-                if let Some(node) = self.nodes.get_mut(&children[0]) {
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        0.0,
-                        0.0,
-                        layout.width,
-                        first_height,
-                    ));
-                }
-                if let Some(node) = self.nodes.get_mut(&children[1]) {
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        0.0,
-                        second_y,
-                        layout.width,
-                        second_height,
-                    ));
-                }
-            }
-        }
-
-        // Re-layout each child subtree so nested SplitViews/containers get parent-allocated sizes
-        for &child_id in &children {
-            self.measure_and_layout(child_id, font_atlas);
         }
     }
 
@@ -1178,57 +1196,15 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
     }
 
     fn layout_tab_widget_children(&mut self, id: WidgetId, font_atlas: &crate::font_atlas::FontAtlas) {
-        // Get TabWidget properties: active_index, tab_bar_height, content_scale
-        let (active_index, tab_bar_height, content_scale, tab_layout) = {
-            if let Some(node) = self.nodes.get(&id) {
-                if let Some(tab_widget) = node.widget.as_any().downcast_ref::<crate::widgets::TabWidget>() {
-                    (tab_widget.active_index(), tab_widget.tab_bar_height(), tab_widget.content_scale(), *tab_widget.layout())
-                } else {
-                    return;
-                }
-            } else {
-                return;
-            }
-        };
-
-        let scaled_tab_bar_height = tab_bar_height * content_scale;
-        let content_y = scaled_tab_bar_height;
-        let content_width = tab_layout.width;
-        let content_height = tab_layout.height - scaled_tab_bar_height;
-
-        if content_width <= 0.0 || content_height <= 0.0 {
-            return;
-        }
-
-        let children = self.get_children(id).to_vec();
-
-        for (i, &child_id) in children.iter().enumerate() {
-            if let Some(node) = self.nodes.get_mut(&child_id) {
-                let child_layout = *node.widget.layout();
-
-                // Position content below the tab bar, fill the content area
-                // Only the active tab's content is visible; inactive tabs are moved off-screen
-                if i == active_index {
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        0.0,
-                        content_y,
-                        content_width,
-                        content_height,
-                    ));
-                } else {
-                    // Move inactive tab content off-screen so it doesn't overlap
-                    node.widget.set_layout(crate::layout::Layout::new(
-                        -9999.0,
-                        content_y,
-                        content_width,
-                        content_height,
-                    ));
-                }
-            }
-
-            // Re-measure and layout the active tab's content children
-            if i == active_index {
-                self.measure_and_layout(child_id, font_atlas);
+        let Some(tabs) = self.get_widget(id)
+            .and_then(|widget| widget.as_any().downcast_ref::<crate::widgets::TabWidget>())
+        else { return };
+        let Some(child) = tabs.active_content() else { return };
+        let r = tabs.get_content_area();
+        if self.get_parent(child) == Some(id) {
+            if let Some(node) = self.nodes.get_mut(&child) {
+                node.widget.set_layout(crate::layout::Layout::new(r.x, r.y, r.width, r.height));
+                self.measure_and_layout(child, font_atlas);
             }
         }
     }
@@ -1393,57 +1369,6 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         }
     }
     
-    fn layout_tree_nodes_recursive(
-        &mut self,
-        node_id: WidgetId,
-        y_offset: &mut f32,
-        node_height: f32,
-        indent_width: f32,
-        container_width: f32,
-        tree_view_id: WidgetId,
-    ) {
-        let (depth, is_expanded) = {
-            if let Some(node) = self.nodes.get(&node_id) {
-                if let Some(tree_node) = node.widget.as_any().downcast_ref::<crate::widgets::TreeNode>() {
-                    (tree_node.depth(), tree_node.is_expanded())
-                } else {
-                    return;
-                }
-            } else {
-                return;
-            }
-        };
-        
-        let child_ids: Vec<WidgetId> = {
-            if let Some(node) = self.nodes.get(&tree_view_id) {
-                if let Some(tree_view) = node.widget.as_any().downcast_ref::<crate::widgets::TreeView>() {
-                    tree_view.get_node_children(node_id).to_vec()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            }
-        };
-        
-        let x = depth as f32 * indent_width;
-        let width = container_width - x;
-        
-        if let Some(node) = self.nodes.get_mut(&node_id) {
-            if let Some(tree_node) = node.widget.as_any_mut().downcast_mut::<crate::widgets::TreeNode>() {
-                tree_node.set_layout(crate::layout::Layout::new(x, *y_offset, width, node_height));
-            }
-        }
-        
-        *y_offset += node_height;
-        
-        if is_expanded {
-            for child_id in child_ids {
-                self.layout_tree_nodes_recursive(child_id, y_offset, node_height, indent_width, container_width, tree_view_id);
-            }
-        }
-    }
-
     pub fn generate_render_data(&mut self, font_atlas: &FontAtlas) -> Vec<RenderData> {
         let mut render_data = Vec::new();
         
@@ -1592,10 +1517,8 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         let layout = *node.widget.layout();
         let abs_x = parent_abs_x + layout.x;
         let abs_y = parent_abs_y + layout.y;
-        let scroll = node.widget.as_any().downcast_ref::<crate::widgets::ScrollView>();
-        let clip_children = scroll.is_some() || node.widget.widget_type() == "TreeView";
-        let new_parent_clip = if clip_children {
-            let width = scroll.map_or(layout.width, |view| view.viewport_width());
+        let viewport = Self::viewport_width(node.widget.as_ref());
+        let new_parent_clip = if let Some(width) = viewport {
             let clip = Self::intersect_clip(Rect::new(abs_x, abs_y, width, layout.height), parent_clip);
             render_data.push(RenderData {
                 draw_commands: vec![DrawCommand::ClipRect { rect: clip }],
@@ -1609,30 +1532,14 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             parent_clip
         };
 
-        // For TreeView widgets, only render visible (expanded) nodes
-        let children: Vec<WidgetId> = {
-            let node = self.nodes.get(&id);
-            if let Some(n) = node {
-                if n.widget.as_ref().widget_type() == "TreeView" {
-                    if let Some(tree_view) = n.widget.as_ref().as_any().downcast_ref::<crate::widgets::TreeView>() {
-                        tree_view.get_visible_nodes(self)
-                    } else {
-                        self.get_children(id).to_vec()
-                    }
-                } else {
-                    self.get_children(id).to_vec()
-                }
-            } else {
-                Vec::new()
-            }
-        };
-        
+        let children = self.visible_children(id);
+
         // 滚动偏移已写入子节点布局，渲染和命中共用同一组坐标。
         for child in children {
             self.generate_render_data_recursive(child, abs_x, abs_y, render_data, font_atlas, new_parent_clip);
         }
 
-        if clip_children {
+        if viewport.is_some() {
             render_data.push(RenderData {
                 draw_commands: vec![Self::restore_clip(parent_clip)],
                 bounds: Rect::new(abs_x, abs_y, layout.width, layout.height),

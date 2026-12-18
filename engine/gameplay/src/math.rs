@@ -11,6 +11,11 @@
 use std::f32::consts::{PI, TAU};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
+/// 来自宿主的非法时间按零处理，避免 NaN/无穷污染后续所有帧。
+pub(crate) fn valid_delta(dt: f32) -> f32 {
+    if dt.is_finite() { dt.max(0.0) } else { 0.0 }
+}
+
 /// 三维向量（f32）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {

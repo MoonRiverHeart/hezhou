@@ -14,24 +14,18 @@ impl DelayedEventQueue {
     }
 
     pub fn update(&mut self, current_time: f64, bus: &mut EventBus) {
-        let ready_events: Vec<Event> = self
-            .events
-            .iter()
-            .filter_map(|(event, delay)| {
-                if event.timestamp + *delay <= current_time {
-                    Some(event.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        self.events.retain(|(event, delay)| {
+            if event.timestamp + *delay <= current_time {
+                bus.publish(*event);
+                false
+            } else {
+                true
+            }
+        });
+    }
 
-        self.events
-            .retain(|(event, delay)| event.timestamp + *delay > current_time);
-
-        for event in ready_events {
-            bus.publish(event);
-        }
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
     }
 
     pub fn clear(&mut self) {

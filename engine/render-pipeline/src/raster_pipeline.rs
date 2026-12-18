@@ -17,13 +17,15 @@ use std::collections::HashMap;
 use ash::vk;
 use bytemuck::{Pod, Zeroable};
 use hezhou_core::{
-    LocalTransform, RenderableComponent, DirectionalLightComponent,
+    RenderableComponent,
     MeshType, Mat4, Vec3,
 };
 
 use crate::pipeline::{RenderPipeline, RenderPassOutput};
 use crate::context::{RenderContext, RenderMode};
 use crate::resource::{PipelineResources, PipelineResourceDesc};
+
+mod draw;
 
 // === 辅助类型定义 ===
 
@@ -217,36 +219,9 @@ pub fn mesh_type_from_path(path: &str) -> MeshType {
         "builtin://cylinder" => MeshType::Cylinder,
         "builtin://cone" => MeshType::Cone,
         "builtin://bunny" => MeshType::Bunny,
+        "builtin://cornell_box" => MeshType::CornellBox,
         _ => MeshType::Custom,
     }
-}
-
-/// 计算模型矩阵 — 从LocalTransform构建TRS矩阵
-///
-/// 与UIVulkanRenderer::compute_model_matrix逻辑一致:
-/// model = translate(position) * from_quaternion(rotation) * scale(scale)
-fn compute_model_matrix(transform: &LocalTransform) -> [[f32; 4]; 4] {
-    let t = Mat4::translate(transform.position);
-    let r = Mat4::from_quaternion(transform.rotation);
-    let s = Mat4::scale(transform.scale);
-    let model = t * r * s;
-    model.data
-}
-
-/// 计算缩放模型矩阵 — 用于outline渲染（放大1.05倍）
-///
-/// 与UIVulkanRenderer::compute_scaled_model_matrix逻辑一致:
-/// model = translate(position) * from_quaternion(rotation) * scale(scale * factor)
-fn compute_scaled_model_matrix(transform: &LocalTransform, scale_factor: f32) -> [[f32; 4]; 4] {
-    let t = Mat4::translate(transform.position);
-    let r = Mat4::from_quaternion(transform.rotation);
-    let s = Mat4::scale(Vec3::new(
-        transform.scale.x * scale_factor,
-        transform.scale.y * scale_factor,
-        transform.scale.z * scale_factor,
-    ));
-    let model = t * r * s;
-    model.data
 }
 
 /// 构建PushConstantData — 从模型矩阵、摄像机参数、材质参数组装144字节push constant
@@ -478,49 +453,6 @@ impl RasterPipeline {
         self.texture_cache = texture_cache;
     }
 
-    /// 收集场景中的light数据
-    ///
-    /// 遍历scene entities查找DirectionalLightComponent，
-    /// 如果没有找到则使用默认光照参数。
-    fn collect_light_data(&self, ctx: &RenderContext) -> LightUboData {
-        if ctx.scene.is_null() {
-            // 无场景时使用默认光照
-            return LightUboData {
-                direction: [-0.5, -1.0, -0.5],
-                _pad0: 0.0,
-                color: [1.0, 1.0, 1.0],
-                intensity: 1.0,
-            };
-        }
-
-        // 安全访问Scene（renderer持有所有权，管线只读取）
-        let scene = unsafe { &*ctx.scene };
-        let mut found_light = None;
-        for entity in &scene.root_entities {
-            if let Some(light_comp) = scene.world.get_component::<DirectionalLightComponent>(*entity) {
-                found_light = Some(light_comp);
-                break;
-            }
-        }
-
-        if let Some(light_comp) = found_light {
-            LightUboData {
-                direction: [light_comp.direction.x, light_comp.direction.y, light_comp.direction.z],
-                _pad0: 0.0,
-                color: [light_comp.color.x, light_comp.color.y, light_comp.color.z],
-                intensity: light_comp.intensity,
-            }
-        } else {
-            // 默认fallback: direction=(-0.5,-1.0,-0.5), color=(1,1,1), intensity=1.0
-            LightUboData {
-                direction: [-0.5, -1.0, -0.5],
-                _pad0: 0.0,
-                color: [1.0, 1.0, 1.0],
-                intensity: 1.0,
-            }
-        }
-    }
-
     /// 上传light UBO数据到GPU
     ///
     /// 将LightUboData（32 bytes）映射到light_ubo_memory并上传。
@@ -604,7 +536,7 @@ impl RenderPipeline for RasterPipeline {
     /// 4. 准备push constant数据（模型矩阵、摄像机参数等）
     fn prepare(&mut self, ctx: &RenderContext, _resources: &mut PipelineResources) {
         // 1. 收集light数据并上传到GPU
-        let light_data = self.collect_light_data(ctx);
+        let light_data = crate::scene_draw::scene_light(unsafe { ctx.scene.as_ref() }).into();
         self.upload_light_ubo(&light_data);
 
         // 2-3. texture_cache和custom_meshes的更新
@@ -710,289 +642,8 @@ impl RenderPipeline for RasterPipeline {
                 self.device.cmd_draw(cmd_buffer, 3, 1, 0, 0);
             }
 
-            // 4. 绑定light descriptor set (set 0) + default texture descriptor set (set 1)
-            self.device.cmd_bind_descriptor_sets(
-                cmd_buffer,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.game_pipeline_layout,
-                0,
-                &[self.light_descriptor_set, self.default_texture_descriptor_set],
-                &[],
-            );
-            
-            // 绑定vertex buffer（游戏mesh数据）
-            self.device.cmd_bind_vertex_buffers(
-                cmd_buffer,
-                0,
-                &[self.game_mesh_buffer],
-                &[0],
-            );
-
-            // 5. 遍历scene entities并绘制
-            if !ctx.scene.is_null() {
-                let scene = &*ctx.scene;
-                let camera_pos = [ctx.camera.position[0], ctx.camera.position[1], ctx.camera.position[2]];
-                let camera_yaw = ctx.camera.yaw;
-                let camera_pitch = ctx.camera.pitch;
-                let viewport_w = extent.width as f32;
-                let viewport_h = extent.height as f32;
-
-                for entity in &scene.root_entities {
-                    // 获取RenderableComponent
-                    let renderable_opt = scene.world.get_component::<RenderableComponent>(*entity);
-                    if renderable_opt.is_none() {
-                        continue;
-                    }
-                    let renderable = renderable_opt.unwrap();
-                    if !renderable.visible {
-                        continue;
-                    }
-
-                    // 获取LocalTransform
-                    let transform_opt = scene.world.get_component::<LocalTransform>(*entity);
-                    if transform_opt.is_none() {
-                        continue;
-                    }
-                    let transform = transform_opt.unwrap();
-
-                    // 判断是否选中
-                    let is_selected = ctx.selected_entity_ids.contains(&entity.id);
-
-                    if is_custom_mesh(&renderable.mesh_path) {
-                        // === 自定义mesh渲染 ===
-                        if let Some(custom_info) = self.custom_meshes.get(&renderable.mesh_path) {
-                            let model = compute_model_matrix(&transform);
-                            let outline_color = if is_selected { [1.0, 0.5, 0.0] } else { [0.0, 0.0, 0.0] };
-
-                            // 获取per-entity纹理descriptor set
-                            let entity_texture_ds = self.get_entity_texture_ds(&renderable, Some(custom_info));
-                            let has_texture_f = entity_texture_ds.is_some();
-
-                            // 构建push constant数据（144 bytes）
-                            let push_data = build_push_constant(
-                                model,
-                                outline_color,
-                                is_selected,
-                                viewport_w,
-                                viewport_h,
-                                camera_pos,
-                                camera_yaw,
-                                camera_pitch,
-                                has_texture_f,
-                                custom_info.specular_strength,
-                                custom_info.ambient_strength,
-                                custom_info.shininess,
-                            );
-
-                            // 绑定game pipeline
-                            self.device.cmd_bind_pipeline(
-                                cmd_buffer,
-                                vk::PipelineBindPoint::GRAPHICS,
-                                self.game_pipeline,
-                            );
-
-                            // 绑定per-entity纹理descriptor set（如果有纹理则替换default）
-                            if let Some(tex_ds) = entity_texture_ds {
-                                self.device.cmd_bind_descriptor_sets(
-                                    cmd_buffer,
-                                    vk::PipelineBindPoint::GRAPHICS,
-                                    self.game_pipeline_layout,
-                                    0,
-                                    &[self.light_descriptor_set, tex_ds],
-                                    &[],
-                                );
-                            }
-
-                            // 推push constants
-                            self.device.cmd_push_constants(
-                                cmd_buffer,
-                                self.game_pipeline_layout,
-                                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                0,
-                                bytemuck::cast_slice(&[push_data]),
-                            );
-
-                            // 绑定index buffer
-                            self.device.cmd_bind_index_buffer(
-                                cmd_buffer,
-                                self.game_index_buffer,
-                                0,
-                                vk::IndexType::UINT32,
-                            );
-
-                            // 用index buffer绘制
-                            self.device.cmd_draw_indexed(
-                                cmd_buffer,
-                                custom_info.index_count,
-                                1,
-                                custom_info.index_offset,
-                                custom_info.vertex_offset as i32,
-                                0,
-                            );
-
-                            // 如果选中，绘制outline（1.05放大 + CULL_FRONT + alpha blend）
-                            if is_selected && ctx.mode == RenderMode::Editing {
-                                let outline_model = compute_scaled_model_matrix(&transform, 1.05);
-                                let outline_push_data = build_push_constant(
-                                    outline_model,
-                                    [1.0, 0.5, 0.0],  // outline颜色：橙色
-                                    true,               // is_selected=1.0 for outline
-                                    viewport_w,
-                                    viewport_h,
-                                    camera_pos,
-                                    camera_yaw,
-                                    camera_pitch,
-                                    false,              // outline无纹理
-                                    0.3,                // specular
-                                    0.15,               // ambient
-                                    32.0,               // shininess
-                                );
-
-                                self.device.cmd_bind_pipeline(
-                                    cmd_buffer,
-                                    vk::PipelineBindPoint::GRAPHICS,
-                                    self.outline_pipeline,
-                                );
-
-                                self.device.cmd_push_constants(
-                                    cmd_buffer,
-                                    self.game_pipeline_layout,
-                                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                    0,
-                                    bytemuck::cast_slice(&[outline_push_data]),
-                                );
-
-                                // outline也用cmd_draw_indexed（与主mesh相同方式）
-                                self.device.cmd_bind_index_buffer(
-                                    cmd_buffer,
-                                    self.game_index_buffer,
-                                    0,
-                                    vk::IndexType::UINT32,
-                                );
-
-                                self.device.cmd_draw_indexed(
-                                    cmd_buffer,
-                                    custom_info.index_count,
-                                    1,
-                                    custom_info.index_offset,
-                                    custom_info.vertex_offset as i32,
-                                    0,
-                                );
-                            }
-                        }
-                    } else {
-                        // === Primitive mesh渲染（使用cmd_draw，无index buffer） ===
-                        let mesh_type = mesh_type_from_path(&renderable.mesh_path);
-                        let range = self.primitive_ranges.get(&mesh_type);
-                        if range.is_none() {
-                            continue;
-                        }
-                        let range = range.unwrap();
-
-                        let model = compute_model_matrix(&transform);
-                        let outline_color = if is_selected { [1.0, 0.5, 0.0] } else { [0.0, 0.0, 0.0] };
-
-                        // 获取per-entity纹理descriptor set
-                        let entity_texture_ds = self.get_entity_texture_ds(&renderable, None);
-                        let has_texture_f = entity_texture_ds.is_some();
-
-                        // 构建push constant数据（144 bytes）
-                        let push_data = build_push_constant(
-                            model,
-                            outline_color,
-                            is_selected,
-                            viewport_w,
-                            viewport_h,
-                            camera_pos,
-                            camera_yaw,
-                            camera_pitch,
-                            has_texture_f,
-                            0.3,   // specular_strength（primitive默认值）
-                            0.15,  // ambient_strength（primitive默认值）
-                            32.0,  // shininess（primitive默认值）
-                        );
-
-                        // 绑定game pipeline
-                        self.device.cmd_bind_pipeline(
-                            cmd_buffer,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            self.game_pipeline,
-                        );
-
-                        // 绑定per-entity纹理descriptor set（如果有纹理则替换default）
-                        if let Some(tex_ds) = entity_texture_ds {
-                            self.device.cmd_bind_descriptor_sets(
-                                cmd_buffer,
-                                vk::PipelineBindPoint::GRAPHICS,
-                                self.game_pipeline_layout,
-                                0,
-                                &[self.light_descriptor_set, tex_ds],
-                                &[],
-                            );
-                        }
-
-                        // 推push constants
-                        self.device.cmd_push_constants(
-                            cmd_buffer,
-                            self.game_pipeline_layout,
-                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                            0,
-                            bytemuck::cast_slice(&[push_data]),
-                        );
-
-                        // Primitive mesh使用cmd_draw（无index buffer）
-                        self.device.cmd_draw(
-                            cmd_buffer,
-                            range.vertex_count,
-                            1,
-                            range.vertex_offset,
-                            0,
-                        );
-
-                        // 如果选中，绘制outline
-                        if is_selected && ctx.mode == RenderMode::Editing {
-                            let outline_model = compute_scaled_model_matrix(&transform, 1.05);
-                            let outline_push_data = build_push_constant(
-                                outline_model,
-                                [1.0, 0.5, 0.0],
-                                true,
-                                viewport_w,
-                                viewport_h,
-                                camera_pos,
-                                camera_yaw,
-                                camera_pitch,
-                                false,
-                                0.3,
-                                0.15,
-                                32.0,
-                            );
-
-                            self.device.cmd_bind_pipeline(
-                                cmd_buffer,
-                                vk::PipelineBindPoint::GRAPHICS,
-                                self.outline_pipeline,
-                            );
-
-                            self.device.cmd_push_constants(
-                                cmd_buffer,
-                                self.game_pipeline_layout,
-                                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                0,
-                                bytemuck::cast_slice(&[outline_push_data]),
-                            );
-
-                            // outline也用cmd_draw（primitive mesh无index buffer）
-                            self.device.cmd_draw(
-                                cmd_buffer,
-                                range.vertex_count,
-                                1,
-                                range.vertex_offset,
-                                0,
-                            );
-                        }
-                    }
-                }
-            }
+            self.device.cmd_bind_vertex_buffers(cmd_buffer, 0, &[self.game_mesh_buffer], &[0]);
+            self.draw_scene(cmd_buffer, ctx);
 
             // 6.5 3D Gizmo 轴线（game pipeline + 交叉薄四边形，normal 决定轴颜色）
             if ctx.gizmo_visible {
@@ -1070,39 +721,28 @@ impl RenderPipeline for RasterPipeline {
     /// 9. 返回FXAA处理后的RenderPassOutput
     fn post_process(
         &mut self,
-        ctx: &RenderContext,
+        _ctx: &RenderContext,
         resources: &PipelineResources,
         input: &RenderPassOutput,
         cmd_buffer: vk::CommandBuffer,
     ) -> RenderPassOutput {
         let extent = input.extent;
 
-let fxaa_image = resources.fxaa_image
+        let fxaa_image = resources.fxaa_image
             .expect("RasterPipeline::post_process: fxaa_image未分配");
         let fxaa_framebuffer = resources.fxaa_framebuffer
             .expect("RasterPipeline::post_process: fxaa_framebuffer未分配");
         let fxaa_view = resources.fxaa_view
             .expect("RasterPipeline::post_process: fxaa_view未分配");
 
-        // 1. 转换FXAA output image到COLOR_ATTACHMENT_OPTIMAL layout
-        // 第一帧: UNDEFINED → COLOR_ATTACHMENT_OPTIMAL
-        // 后续帧: SHADER_READ_ONLY_OPTIMAL → COLOR_ATTACHMENT_OPTIMAL
-        let fxaa_old_layout = if ctx.frame_index == 0 {
-            vk::ImageLayout::UNDEFINED
-        } else {
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-        };
-        let fxaa_src_stage = if ctx.frame_index == 0 {
-            vk::PipelineStageFlags::TOP_OF_PIPE
-        } else {
-            vk::PipelineStageFlags::FRAGMENT_SHADER
-        };
+        // 全屏覆盖无需加载旧内容。切换管线与重建纹理后不依赖全局帧号推断布局。
+        let fxaa_src_stage = vk::PipelineStageFlags::FRAGMENT_SHADER;
         let fxaa_barrier = vk::ImageMemoryBarrier {
-            old_layout: fxaa_old_layout,
+            old_layout: vk::ImageLayout::UNDEFINED,
             new_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             src_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
             dst_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
-image: fxaa_image,
+            image: fxaa_image,
             subresource_range: vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
@@ -1110,11 +750,7 @@ image: fxaa_image,
                 base_array_layer: 0,
                 layer_count: 1,
             },
-            src_access_mask: if ctx.frame_index == 0 {
-                vk::AccessFlags::empty()
-            } else {
-                vk::AccessFlags::SHADER_READ
-            },
+            src_access_mask: vk::AccessFlags::empty(),
             dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
             ..Default::default()
         };

@@ -118,11 +118,6 @@ _bindScriptClickCallback = OnBindScriptClick;
             _tabSelectCallback = OnTabSelect;
             _treeNodeToggleCallback = OnTreeNodeToggle;
             
-            // SplitView ratio change callbacks (static fields to prevent GC)
-            _outerSplitViewRatioCallback = OnOuterSplitViewRatioChange;
-            _leftCenterSplitViewRatioCallback = OnLeftCenterSplitViewRatioChange;
-            _innerHorizontalSplitViewRatioCallback = OnInnerHorizontalSplitViewRatioChange;
-            
             _fileMenuClickCallback = OnFileMenuClick;
             _openMenuClickCallback = OnOpenMenuClick;
             _saveMenuClickCallback = OnSaveMenuClick;
@@ -175,7 +170,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             string autoTestEnv = Environment.GetEnvironmentVariable("HEZHOU_AUTOTEST");
             bool autoTestMode = autoTestEnv == "1"
                 || string.Equals(autoTestEnv, "true", StringComparison.OrdinalIgnoreCase);
-            if (autoTestMode)
+            if (autoTestMode || Environment.GetEnvironmentVariable("HEZHOU_SCREENSHOT") == "1")
             {
                 _currentDirectory = "scripts";
                 _workingDirectorySet = true;
@@ -250,6 +245,8 @@ _bindScriptClickCallback = OnBindScriptClick;
                 return;
             }
 
+            // 测试记录真实帧间隔，正常仿真使用与 FrameLoop 相同的步长上限。
+            deltaTime = Math.Min(deltaTime, 250f);
             RefreshConsoleIfOpen();
 
             // 0.3 Profiler：每 30 帧刷新面板（暂停时跳过）。
@@ -1055,22 +1052,19 @@ _bindScriptClickCallback = OnBindScriptClick;
             _pbrPanelBuilt = true;
 
             UI.CreateLabel(parent, RIGHT_PANEL_WIDTH - 40f, 20f, "PBR 材质（当前实体）:");
-            BuildPbrRow(parent, "Albedo", new int[] { 0, 1, 2, 3 }, 70f);
-            BuildPbrRow(parent, "M / R", new int[] { 4, 5 }, 100f);
-            BuildPbrRow(parent, "N / AO", new int[] { 6, 7 }, 100f);
-            BuildPbrRow(parent, "Emissive", new int[] { 8, 9, 10 }, 60f);
-            BuildPbrRow(parent, "强度 / 纹理", new int[] { 11 }, 70f);
-
-            ulong textureRow = UI.CreateHStack(parent, 4f);
-            UI.CreateLabel(textureRow, 60f, 22f, "Tex");
-            _pbrFieldIds[12] = UI.CreateInputField(textureRow, 300f, 22f);
+            BuildPbrRow(parent, "Albedo RGB", 0, PropertyKind.Float3);
+            BuildPbrRow(parent, "Alpha", 3, PropertyKind.Float);
+            BuildPbrRow(parent, "Metallic", 4, PropertyKind.Float);
+            BuildPbrRow(parent, "Roughness", 5, PropertyKind.Float);
+            BuildPbrRow(parent, "Normal scale", 6, PropertyKind.Float);
+            BuildPbrRow(parent, "AO", 7, PropertyKind.Float);
+            BuildPbrRow(parent, "Emissive RGB", 8, PropertyKind.Float3);
+            BuildPbrRow(parent, "自发光强度", 11, PropertyKind.Float);
+            BuildPbrRow(parent, "纹理", 12, PropertyKind.String);
             UI.InputFieldSetPlaceholder(_pbrFieldIds[12], "assets/tex/albedo.png（可空）");
-            UI.InputFieldSetOnChange(_pbrFieldIds[12], _pbrFieldChangeCallback);
-            _pbrFieldMap[_pbrFieldIds[12]] = 12;
 
-            ulong statusRow = UI.CreateHStack(parent, 6f);
-            _pbrStatusLabelId = UI.CreateLabel(statusRow, 300f, 22f, "PBR: 选择实体后编辑");
-            _pbrClearButtonId = UI.CreateButton(statusRow, 100f, 24f, "清除材质");
+            _pbrStatusLabelId = UI.CreateLabel(parent, RIGHT_PANEL_WIDTH - 40f, 22f, "PBR: 选择实体后编辑");
+            _pbrClearButtonId = UI.CreateButton(parent, 100f, 24f, "清除材质");
             UI.SetOnClick(_pbrClearButtonId, _pbrClearCallback);
             UI.ThemeSetBackground(_pbrClearButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_pbrClearButtonId, ThemeRole.TextPrimary);
@@ -1078,16 +1072,17 @@ _bindScriptClickCallback = OnBindScriptClick;
             ResetPbrFields();
         }
 
-        private static void BuildPbrRow(ulong parent, string label, int[] fields, float fieldWidth)
+        private static void BuildPbrRow(ulong parent, string label, int firstField, PropertyKind kind)
         {
-            ulong row = UI.CreateHStack(parent, 4f);
-            UI.CreateLabel(row, 100f, 22f, label);
-            for (int i = 0; i < fields.Length; i++)
+            ulong row = UI.InspectorRow(parent, label, (uint)kind, false);
+            uint count = UI.WidgetGetChildCount(row);
+            for (uint i = 1; i < count; i++)
             {
-                ulong input = UI.CreateInputField(row, fieldWidth, 22f);
+                int field = firstField + (int)i - 1;
+                ulong input = UI.WidgetGetChildId(row, i);
                 UI.InputFieldSetOnChange(input, _pbrFieldChangeCallback);
-                _pbrFieldIds[fields[i]] = input;
-                _pbrFieldMap[input] = fields[i];
+                _pbrFieldIds[field] = input;
+                _pbrFieldMap[input] = field;
             }
         }
 
@@ -2583,8 +2578,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             _scriptRowIds.Clear();
             _scriptPropertyWidgetIds.Clear();
             _scriptPropertyInfoMap.Clear();
-            _scriptPropertySliderCallbacks.Clear();
-            _scriptPropertyInputCallbacks.Clear();
+            _prevScriptPropertyValues.Clear();
             _scriptMinMaxInitialToMainWidgetMap.Clear();
             _lastPropertiesEntityId = 0;
             _lastScriptBindingCount = -1;

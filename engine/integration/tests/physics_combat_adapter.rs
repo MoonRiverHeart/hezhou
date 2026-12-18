@@ -273,24 +273,15 @@ fn fixed_timestep_is_frame_rate_independent() {
         let mut motor =
             CharacterMotor::with_position(MotorConfig::default(), Vec3::new(0.0, 1.5, 0.0));
         let input = MotorInput::with_direction(Vec3::new(1.0, 0.0, 0.0));
-        let fixed_dt = adapter.timestep().step();
         let frame_dt = 1.0 / fps;
         let frames = (total_seconds * fps).round() as u32;
         let mut steps_total = 0;
         for _ in 0..frames {
-            let result = {
-                // 固定步数由 FixedTimestep 决定；每步跑一次 gameplay motor。
-                let steps = adapter.advance(frame_dt).steps;
-                for _ in 0..steps {
-                    let output = {
-                        let query = adapter.character_query_for(player);
-                        motor.step(fixed_dt, &input, &query)
-                    };
-                    adapter.sync_character_transform(player, output.position);
-                }
-                steps
-            };
-            steps_total += result;
+            let result = adapter.advance_with(frame_dt, |physics, dt| {
+                let output = motor.step(dt, &input, &physics.character_query_for(player));
+                assert!(physics.sync_character_transform(player, output.position));
+            });
+            steps_total += result.steps;
         }
         let prop_position = hezhou_gameplay::from_core_vec3(
             *adapter
@@ -427,4 +418,23 @@ fn combatant_body_mapping_roundtrip_and_filters() {
     assert!(!adapter.character_filter().includes_sensors());
     adapter.set_character_layer_mask(layers::WORLD);
     assert_eq!(adapter.character_filter().layer_mask(), layers::WORLD);
+}
+
+#[test]
+fn each_substep_observes_the_previous_physics_result_and_no_more() {
+    let mut adapter = PhysicsCombatAdapter::new();
+    let body = adapter.spawn_dynamic_box(Vec3::new(0.0, 10.0, 0.0), Vec3::ONE);
+    let dt = adapter.timestep().step();
+    let mut samples = Vec::new();
+    let first = adapter.advance_with(dt * 0.5, |_, _| unreachable!());
+    assert!(first.is_empty());
+    let frame = adapter.advance_with(dt * 2.5, |physics, step| {
+        assert_eq!(step, dt);
+        samples.push(physics.world().get_body(body).unwrap().position().y);
+    });
+    assert_eq!(samples.len(), 3);
+    assert_eq!(frame.steps, 3);
+    assert_eq!(samples[0], 10.0);
+    assert!(samples[1] < samples[0] && samples[2] < samples[1]);
+    assert!(adapter.world().get_body(body).unwrap().position().y < samples[2]);
 }

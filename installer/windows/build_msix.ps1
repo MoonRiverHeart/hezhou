@@ -29,6 +29,7 @@ Copy-Item (Join-Path $Engine "target\release\mono_editor_demo.exe") $App
 Copy-Item (Join-Path $Engine "target\release\hezhou_launcher.exe") $App
 $scriptsStage = Join-Path $App "scripts"; New-Item -ItemType Directory -Force $scriptsStage | Out-Null
 Copy-Item (Join-Path $Engine "scripts\*.cs") $scriptsStage
+Copy-Item (Join-Path $Engine "scripts\editor-sources.rsp") $scriptsStage
 $dll = Join-Path $Engine "scripts\bin\Mono\EditorScript.dll"
 if (Test-Path $dll) { New-Item -ItemType Directory -Force (Join-Path $scriptsStage "bin\Mono") | Out-Null; Copy-Item $dll (Join-Path $scriptsStage "bin\Mono\EditorScript.dll") }
 Copy-Item (Join-Path $Engine "assets") (Join-Path $App "assets") -Recurse

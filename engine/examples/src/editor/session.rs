@@ -1,0 +1,199 @@
+//! 一次编辑器会话拥有窗口、脚本及所有传给托管代码的句柄。
+//! 在卸载 Mono 前停止服务并撤下回调，最后释放句柄和窗口。
+use super::{automation::Mode, dfx_init::Diagnostics, *};
+use hezhou_core::frame::{Control, Frame, FrameLoop, Stage};
+use hezhou_ui::{EventDispatcher, WidgetTree};
+use parking_lot::Mutex;
+use std::sync::Arc;
+
+struct Session {
+    renderer: Box<UIVulkanRenderer>,
+    executor: MonoUIExecutor,
+    ffi: Arc<FfiContext>,
+    tree: Box<Arc<Mutex<WidgetTree>>>,
+    _events: Box<Arc<Mutex<EventDispatcher>>>,
+    _script_log: Box<DfxSystem>,
+    #[cfg(feature = "mcp")]
+    mcp: Option<tokio::runtime::Runtime>,
+    #[cfg(feature = "mcp")]
+    mcp_scene: Option<*mut hezhou_core::Scene>,
+}
+
+pub(super) fn initialize(executor: &MonoUIExecutor, ffi: &FfiContext) -> Result<(), String> {
+    executor
+        .call_static_with_ptr_namespace(
+            "Hezhou",
+            "EditorScript",
+            "Initialize",
+            std::ptr::from_ref(ffi) as usize,
+        )
+        .map_err(|e| format!("初始化编辑器脚本失败 {e:?}"))
+}
+
+impl Session {
+    fn start(log_path: &str) -> Result<Self, String> {
+        if !hot_reload::compile_editor_script() {
+            return Err("编辑器脚本编译失败".into());
+        }
+        let mut renderer = Box::new(
+            UIVulkanRenderer::new(1280, 720, "Hezhou Game Editor")
+                .map_err(|e| format!("创建窗口失败 {e}"))?,
+        );
+        renderer.setup_ui_for_script();
+        let (width, height) = renderer.get_extent();
+        ui_ffi::ui_set_screen_size(width as f32, height as f32);
+        ui_ffi::ui_set_content_scale(renderer.get_content_scale());
+        renderer.enable_pipeline_system();
+
+        let ui = renderer.get_ui_system();
+        let mut tree = Box::new(ui.lock().get_widget_tree());
+        let mut events = Box::new(ui.lock().get_event_dispatcher());
+        let mut log = Box::new(DfxSystem::new());
+        let path = std::ffi::CString::new(log_path).map_err(|e| e.to_string())?;
+        dfx_set_log_level(&mut *log, 2);
+        dfx_enable_file_output(&mut *log, path.as_ptr());
+        let ffi = Arc::new(bindings::build(
+            std::ptr::from_mut(&mut *tree).cast(),
+            &mut *events,
+            std::ptr::from_mut(&mut *log).cast(),
+        ));
+        let executor = MonoUIExecutor::new("scripts/bin/Mono/EditorScript.dll")
+            .map_err(|e| format!("加载脚本失败 {e:?}"))?;
+
+        // FFI 注册只在主线程生效。Box 保证窗口和两个 Arc 句柄在会话移动时地址稳定。
+        RENDERER.set(Some(std::ptr::from_mut(&mut *renderer)));
+        let session = Self {
+            renderer,
+            executor,
+            ffi,
+            tree,
+            _events: events,
+            _script_log: log,
+            #[cfg(feature = "mcp")]
+            mcp: None,
+            #[cfg(feature = "mcp")]
+            mcp_scene: None,
+        };
+        audio_asset_ffi::startup_init();
+        prefab_scene_player_ffi::startup_init();
+        initialize(&session.executor, &session.ffi)?;
+        Ok(session)
+    }
+
+    fn stage(&mut self, mode: &Mode, stage: Stage, frame: Frame) -> Result<Control, String> {
+        let delta_ms = frame.delta.as_secs_f32() * 1000.;
+        match stage {
+            Stage::Input => {
+                self.renderer.process_events();
+                if self.renderer.should_close() {
+                    return match mode {
+                        Mode::Interactive => Ok(Control::Exit),
+                        _ => Err("自动化结束前窗口已关闭".into()),
+                    };
+                }
+            }
+            Stage::Update => {
+                if HOT_RELOAD_REQUESTED.swap(false, Ordering::AcqRel) {
+                    hot_reload::reload(&mut self.executor, &self.ffi)?;
+                    return Ok(Control::Skip);
+                }
+                audio_asset_ffi::tick(frame.delta.as_secs_f32());
+                ui_ffi::ui_trigger_update(frame.wall_delta.as_secs_f32() * 1000.);
+            }
+            Stage::Prepare => {
+                #[cfg(feature = "mcp")]
+                {
+                    let scene = scene_ffi_impl::current();
+                    if scene != self.mcp_scene {
+                        if let Some(runtime) = self.mcp.take() {
+                            runtime.shutdown_timeout(Duration::from_secs(1));
+                        }
+                        self.mcp_scene = scene;
+                        self.mcp =
+                            scene.and_then(|ptr| mcp_init::start_mcp_server(ptr, self.ffi.clone()));
+                    }
+                    if let Some(runtime) = &self.mcp {
+                        runtime.block_on(tokio::task::yield_now());
+                    }
+                }
+                if let Some(scene) = scene_ffi_impl::current() {
+                    self.renderer.sync_scene_materials(unsafe { &*scene });
+                }
+            }
+            Stage::Draw => {
+                dfx_trace_begin!("DrawFrame", "render");
+                let draw = self.renderer.draw_prepared_frame(delta_ms);
+                dfx_trace_end!("DrawFrame", "render");
+                if !draw? {
+                    return match mode {
+                        Mode::Interactive => Ok(Control::Exit),
+                        _ => Err("渲染提前终止".into()),
+                    };
+                }
+            }
+            Stage::AfterDraw => {
+                if mode.ready(frame.elapsed)? {
+                    if let Mode::Capture { output, .. } = mode {
+                        self.renderer.capture_screenshot(output)?;
+                    }
+                    return Ok(Control::Exit);
+                }
+                if self.renderer.is_p_pressed() {
+                    self.renderer.consume_p_press();
+                    let _ = std::fs::create_dir_all("screenshots");
+                    let path = format!(
+                        "screenshots/preview_{}.png",
+                        chrono::Local::now().format("%Y%m%d_%H%M%S")
+                    );
+                    if let Err(error) = self.renderer.capture_preview_screenshot(&path) {
+                        dfx_error!("Screenshot", "{}", error);
+                    }
+                }
+            }
+        }
+        Ok(Control::Continue)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        #[cfg(feature = "mcp")]
+        if let Some(runtime) = self.mcp.take() {
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
+        ui_ffi::ui_clear_widget_tree(&mut *self.tree);
+        HOT_RELOAD_COMPLETE_CALLBACK.set(None);
+        self.executor.shutdown();
+        scene_ffi_impl::close_all();
+        RENDERER.set(None);
+        audio_asset_ffi::shutdown_all();
+        #[cfg(target_os = "linux")]
+        self.renderer.cleanup();
+    }
+}
+
+pub(super) fn run(dfx: Diagnostics, log_path: &str, start: Instant) -> Result<(), String> {
+    let mode = Mode::from_args()?;
+    dfx_trace_begin!("Startup", "editor");
+    let session = Session::start(log_path);
+    dfx_trace_end!("Startup", "editor");
+    let mut session = session?;
+    profiler_ffi::set_startup_ms(start.elapsed().as_secs_f64() * 1000.);
+    let mut clock = FrameLoop::new(Instant::now());
+    let mut last_trace = Instant::now();
+    loop {
+        let begin = Instant::now();
+        dfx_trace_begin!("Frame", "render");
+        dfx.lock().get_perf_monitor().lock().begin_frame();
+        let outcome = clock.step(begin, |stage, frame| session.stage(&mode, stage, frame));
+        dfx_trace_end!("Frame", "render");
+        dfx_init::finish_frame(&dfx, begin);
+        if outcome? == Control::Exit {
+            return Ok(());
+        }
+        if last_trace.elapsed() >= Duration::from_secs(10) {
+            dfx_init::save_trace(&dfx, true);
+            last_trace = Instant::now();
+        }
+    }
+}

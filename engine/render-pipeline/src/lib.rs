@@ -19,6 +19,7 @@ pub mod pipeline;
 pub mod context;
 pub mod resource;
 pub mod registry;
+pub mod scene_draw;
 pub mod bvh;
 pub mod raster_pipeline;
 pub mod raytrace_pipeline;

@@ -238,15 +238,19 @@ impl PipelineRegistry {
         // 2. record — GPU侧命令录制（resources只读）
         let pass_output = pipeline.record(ctx, &self.active_resources, cmd_buffer);
 
-        // 3. post_process — 后处理
-        let processed_output = pipeline.post_process(ctx, &self.active_resources, &pass_output, cmd_buffer);
+        self.composite_frame(ctx, &pass_output, cmd_buffer)
+    }
 
-        // 4. composite — UI合成
-        let ds = pipeline.composite(ctx, &processed_output, cmd_buffer);
-
-        // composite必须返回descriptor set（否则UI preview无法采样渲染结果）
-        let ds = ds.expect("composite必须返回descriptor set用于UI preview采样");
-
+    /// 外部通道（如 PBR）和注册的光栅化管线共用后处理、预览与截图输出。
+    pub fn composite_frame(
+        &mut self,
+        ctx: &RenderContext,
+        pass_output: &RenderPassOutput,
+        cmd_buffer: vk::CommandBuffer,
+    ) -> Option<(vk::DescriptorSet, RenderPassOutput)> {
+        let pipeline = self.pipelines.get_mut(&self.active_pipeline)?;
+        let processed_output = pipeline.post_process(ctx, &self.active_resources, pass_output, cmd_buffer);
+        let ds = pipeline.composite(ctx, &processed_output, cmd_buffer)?;
         Some((ds, processed_output))
     }
 }

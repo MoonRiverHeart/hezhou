@@ -589,8 +589,7 @@ pub enum HostOutcome {
 
 ### 6.6 可选窗口渲染 host（`feature = "window-host"`）
 
-默认构建**不编译** `hezhou-core`/`hezhou-rhi-vulkan`/`hezhou-platform` 依赖，二进制与
-依赖面保持最小；需要真实窗口渲染时显式开启 feature：
+默认构建使用 `hezhou-core` 加载场景。启用 `window-host` 后额外编译 `hezhou-rhi-vulkan` 和 `hezhou-platform`。
 
 ```bash
 # 编译（默认不发版；`hezhou-platform` 作为窗口/输入契约依赖，GLFW 窗口由
@@ -600,7 +599,7 @@ cargo build -p hezhou-player --features window-host --release
 # 若 shell 未初始化 VS 环境，CMake/MSBuild 会失败（本机 debug feature 构建/运行已验证，
 # release 需在 CI 或 Developer PowerShell 中构建）。
 
-# 真实窗口 host（默认固定 120 帧；可用环境变量覆盖帧数）
+# 默认运行到关闭窗口。示例限制为 30 帧。
 HEZHOU_PLAYER_WINDOW_FRAMES=30 \
   hezhou-player --run --host window --manifest <pkg>/manifest.json --log-dir <logs>
 
@@ -619,7 +618,10 @@ hezhou-player --run --host headless --manifest <pkg>/manifest.json
   ultra 本轮映射 high）以激活 PBR draw path；
 - 若 imported bundle 含真实蒙皮资产（§6.4）：`upload_skinned_mesh` + 每帧
   `upload_skin_palette`，日志输出实体/网格/关节/动画统计；无蒙皮/失败 WARN 回退；
-- 跑固定帧数（`HEZHOU_PLAYER_WINDOW_FRAMES`，默认 120，上限 100000）或用户关闭窗口；
+- 与编辑器共用 `hezhou_core::frame::FrameLoop`，每帧采样一次时间。先处理输入并检查窗口关闭，再更新 C# 脚本、
+  角色、音频、场景 ECS 和动画，上传当前姿态并设置相机，最后通过 `draw_prepared_frame` 提交绘制和记录统计。
+  仿真步长最多 250 ms，耗时统计使用真实时间。
+- `HEZHOU_PLAYER_WINDOW_FRAMES` 默认为 0，表示持续运行到用户关闭窗口。正数限制绘制帧数，上限 100000。
 - 每 30 帧/结束时写 `player.log`（窗口尺寸、起始场景实体数/来源、帧数、耗时），返回
   `HostOutcome::Running { frames }` → 进程退出码 0；
 - 窗口/Vulkan/GPU 不可用、渲染 panic 都转为可读 `HostError`（运行时退出码 2 +
@@ -653,13 +655,10 @@ PBR draw path 激活：true；质量摘要：quality=low shading=PBR ...；已�
 
 **已知限制**：
 
-- 本 host 结束时不调用 `UIVulkanRenderer::cleanup()`：当前该函数在"仅渲染起始场景"
-  路径下会触发 Windows 堆损坏（`0xC0000374`）；窗口 host 是一次性运行、返回后进程
-  即将退出，由操作系统回收 Vulkan/GLFW 资源。上游修复后应恢复显式 cleanup。
-- Esc 退出尚未接线：`process_events` 把按键交给 UI input handler，未暴露给 host；
-  当前用固定帧数或窗口关闭（`draw_frame` 返回 false）退出（见 TODO）。
-- 蒙皮消费只覆盖第一个 mesh/primitive/clip、无材质/纹理、无状态机/混合
-  （见 §6.4 限制）；C# `Initialize()`、Gameplay/Animation/Physics 运行时数据仍留待后续 host。
+- Linux 在退出或帧错误时调用 `UIVulkanRenderer::cleanup()`。Windows 独立 Player 曾在清理时出现堆损坏
+  （`0xC0000374`），需要实机复测。目前该平台仍由进程退出回收 Vulkan 资源。
+- 使用窗口关闭按钮或固定帧数退出。Player 未绑定 Esc。
+- 默认选择第一份带蒙皮数据的网格。状态图创建失败时，按当前动画片段采样。
 
 ### 6.7 可选 C# 游戏逻辑入口（`feature = "mono-host"`）
 
@@ -694,8 +693,7 @@ script.shutdown();                                           // C# Shutdown + Mo
 - **加载**：`manifest.scripts` 中第一个 `.dll`，路径 `<root>/scripts/<name>`；
   无 `.dll`/文件缺失/路径非法/assembly 加载失败/Initialize 失败 → WARN 并继续
   纯 Rust 渲染（窗口不阻塞、不 panic；所有 Mono 调用 `catch_unwind`）。
-- **每帧**：渲染帧循环中调用 `Update(dt)`（`dt` 为上一帧到当前帧的秒数）；
-  调用失败 → WARN、停止 C# 调用并继续纯 Rust 渲染。
+- **每帧** 在采集输入后调用 `Update(dt)`，与音频和动画共用以秒计的仿真步长。调用失败后记录警告，关闭脚本并继续纯 Rust 渲染。
 - **结束**：`Shutdown()` + `ScriptManager::shutdown()`，日志输出
   `mono-host：Shutdown 完成（Initialize 1 次，Update N 次，Shutdown 1 次，错误 0 次，DLL …）；C# Shutdown 后 Scene 实体 N`。
 - **依赖/构建**：feature 依赖 `hezhou-scripting`（Mono JIT，`wrapped_mono`）；

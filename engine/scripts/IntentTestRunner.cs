@@ -2,101 +2,122 @@ using System;
 
 namespace Hezhou
 {
-    /// <summary>
-    /// 意图级功能测试：把用户意图（新建场景/创建实体/选择/删除/运行暂停）
-    /// 翻译为可重复的编辑器操作，并复用 UITestRunner 的报告与错误采集。
-    ///
-    /// AI 新增意图时，优先在 RunAll() 中增加一个语义化 case；
-    /// 每个 case 只通过 EditorScript.Test* 钩子操作，不依赖具体 widget id。
-    /// </summary>
+    // 同一编辑器动作同时服务即时断言和延迟截图。
+    internal static class EditorTestActions
+    {
+        public static ulong NewSelectedCube()
+        {
+            EditorScript.TestNewScene();
+            ulong cube = EditorScript.TestCreateMeshEntity(0);
+            TestCheck.Require(cube != 0 && EditorScript.TestSelectEntity(cube), "创建或选择 Cube 失败");
+            return cube;
+        }
+
+        public static ulong BindRotation()
+        {
+            ulong cube = NewSelectedCube();
+            EditorScript.TestSetPropertyTab(3);
+            EditorScript.TestSelectScript("RotationScript.cs");
+            EditorScript.TestClickBindButton();
+            return cube;
+        }
+
+        public static void DragChild(out ulong parent, out ulong child)
+        {
+            EditorScript.TestNewScene();
+            parent = EditorScript.TestCreateMeshEntity(0);
+            child = EditorScript.TestCreateMeshEntity(0);
+            TestCheck.Require(parent != 0 && child != 0, "创建父子实体失败");
+            EditorScript.TestHierarchyDrop(child, parent);
+            TestCheck.Equal(parent, EditorScript.TestGetParent(child), "层级拖拽未挂载子实体");
+        }
+
+        public static void SelectRange(bool spread)
+        {
+            EditorScript.TestNewScene();
+            ulong a = EditorScript.TestCreateMeshEntity(0);
+            ulong b = EditorScript.TestCreateMeshEntity(0);
+            ulong c = EditorScript.TestCreateMeshEntity(0);
+            if (spread)
+            {
+                EditorScript.TestSetPosition(a, -2f, 0.5f, 0f);
+                EditorScript.TestSetPosition(b, 0f, 0.5f, 0f);
+                EditorScript.TestSetPosition(c, 2f, 0.5f, 0f);
+            }
+            EditorScript.TestSelectEntity(a);
+            EditorScript.TestShiftRangeSelect(a, c);
+            TestCheck.Equal(3, EditorScript.TestGetSelectedCount(), "范围选择数量");
+        }
+    }
+
     public static class IntentTestRunner
     {
         public static void RunAll()
         {
-            RunCase("intent.new_scene_defaults", NewSceneDefaults);
-            RunCase("intent.create_select_delete_entity", CreateSelectDeleteEntity);
-            RunCase("intent.parent_child_hierarchy", ParentChildHierarchy);
-            RunCase("intent.undo_redo_property", UndoRedoProperty);
-            RunCase("intent.multi_select_batch", MultiSelectBatch);
-            RunCase("intent.bind_rotation_script", BindRotationScript);
-            RunCase("intent.icon_system", IconSystem);
-            RunCase("intent.shift_range_select", ShiftRangeSelect);
-            RunCase("intent.command_palette", CommandPalette);
-            RunCase("intent.console_source_location", ConsoleSourceLocation);
-            RunCase("intent.hierarchy_drag", HierarchyDrag);
-            RunCase("intent.material_browser", MaterialBrowser);
-            RunCase("intent.gizmo_translate", GizmoTranslate);
-            RunCase("intent.material_assign", MaterialAssign);
-            RunCase("intent.gizmo_scale", GizmoScale);
-            RunCase("intent.tab_reorder", TabReorder);
-            RunCase("intent.dock_collapse", DockCollapse);
-            RunCase("intent.floating_panel", FloatingPanel);
-            RunCase("intent.floating_move", FloatingMove);
-            RunCase("intent.texture_browser", TextureBrowser);
-            RunCase("intent.texture_dock", TextureDock);
-            RunCase("intent.texture_bmp", TextureBmp);
-            RunCase("intent.texture_drag_dock", TextureDragDock);
-            RunCase("intent.texture_png", TexturePng);
-            RunCase("intent.console_open_close", ConsoleOpenClose);
-            RunCase("intent.running_paused_editing", RunningPausedEditing);
-        }
+            var plan = new UITestPlan();
+            plan.Add("intent.new_scene_defaults", NewSceneDefaults);
+            plan.Add("intent.create_select_delete_entity", CreateSelectDeleteEntity);
+            plan.Add("intent.parent_child_hierarchy", ParentChildHierarchy);
+            plan.Add("intent.undo_redo_property", UndoRedoProperty);
+            plan.Add("intent.multi_select_batch", MultiSelectBatch);
+            plan.Add("intent.bind_rotation_script", BindRotationScript);
+            plan.Add("intent.icon_system", IconSystem);
+            plan.Add("intent.shift_range_select", ShiftRangeSelect);
+            plan.Add("intent.command_palette", CommandPalette);
+            plan.Add("intent.console_source_location", ConsoleSourceLocation);
+            plan.Add("intent.hierarchy_drag", HierarchyDrag);
+            plan.Add("intent.material_browser", MaterialBrowser);
+            plan.Add("intent.gizmo_translate", GizmoTranslate);
+            plan.Add("intent.material_assign", MaterialAssign);
+            plan.Add("intent.gizmo_scale", GizmoScale);
+            plan.Add("intent.tab_reorder", TabReorder);
+            plan.Add("intent.dock_collapse", DockCollapse);
+            plan.Add("intent.floating_panel", FloatingPanel);
+            plan.Add("intent.floating_move", FloatingMove);
+            plan.Add("intent.texture_browser", TextureBrowser);
+            plan.Add("intent.texture_dock", TextureDock);
+            plan.Add("intent.texture_bmp", TextureBmp);
+            plan.Add("intent.texture_drag_dock", TextureDragDock);
+            plan.Add("intent.texture_png", TexturePng);
+            plan.Add("intent.console_open_close", ConsoleOpenClose);
+            plan.Add("intent.running_paused_editing", RunningPausedEditing);
+            WidgetTestCases.Register(plan);
 
-        private static void RunCase(string name, Func<string> body)
-        {
-            try
-            {
-                string detail = body();
-                UITestRunner.RecordIntentStep(name, true, detail);
-            }
-            catch (Exception ex)
-            {
-                UITestRunner.RecordIntentStep(name, false, ex.Message);
-            }
+            for (int i = 0; i < plan.Count; i++)
+                UITestRunner.RecordCase(plan[i].Execute());
         }
 
         private static string NewSceneDefaults()
         {
             EditorScript.TestNewScene();
             int count = EditorScript.TestGetEntityCount();
-            if (count != 3)
+            TestCheck.Equal(3, count, "默认实体数量");
+            TestCheck.Equal(0, EditorScript.TestGetGameState(), "new scene should be in Editing state");
+            TestCheck.Require(!EditorScript.TestProjectScriptsExpanded(), "项目脚本组应默认折叠");
+            try
             {
-                throw new Exception("expected 3 default entities, actual=" + count);
+                EditorScript.TestSetProjectSearch("RotationScript.cs");
+                TestCheck.Require(EditorScript.TestProjectScriptsExpanded(), "搜索匹配脚本应展开脚本组");
             }
-            if (EditorScript.TestGetGameState() != 0)
+            finally
             {
-                throw new Exception("new scene should be in Editing state");
+                EditorScript.TestSetProjectSearch("");
             }
-            return "entities=3, state=Editing";
+            TestCheck.Require(!EditorScript.TestProjectScriptsExpanded(), "搜索结束后未恢复折叠状态");
+            return "entities=3, state=Editing, script search restored";
         }
 
         private static string CreateSelectDeleteEntity()
         {
             int before = EditorScript.TestGetEntityCount();
             ulong entityId = EditorScript.TestCreateMeshEntity(0);
-            if (entityId == 0)
-            {
-                throw new Exception("CreateMeshEntity returned 0");
-            }
-            if (EditorScript.TestGetEntityCount() != before + 1)
-            {
-                throw new Exception("entity count did not increase");
-            }
-            if (!EditorScript.TestSelectEntity(entityId))
-            {
-                throw new Exception("entity selection failed");
-            }
-            if (EditorScript.TestGetSelectedEntityId() != entityId)
-            {
-                throw new Exception("selected id mismatch");
-            }
-            if (!EditorScript.TestDeleteSelectedEntity())
-            {
-                throw new Exception("delete selected entity failed");
-            }
-            if (EditorScript.TestGetEntityCount() != before)
-            {
-                throw new Exception("delete did not restore entity count");
-            }
+            TestCheck.Require(entityId != 0, "CreateMeshEntity returned 0");
+            TestCheck.Equal(before + 1, EditorScript.TestGetEntityCount(), "entity count did not increase");
+            TestCheck.Require(EditorScript.TestSelectSceneTabEntity(entityId), "场景页实体未同步到项目树");
+            TestCheck.Require(EditorScript.TestSelectEntity(entityId), "entity selection failed");
+            TestCheck.Equal(entityId, EditorScript.TestGetSelectedEntityId(), "selected id mismatch");
+            TestCheck.Require(EditorScript.TestDeleteSelectedEntity(), "delete selected entity failed");
+            TestCheck.Equal(before, EditorScript.TestGetEntityCount(), "delete did not restore entity count");
             return "created, selected and deleted entity " + entityId;
         }
 
@@ -105,67 +126,34 @@ namespace Hezhou
             EditorScript.TestNewScene();
             ulong parent = EditorScript.TestCreateMeshEntity(0);
             ulong child = EditorScript.TestCreateMeshEntity(0);
-            if (parent == 0 || child == 0)
-            {
-                throw new Exception("failed to create parent/child entities");
-            }
+            TestCheck.Require(parent != 0 && child != 0, "failed to create parent/child entities");
 
-            if (!EditorScript.TestSetParent(child, parent))
-            {
-                throw new Exception("failed to set parent");
-            }
-            if (EditorScript.TestGetParent(child) != parent)
-            {
-                throw new Exception("parent id mismatch");
-            }
-            if (EditorScript.TestGetChildCount(parent) != 1)
-            {
-                throw new Exception("child count mismatch");
-            }
+            TestCheck.Require(EditorScript.TestSetParent(child, parent), "failed to set parent");
+            TestCheck.Equal(parent, EditorScript.TestGetParent(child), "parent id mismatch");
+            TestCheck.Equal(1, EditorScript.TestGetChildCount(parent), "child count mismatch");
 
             // 自环/祖先环必须被拒绝。
-            if (EditorScript.TestSetParent(parent, child))
-            {
-                throw new Exception("cycle was accepted");
-            }
+            TestCheck.Require(!EditorScript.TestSetParent(parent, child), "cycle was accepted");
 
-            if (!EditorScript.TestSetParent(child, 0))
-            {
-                throw new Exception("failed to detach child");
-            }
+            TestCheck.Require(EditorScript.TestSetParent(child, 0), "failed to detach child");
             return "parent/child attached, cycle rejected, child detached";
         }
 
         private static string UndoRedoProperty()
         {
-            EditorScript.TestNewScene();
-            ulong entityId = EditorScript.TestCreateMeshEntity(0);
-            if (entityId == 0 || !EditorScript.TestSelectEntity(entityId))
-            {
-                throw new Exception("failed to create/select entity for undo test");
-            }
-
+            ulong entityId = EditorTestActions.NewSelectedCube();
             EditorScript.TestCaptureUndo();
-            if (!EditorScript.TestSetPosition(entityId, 7f, 8f, 9f))
-            {
-                throw new Exception("failed to set position");
-            }
+            TestCheck.Require(EditorScript.TestSetPosition(entityId, 7f, 8f, 9f), "failed to set position");
 
             EditorScript.TestUndo();
             float[] afterUndo = EditorScript.TestGetPosition(entityId);
-            if (Math.Abs(afterUndo[0] - 7f) < 0.001f)
-            {
-                throw new Exception("undo did not restore position");
-            }
+            TestCheck.Require(Math.Abs(afterUndo[0] - 7f) >= 0.001f, "undo did not restore position");
 
             EditorScript.TestRedo();
             float[] afterRedo = EditorScript.TestGetPosition(entityId);
-            if (Math.Abs(afterRedo[0] - 7f) > 0.001f
-                || Math.Abs(afterRedo[1] - 8f) > 0.001f
-                || Math.Abs(afterRedo[2] - 9f) > 0.001f)
-            {
-                throw new Exception("redo did not restore position");
-            }
+            TestCheck.Near(7f, afterRedo[0], "重做后位置 X");
+            TestCheck.Near(8f, afterRedo[1], "重做后位置 Y");
+            TestCheck.Near(9f, afterRedo[2], "重做后位置 Z");
 
             return "position 7,8,9 -> undo -> redo";
         }
@@ -175,41 +163,31 @@ namespace Hezhou
             EditorScript.TestNewScene();
             ulong first = EditorScript.TestCreateMeshEntity(0);
             ulong second = EditorScript.TestCreateMeshEntity(0);
-            if (first == 0 || second == 0)
-            {
-                throw new Exception("failed to create entities");
-            }
+            TestCheck.Require(first != 0 && second != 0, "failed to create entities");
 
             EditorScript.TestSelectEntity(first);
             EditorScript.TestToggleEntitySelection(second);
-            if (EditorScript.TestGetSelectionCount() != 2)
-            {
-                throw new Exception("multi-select count mismatch");
-            }
+            TestCheck.Equal(2, EditorScript.TestGetSelectionCount(), "multi-select count mismatch");
+            EditorScript.TestToggleEntitySelection(second);
+            TestCheck.Equal(1, EditorScript.TestGetSelectionCount(), "取消多选项后数量");
+            TestCheck.Equal(first, EditorScript.TestGetSelectedEntityId(), "取消主选项后未恢复上一个实体");
+            EditorScript.TestToggleEntitySelection(second);
 
             EditorScript.TestBatchSetPositionX(42f);
             float[] p1 = EditorScript.TestGetPosition(first);
             float[] p2 = EditorScript.TestGetPosition(second);
-            if (Math.Abs(p1[0] - 42f) > 0.001f || Math.Abs(p2[0] - 42f) > 0.001f)
-            {
-                throw new Exception("batch property edit did not apply to both entities");
-            }
+            TestCheck.Near(42f, p1[0], "批量修改实体 1 的 X");
+            TestCheck.Near(42f, p2[0], "批量修改实体 2 的 X");
 
             int beforeDelete = EditorScript.TestGetEntityCount();
-            if (!EditorScript.TestDeleteSelectedEntity())
-            {
-                throw new Exception("multi-select delete failed");
-            }
-            if (EditorScript.TestGetEntityCount() != beforeDelete - 2)
-            {
-                throw new Exception("multi-select delete did not remove both entities");
-            }
+            TestCheck.Require(EditorScript.TestDeleteSelectedEntity(), "multi-select delete failed");
+            TestCheck.Equal(beforeDelete - 2, EditorScript.TestGetEntityCount(), "multi-select delete did not remove both entities");
             return "2 entities selected, batch edit + multi-delete passed";
         }
 
         private static string TexturePng()
         {
-            if (!EditorScript.TestHasPngTexture()) throw new Exception("spectrum.png texture not loaded");
+            TestCheck.Require(EditorScript.TestHasPngTexture(), "spectrum.png texture not loaded");
             EditorScript.TestSelectAssetTab(2);
             return "png texture decoded and uploaded";
         }
@@ -217,15 +195,15 @@ namespace Hezhou
         private static string TextureDragDock()
         {
             EditorScript.TestDragTextureTabToRight();
-            if (!EditorScript.TestIsTextureDockedRight()) throw new Exception("drag dock right failed");
+            TestCheck.Require(EditorScript.TestIsTextureDockedRight(), "drag dock right failed");
             EditorScript.TestDragTextureTabBack();
-            if (EditorScript.TestIsTextureDockedRight()) throw new Exception("drag dock back failed");
+            TestCheck.Require(!EditorScript.TestIsTextureDockedRight(), "drag dock back failed");
             return "drag dock right/back";
         }
 
         private static string TextureBmp()
         {
-            if (!EditorScript.TestHasGradientTexture()) throw new Exception("gradient.bmp texture not loaded");
+            TestCheck.Require(EditorScript.TestHasGradientTexture(), "gradient.bmp texture not loaded");
             EditorScript.TestSelectAssetTab(2);
             return "bmp texture loaded";
         }
@@ -233,18 +211,18 @@ namespace Hezhou
         private static string TextureDock()
         {
             EditorScript.TestToggleTextureDock();
-            if (!EditorScript.TestIsTextureDockedRight()) throw new Exception("texture dock did not move right");
+            TestCheck.Require(EditorScript.TestIsTextureDockedRight(), "texture dock did not move right");
             EditorScript.TestToggleTextureDock();
-            if (EditorScript.TestIsTextureDockedRight()) throw new Exception("texture dock did not restore");
+            TestCheck.Require(!EditorScript.TestIsTextureDockedRight(), "texture dock did not restore");
             return "texture dock right/restore";
         }
 
         private static string TextureBrowser()
         {
             int count = EditorScript.TestTextureCount();
-            if (count <= 0) throw new Exception("texture library is empty");
+            TestCheck.Require(count > 0, "texture library is empty");
             EditorScript.TestSelectAssetTab(2);
-            if (EditorScript.TestGetAssetTab() != 2) throw new Exception("texture tab did not activate");
+            TestCheck.Equal(2UL, EditorScript.TestGetAssetTab(), "texture tab did not activate");
             return "textures=" + count;
         }
 
@@ -259,18 +237,18 @@ namespace Hezhou
         private static string FloatingPanel()
         {
             EditorScript.TestShowFloatingPanel();
-            if (!EditorScript.IsFloatingPanelOpen) throw new Exception("floating panel did not open");
+            TestCheck.Require(EditorScript.IsFloatingPanelOpen, "floating panel did not open");
             EditorScript.TestHideFloatingPanel();
-            if (EditorScript.IsFloatingPanelOpen) throw new Exception("floating panel did not close");
+            TestCheck.Require(!EditorScript.IsFloatingPanelOpen, "floating panel did not close");
             return "floating panel open/close";
         }
 
         private static string DockCollapse()
         {
             EditorScript.TestToggleAssetPanel();
-            if (!EditorScript.TestIsAssetCollapsed()) throw new Exception("asset panel did not collapse");
+            TestCheck.Require(EditorScript.TestIsAssetCollapsed(), "asset panel did not collapse");
             EditorScript.TestToggleAssetPanel();
-            if (EditorScript.TestIsAssetCollapsed()) throw new Exception("asset panel did not restore");
+            TestCheck.Require(!EditorScript.TestIsAssetCollapsed(), "asset panel did not restore");
             return "dock collapse/restore";
         }
 
@@ -278,80 +256,67 @@ namespace Hezhou
         {
             EditorScript.TestSelectAssetTab(0);
             EditorScript.TestMoveAssetTab(0, 1);
-            if (EditorScript.TestGetAssetTab() != 1) throw new Exception("tab reorder did not update active tab");
+            TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "tab reorder did not update active tab");
             return "tab reordered";
         }
 
         private static string GizmoScale()
         {
-            EditorScript.TestNewScene();
-            ulong cube = EditorScript.TestCreateMeshEntity(0);
-            EditorScript.TestSelectEntity(cube);
+            ulong cube = EditorTestActions.NewSelectedCube();
             float[] s0 = EditorScript.TestGetScale(cube);
             EditorScript.TestGizmoScale(1.5f);
             float[] s1 = EditorScript.TestGetScale(cube);
-            if (Math.Abs(s1[0] - s0[0] * 1.5f) > 0.05f) throw new Exception("gizmo scale did not apply");
+            TestCheck.Near(s0[0] * 1.5f, s1[0], "Gizmo 缩放", 0.05f);
             return "gizmo scaled";
         }
 
         private static string MaterialAssign()
         {
-            EditorScript.TestNewScene();
-            ulong cube = EditorScript.TestCreateMeshEntity(0);
-            EditorScript.TestSelectEntity(cube);
+            ulong cube = EditorTestActions.NewSelectedCube();
             EditorScript.TestAssignMaterial("Default Material");
             string material = EditorScript.TestGetEntityMaterial(cube);
-            if (material != "Default Material") throw new Exception("material not assigned: " + material);
+            TestCheck.Equal("Default Material", material, "材质名称");
             return "material assigned";
         }
 
         private static string GizmoTranslate()
         {
-            EditorScript.TestNewScene();
-            ulong cube = EditorScript.TestCreateMeshEntity(0);
-            EditorScript.TestSelectEntity(cube);
+            ulong cube = EditorTestActions.NewSelectedCube();
             float[] p0 = EditorScript.TestGetPosition(cube);
             EditorScript.TestGizmoNudge(1.5f, 0.8f);
             float[] p1 = EditorScript.TestGetPosition(cube);
-            if (Math.Abs(p1[0] - p0[0]) < 1.0f || Math.Abs(p1[1] - p0[1]) < 0.5f)
-                throw new Exception("gizmo did not translate entity");
-            if (!EditorScript.TestGizmoVisible())
-                throw new Exception("gizmo overlay not visible");
+            TestCheck.Require(Math.Abs(p1[0] - p0[0]) >= 1.0f && Math.Abs(p1[1] - p0[1]) >= 0.5f, "gizmo did not translate entity");
+            TestCheck.Require(EditorScript.TestGizmoVisible(), "gizmo overlay not visible");
             return "gizmo translated";
         }
 
         private static string MaterialBrowser()
         {
             int count = EditorScript.TestMaterialCount();
-            if (count <= 0) throw new Exception("material library is empty");
+            TestCheck.Require(count > 0, "material library is empty");
             EditorScript.TestSelectAssetTab(1);
-            if (EditorScript.TestGetAssetTab() != 1) throw new Exception("material tab did not activate");
+            TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "material tab did not activate");
             return "materials=" + count + ", tab=1";
         }
 
         private static string HierarchyDrag()
         {
-            EditorScript.TestNewScene();
-            ulong parent = EditorScript.TestCreateMeshEntity(0);
-            ulong child = EditorScript.TestCreateMeshEntity(0);
-            EditorScript.TestHierarchyDrop(child, parent);
-            if (EditorScript.TestGetParent(child) != parent)
-                throw new Exception("hierarchy drag did not reparent child");
+            ulong parent, child;
+            EditorTestActions.DragChild(out parent, out child);
             EditorScript.TestHierarchyDrop(parent, child);
-            if (EditorScript.TestGetParent(parent) == child)
-                throw new Exception("hierarchy drag created a cycle");
+            TestCheck.Require(EditorScript.TestGetParent(parent) != child, "hierarchy drag created a cycle");
             return "drag reparent + cycle rejected";
         }
 
         private static string ConsoleSourceLocation()
         {
-            Log.Error("IntentTest", "console source probe");
+            const string message = "console source probe";
+            Log.Error("IntentTest", message);
             string file;
             int line;
             bool ok = TestTelemetry.GetLastErrorLocation(out file, out line);
-            TestTelemetry.Clear();
-            if (!ok || string.IsNullOrEmpty(file) || line <= 0)
-                throw new Exception("console source location missing");
+            TestCheck.Require(TestTelemetry.RemoveExpectedError("IntentTest", message), "未采集到控制台探测日志");
+            TestCheck.Require(ok && !string.IsNullOrEmpty(file) && line > 0, "console source location missing");
             return System.IO.Path.GetFileName(file) + ":" + line;
         }
 
@@ -360,93 +325,60 @@ namespace Hezhou
             EditorScript.TestShowCommandPalette();
             try
             {
-                if (!EditorScript.IsCommandPaletteOpen) throw new Exception("命令面板未打开");
-                if (!EditorScript.TestCommandPaletteScrollable()) throw new Exception("命令行未放入滚动区域");
+                TestCheck.Require(EditorScript.IsCommandPaletteOpen, "命令面板未打开");
+                TestCheck.Require(EditorScript.TestCommandPaletteScrollable(), "命令行未放入滚动区域");
                 int count = EditorScript.TestFilterCommandPalette("");
-                if (count < 15) throw new Exception("内置命令不完整");
-                if (EditorScript.TestFilterCommandPalette("  cTrL+n  ") < 1)
-                    throw new Exception("快捷键搜索未忽略大小写或前后空格");
-                if (EditorScript.TestFilterCommandPalette("纹理页停靠") < 1)
-                    throw new Exception("末尾命令无法检索");
-                if (EditorScript.TestFilterCommandPalette("__hezhou_no_such_command__") != 0)
-                    throw new Exception("应显示空结果");
-                if (EditorScript.TestFilterCommandPalette(" ") != count)
-                    throw new Exception("清空搜索后未恢复全部命令");
+                TestCheck.Require(count >= 15, "内置命令不完整");
+                TestCheck.Require(EditorScript.TestFilterCommandPalette("  cTrL+n  ") >= 1, "快捷键搜索未忽略大小写或前后空格");
+                TestCheck.Require(EditorScript.TestFilterCommandPalette("纹理页停靠") >= 1, "末尾命令无法检索");
+                TestCheck.Equal(0, EditorScript.TestFilterCommandPalette("__hezhou_no_such_command__"), "应显示空结果");
+                TestCheck.Equal(count, EditorScript.TestFilterCommandPalette(" "), "清空搜索后未恢复全部命令");
             }
             finally
             {
                 EditorScript.TestHideCommandPalette();
             }
-            if (EditorScript.IsCommandPaletteOpen) throw new Exception("命令面板未关闭");
+            TestCheck.Require(!EditorScript.IsCommandPaletteOpen, "命令面板未关闭");
             return "命令面板打开、滚动容器、搜索、空结果、恢复和关闭";
         }
 
         private static string ShiftRangeSelect()
         {
-            EditorScript.TestNewScene();
-            ulong a = EditorScript.TestCreateMeshEntity(0);
-            ulong b = EditorScript.TestCreateMeshEntity(0);
-            ulong c = EditorScript.TestCreateMeshEntity(0);
-            EditorScript.TestSelectEntity(a);
-            EditorScript.TestShiftRangeSelect(a, c);
-            int count = EditorScript.TestGetSelectedCount();
-            if (count != 3) throw new Exception("expected 3 range-selected entities, actual=" + count);
-            return "range selected " + count + " entities";
+            EditorTestActions.SelectRange(false);
+            return "range selected 3 entities";
         }
 
         private static string IconSystem()
         {
             uint count = UI.IconCount();
-            if (count < 20) throw new Exception("expected icon set, actual=" + count);
+            TestCheck.Require(count >= 20, "expected icon set, actual=" + count);
             return "icon count=" + count;
         }
 
         private static string BindRotationScript()
         {
-            EditorScript.TestNewScene();
-            ulong entityId = EditorScript.TestCreateMeshEntity(0);
-            if (entityId == 0 || !EditorScript.TestSelectEntity(entityId))
-            {
-                throw new Exception("failed to prepare entity for script binding");
-            }
-
-            // 走真实 UI 按钮路径：选择下拉项 → 点击“绑定”
-            EditorScript.TestSetPropertyTab(3);
-            EditorScript.TestSelectScript("RotationScript.cs");
-            EditorScript.TestClickBindButton();
-
+            ulong entityId = EditorTestActions.BindRotation();
             string className = EditorScript.TestGetLastBindingClass();
-            if (className != "RotationScript")
-            {
-                throw new Exception("expected className RotationScript, actual=" + className);
-            }
-            return "RotationScript bound to entity " + entityId;
+            TestCheck.Equal("RotationScript", className, "绑定脚本类型");
+            string content = EditorScript.TestReadAssetScript("RotationScript.cs");
+            string source = System.IO.File.ReadAllText(System.IO.Path.Combine("scripts", "RotationScript.cs"));
+            TestCheck.Require(content.Replace("\r\n", "\n") == source.Replace("\r\n", "\n"),
+                "脚本页选中后未读入对应源文件");
+            return "RotationScript bound to entity " + entityId + ", source opened";
         }
 
         private static string ConsoleOpenClose()
         {
-            if (!EditorScript.TestOpenConsole())
-            {
-                throw new Exception("console dialog did not open");
-            }
+            TestCheck.Require(EditorScript.TestOpenConsole(), "console dialog did not open");
             EditorScript.TestCloseConsole();
             return "console opened and closed";
         }
 
         private static string RunningPausedEditing()
         {
-            if (!EditorScript.TestSetGameState(1) || EditorScript.TestGetGameState() != 1)
-            {
-                throw new Exception("failed to enter Running");
-            }
-            if (!EditorScript.TestSetGameState(2) || EditorScript.TestGetGameState() != 2)
-            {
-                throw new Exception("failed to enter Paused");
-            }
-            if (!EditorScript.TestSetGameState(0) || EditorScript.TestGetGameState() != 0)
-            {
-                throw new Exception("failed to return to Editing");
-            }
+            TestCheck.Require(EditorScript.TestSetGameState(1) && EditorScript.TestGetGameState() == 1, "failed to enter Running");
+            TestCheck.Require(EditorScript.TestSetGameState(2) && EditorScript.TestGetGameState() == 2, "failed to enter Paused");
+            TestCheck.Require(EditorScript.TestSetGameState(0) && EditorScript.TestGetGameState() == 0, "failed to return to Editing");
             return "Editing -> Running -> Paused -> Editing";
         }
     }

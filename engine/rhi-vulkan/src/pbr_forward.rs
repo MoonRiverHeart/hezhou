@@ -443,6 +443,7 @@ impl PbrForwardPass {
                     depth_compare: vk::CompareOp::LESS_OR_EQUAL,
                     color_attachment: false,
                     alpha_blend: false,
+                    cull_mode: vk::CullModeFlags::NONE,
                 },
             )?;
             shadow = Some(ShadowTarget {
@@ -616,6 +617,7 @@ impl PbrForwardPass {
                 depth_compare: vk::CompareOp::LESS,
                 color_attachment: true,
                 alpha_blend: false,
+                cull_mode: vk::CullModeFlags::NONE,
             },
         )?;
 
@@ -642,6 +644,7 @@ impl PbrForwardPass {
                 depth_compare: vk::CompareOp::ALWAYS,
                 color_attachment: true,
                 alpha_blend: false,
+                cull_mode: vk::CullModeFlags::NONE,
             },
         )?;
 
@@ -753,6 +756,7 @@ impl PbrForwardPass {
                 depth_compare: vk::CompareOp::LESS_OR_EQUAL,
                 color_attachment: true,
                 alpha_blend: true,
+                cull_mode: vk::CullModeFlags::FRONT,
             },
         )?;
 
@@ -830,6 +834,7 @@ impl PbrForwardPass {
                     depth_compare: vk::CompareOp::ALWAYS,
                     color_attachment: true,
                     alpha_blend: false,
+                    cull_mode: vk::CullModeFlags::NONE,
                 },
             )?;
             bloom = Some(BloomTarget {
@@ -917,6 +922,7 @@ impl PbrForwardPass {
                 depth_compare: vk::CompareOp::ALWAYS,
                 color_attachment: true,
                 alpha_blend: false,
+                cull_mode: vk::CullModeFlags::NONE,
             },
         )?;
 
@@ -1886,6 +1892,7 @@ impl SkinnedPipelineState {
                 depth_compare: vk::CompareOp::LESS,
                 color_attachment: true,
                 alpha_blend: false,
+                cull_mode: vk::CullModeFlags::NONE,
             },
         )?;
 
@@ -2968,6 +2975,7 @@ struct PipelineOptions<'a> {
     color_attachment: bool,
     /// 是否启用 SRC_ALPHA/ONE_MINUS_SRC_ALPHA 混合（outline 用）
     alpha_blend: bool,
+    cull_mode: vk::CullModeFlags,
 }
 
 unsafe fn create_pipeline(
@@ -3075,7 +3083,7 @@ unsafe fn create_pipeline(
         },
         p_rasterization_state: &vk::PipelineRasterizationStateCreateInfo {
             polygon_mode: vk::PolygonMode::FILL,
-            cull_mode: vk::CullModeFlags::NONE,
+            cull_mode: options.cull_mode,
             front_face: vk::FrontFace::CLOCKWISE,
             line_width: 1.0,
             ..Default::default()

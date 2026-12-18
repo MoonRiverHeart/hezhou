@@ -18,7 +18,7 @@
 //! `PbrMaterialOverrides::default_material`（默认 `RenderSettings.default_material`）。
 //! 不支持透明/多 UV 法线贴图，见 [`PbrMaterialOverride`] 文档 TODO。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use hezhou_core::ecs::EntityId;
@@ -226,6 +226,7 @@ impl PbrMaterialOverride {
 pub struct PbrMaterialOverrides {
     default_material: PbrMaterial,
     entries: HashMap<EntityId, PbrMaterialOverride>,
+    scene_ids: HashSet<EntityId>,
 }
 
 impl PbrMaterialOverrides {
@@ -234,6 +235,44 @@ impl PbrMaterialOverrides {
         Self {
             default_material: default_material.sanitized(),
             entries: HashMap::new(),
+            scene_ids: HashSet::new(),
+        }
+    }
+
+    /// 场景提取只写入有变化的材质。清除过期实体时保留其他来源的覆盖，例如独立蒙皮实例。
+    pub fn sync_scene(&mut self, scene: &hezhou_core::Scene) {
+        use hezhou_core::{Entity, RenderableComponent};
+        let entries = &mut self.entries;
+        self.scene_ids.retain(|&id| {
+            let keep = scene.world.get_component_ref::<RenderableComponent>(Entity::new(id))
+                .is_some_and(|render| render.pbr_material.is_some());
+            if !keep {
+                entries.remove(&id);
+            }
+            keep
+        });
+        for (entity, render) in scene.world.query::<RenderableComponent>() {
+            let Some(source) = &render.pbr_material else { continue };
+            let material = PbrMaterial {
+                base_color: source.albedo,
+                metallic: source.metallic,
+                roughness: source.roughness,
+                normal_scale: source.normal_scale,
+                ao: source.ao,
+                emissive: source.emissive,
+                emissive_strength: source.emissive_strength,
+            }.sanitized();
+            self.scene_ids.insert(entity.id);
+            if entries.get(&entity.id).is_some_and(|old| {
+                old.material == material && old.texture_path == source.albedo_texture_path
+            }) {
+                continue;
+            }
+            entries.insert(entity.id, PbrMaterialOverride {
+                entity_id: entity.id,
+                material,
+                texture_path: source.albedo_texture_path.clone(),
+            });
         }
     }
 
@@ -260,12 +299,14 @@ impl PbrMaterialOverrides {
 
     /// 删除实体覆盖，返回是否删除成功
     pub fn remove(&mut self, entity_id: EntityId) -> bool {
+        self.scene_ids.remove(&entity_id);
         self.entries.remove(&entity_id).is_some()
     }
 
     /// 清空全部覆盖（保留默认材质）
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.scene_ids.clear();
     }
 
     /// 覆盖数量
@@ -1001,4 +1042,26 @@ mod tests {
         assert_eq!(cloned.len(), 1);
         assert_eq!(cloned.resolve(5), overrides.resolve(5));
     }
+}
+
+#[test]
+fn scene_materials_follow_edits_without_reallocating_unchanged_texture_paths() {
+    use hezhou_core::{RenderableComponent, Scene};
+    let mut scene = Scene::new();
+    let entity = scene.create_cube();
+    let mut table = PbrMaterialOverrides::default();
+    table.set(PbrMaterialOverride::new(99, PbrMaterial::default()));
+    scene.world.get_component_mut::<RenderableComponent>(entity).unwrap().pbr_material =
+        Some(hezhou_core::PbrMaterial {
+            albedo_texture_path: Some("surface.png".into()),
+            ..Default::default()
+        });
+    table.sync_scene(&scene);
+    let first = table.get(entity.id).unwrap().texture_path.as_ref().unwrap().as_ptr();
+    table.sync_scene(&scene);
+    assert_eq!(first, table.get(entity.id).unwrap().texture_path.as_ref().unwrap().as_ptr());
+    scene.world.get_component_mut::<RenderableComponent>(entity).unwrap().pbr_material = None;
+    table.sync_scene(&scene);
+    assert!(table.get(entity.id).is_none());
+    assert!(table.get(99).is_some());
 }

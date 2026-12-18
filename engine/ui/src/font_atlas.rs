@@ -40,9 +40,24 @@ pub struct ImageRegion {
     pub height: u32,
 }
 
+mod updates;
+pub use updates::AtlasRegion;
+
+/// swash 的引用只在取字形时借用，保留缓存键，无需泄漏字体字节来获得静态生命周期。
+struct SwashFont {
+    data: Vec<u8>,
+    offset: u32,
+    key: swash::CacheKey,
+}
+
+impl SwashFont {
+    fn as_ref(&self) -> FontRef<'_> {
+        FontRef { data: &self.data, offset: self.offset, key: self.key }
+    }
+}
+
 pub struct FontAtlas {
     fonts: Vec<Font>,
-    font_data: Vec<Vec<u8>>,
     atlas_texture: Vec<u8>,
     atlas_width: u32,
     atlas_height: u32,
@@ -51,8 +66,8 @@ pub struct FontAtlas {
     current_y: u32,
     row_height: u32,
     cached_font_sizes: Vec<u32>,
-    atlas_dirty: bool,
-    swash_fonts: Vec<FontRef<'static>>,
+    updates: updates::Updates,
+    swash_fonts: Vec<Option<SwashFont>>,
     scale_context: ScaleContext,
     image_regions: HashMap<u64, ImageRegion>,
     next_image_id: u64,
@@ -61,19 +76,18 @@ pub struct FontAtlas {
 const PREDEFINED_FONT_SIZES: [u32; 13] = [48, 36, 32, 28, 24, 22, 20, 18, 16, 15, 14, 13, 12];
 
 impl FontAtlas {
-pub fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             fonts: Vec::new(),
-            font_data: Vec::new(),
-            atlas_texture: vec![0u8; 8192 * 8192 * 4],
-atlas_width: 8192,
-        atlas_height: 8192,
+            atlas_texture: vec![0u8; (Self::SIZE * Self::SIZE * 4) as usize],
+            atlas_width: Self::SIZE,
+            atlas_height: Self::SIZE,
             character_cache: HashMap::new(),
             current_x: 0,
             current_y: 0,
             row_height: 0,
             cached_font_sizes: PREDEFINED_FONT_SIZES.to_vec(),
-            atlas_dirty: true, // dirty on init so initial texture upload happens
+            updates: updates::Updates::new(),
             swash_fonts: Vec::new(),
             scale_context: ScaleContext::new(),
             image_regions: HashMap::new(),
@@ -98,23 +112,21 @@ atlas_width: 8192,
     }
     
     pub fn add_font(&mut self, font_data: &[u8]) -> usize {
-        let font = Font::from_bytes(font_data, fontdue::FontSettings::default())
-            .expect("Failed to parse font");
-        
-        self.font_data.push(font_data.to_vec());
-        self.fonts.push(font);
-        
-        // Create swash FontRef from the same font data (leak for 'static lifetime)
-        let static_data: &'static [u8] = Box::leak(font_data.to_vec().into_boxed_slice());
-        if let Some(swash_font) = FontRef::from_index(static_data, 0) {
-            self.swash_fonts.push(swash_font);
-        } else {
-            dfx_warn!("FontAtlas", "Failed to create swash FontRef for font index {}", self.fonts.len() - 1);
-        }
-        
-        self.fonts.len() - 1
+        self.try_add_font(font_data).expect("Failed to parse font")
     }
-    
+
+    fn try_add_font(&mut self, data: &[u8]) -> Option<usize> {
+        let font = Font::from_bytes(data, fontdue::FontSettings::default()).ok()?;
+        let source = FontRef::from_index(data, 0).map(|font| SwashFont {
+            data: data.to_vec(),
+            offset: font.offset,
+            key: font.key,
+        });
+        self.fonts.push(font);
+        self.swash_fonts.push(source);
+        Some(self.fonts.len() - 1)
+    }
+
     /// Check if a character is a COLOR glyph (emoji) that should use swash rendering.
     /// Only returns true for characters in known emoji Unicode ranges AND when the font
     /// has COLR/color bitmap tables. CJK and other regular text always use fontdue.
@@ -124,8 +136,8 @@ atlas_width: 8192,
     /// fontdue's ascent (used in layout baseline) and swash's bearing_y, making some
     /// tab text invisible.
     fn is_color_glyph(&self, font_index: usize, character: char) -> bool {
-        if font_index >= self.swash_fonts.len() { return false; }
-        let font = &self.swash_fonts[font_index];
+        let Some(Some(source)) = self.swash_fonts.get(font_index) else { return false };
+        let font = source.as_ref();
         let glyph_id = font.charmap().map(character);
         if glyph_id == 0 { return false; }
         
@@ -168,7 +180,6 @@ atlas_width: 8192,
     
     /// Rasterize a color emoji glyph using swash, writing RGBA data into the atlas.
     fn rasterize_color_glyph(&mut self, font_index: usize, character: char, font_size: f32) {
-        self.atlas_dirty = true;
         
         let key = CharacterKey {
             font_index,
@@ -180,11 +191,8 @@ atlas_width: 8192,
             return;
         }
         
-        if font_index >= self.swash_fonts.len() {
-            return;
-        }
-        
-        let swash_font = &self.swash_fonts[font_index];
+        let Some(Some(source)) = self.swash_fonts.get(font_index) else { return };
+        let swash_font = source.as_ref();
         let glyph_id = swash_font.charmap().map(character);
         if glyph_id == 0 {
             // No glyph mapping — create placeholder
@@ -204,7 +212,7 @@ atlas_width: 8192,
             return;
         }
         
-        let mut scaler = self.scale_context.builder(*swash_font).size(font_size).build();
+        let mut scaler = self.scale_context.builder(swash_font).size(font_size).build();
         
         let image = Render::new(&[
             Source::ColorOutline(0),
@@ -370,6 +378,7 @@ atlas_width: 8192,
         
         self.character_cache.insert(key, info);
         
+        self.mark_written(dst_width, dst_height);
         self.current_x += dst_width + 1;
         self.row_height = self.row_height.max(dst_height);
     }
@@ -590,9 +599,9 @@ atlas_width: 8192,
         };
         self.image_regions.insert(id, region);
         image_regions().lock().insert(id, region);
+        self.mark_written(width, height);
         self.current_x += width + 2;
         self.row_height = self.row_height.max(height);
-        self.atlas_dirty = true;
         Some(id)
     }
 
@@ -601,8 +610,9 @@ atlas_width: 8192,
     }
 
     pub fn rasterize_char_direct(&mut self, font_index: usize, character: char, font_size: f32) {
-        self.atlas_dirty = true;
-        
+        if font_index >= self.fonts.len() {
+            return;
+        }
         // Check if this is a color glyph — use swash for emoji
         if self.is_color_glyph(font_index, character) {
             self.rasterize_color_glyph(font_index, character, font_size);
@@ -738,146 +748,7 @@ atlas_width: 8192,
         
         self.character_cache.insert(key, info);
         
-        self.current_x += dst_width + 1;
-        self.row_height = self.row_height.max(dst_height);
-    }
-    
-    fn rasterize_char(&mut self, font_index: usize, character: char, font_size: f32) {
-        // Check if this is a color glyph — use swash for emoji
-        if self.is_color_glyph(font_index, character) {
-            self.rasterize_color_glyph(font_index, character, font_size);
-            return;
-        }
-        
-        if character == ' ' || character == '\t' || character == '\n' || character == '\r' {
-            let key = CharacterKey {
-                font_index,
-                character,
-                font_size: font_size as u32,
-            };
-            
-            if !self.character_cache.contains_key(&key) {
-                let space_width = font_size * 0.25;
-                let info = CharacterInfo {
-                    uv_x: 0.97,
-                    uv_y: 0.0,
-                    uv_w: 0.0,
-                    uv_h: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                    advance_x: space_width,
-                    bearing_x: 0.0,
-                    bearing_y: 0.0,
-                    is_color: false,
-                };
-                self.character_cache.insert(key, info);
-            }
-            return;
-        }
-        
-        let key = CharacterKey {
-            font_index,
-            character,
-            font_size: font_size as u32,
-        };
-        
-        if self.character_cache.contains_key(&key) {
-            return;
-        }
-        
-        let supersample_scale = 3.0;
-        let raster_size = font_size * supersample_scale;
-        let (metrics, bitmap) = self.fonts[font_index].rasterize(character, raster_size);
-        
-        let src_width = metrics.width as u32;
-        let src_height = metrics.height as u32;
-
-        if src_width == 0 || src_height == 0 || bitmap.is_empty() {
-            let info = CharacterInfo {
-                uv_x: 0.97,
-                uv_y: 0.0,
-                uv_w: 0.0,
-                uv_h: 0.0,
-                width: 0.0,
-                height: 0.0,
-                advance_x: metrics.advance_width / supersample_scale,
-                bearing_x: metrics.bounds.xmin / supersample_scale,
-                bearing_y: (metrics.bounds.height + metrics.bounds.ymin) / supersample_scale,
-                is_color: false,
-            };
-            self.character_cache.insert(key, info);
-            return;
-        }
-        
-        // 3x 超采样后先降采样到 1x 再写入图集；否则 UV 覆盖整张 3x 位图，
-        // 绘制时被双线性缩小 3 倍，笔画会明显发虚。
-        let dst_width = ((src_width as f32) / supersample_scale).round().max(1.0) as u32;
-        let dst_height = ((src_height as f32) / supersample_scale).round().max(1.0) as u32;
-
-        if self.current_x + dst_width > self.atlas_width {
-            self.current_x = 0;
-            self.current_y += self.row_height;
-            self.row_height = 0;
-        }
-        
-        if self.current_y + dst_height > self.atlas_height {
-            dfx_warn!("FontAtlas", "Atlas FULL! char='{}' font_idx={} size={}: y={} + h={} > max={}, cache={}", 
-                character, font_index, font_size, self.current_y, dst_height, self.atlas_height, self.character_cache.len());
-            return;
-        }
-        
-        for dy in 0..dst_height {
-            for dx in 0..dst_width {
-                let sx0 = ((dx as f32 * supersample_scale) as u32).min(src_width.saturating_sub(1));
-                let sy0 = ((dy as f32 * supersample_scale) as u32).min(src_height.saturating_sub(1));
-                let sx1 = (((dx + 1) as f32 * supersample_scale) as u32).min(src_width);
-                let sy1 = (((dy + 1) as f32 * supersample_scale) as u32).min(src_height);
-                let mut sum = 0u32;
-                let mut count = 0u32;
-                for sy in sy0..sy1.max(sy0 + 1) {
-                    for sx in sx0..sx1.max(sx0 + 1) {
-                        let idx = sy as usize * src_width as usize + sx as usize;
-                        if idx < bitmap.len() {
-                            sum += bitmap[idx] as u32;
-                            count += 1;
-                        }
-                    }
-                }
-                let val = if count > 0 {
-                    let avg = sum as f32 / count as f32;
-                    // 轻微提高中间调覆盖率，避免 3x 降采样后笔画偏淡
-                    ((avg / 255.0).powf(0.55) * 255.0).round().clamp(0.0, 255.0) as u8
-                } else { 0 };
-                let atlas_x = self.current_x + dx;
-                let atlas_y = self.current_y + dy;
-                let dst_idx = atlas_y as usize * self.atlas_width as usize * 4 + atlas_x as usize * 4;
-                if dst_idx + 3 < self.atlas_texture.len() {
-                    self.atlas_texture[dst_idx] = 255;
-                    self.atlas_texture[dst_idx + 1] = 255;
-                    self.atlas_texture[dst_idx + 2] = 255;
-                    self.atlas_texture[dst_idx + 3] = val;
-                }
-            }
-        }
-        
-        let bearing_x = metrics.bounds.xmin / supersample_scale;
-        let bearing_y = (metrics.bounds.height + metrics.bounds.ymin) / supersample_scale;
-        
-        let info = CharacterInfo {
-            uv_x: self.current_x as f32 / self.atlas_width as f32,
-            uv_y: self.current_y as f32 / self.atlas_height as f32,
-            uv_w: dst_width as f32 / self.atlas_width as f32,
-            uv_h: dst_height as f32 / self.atlas_height as f32,
-            width: dst_width as f32,
-            height: dst_height as f32,
-            advance_x: metrics.advance_width / supersample_scale,
-            bearing_x,
-            bearing_y,
-            is_color: false,
-        };
-        
-        self.character_cache.insert(key, info);
-        
+        self.mark_written(dst_width, dst_height);
         self.current_x += dst_width + 1;
         self.row_height = self.row_height.max(dst_height);
     }
@@ -895,14 +766,6 @@ atlas_width: 8192,
     
     pub fn get_atlas_texture(&self) -> &[u8] {
         &self.atlas_texture
-    }
-    
-    pub fn is_atlas_dirty(&self) -> bool {
-        self.atlas_dirty
-    }
-    
-    pub fn clear_atlas_dirty(&mut self) {
-        self.atlas_dirty = false;
     }
     
     pub fn get_atlas_dimensions(&self) -> (u32, u32) {
@@ -1116,21 +979,20 @@ pub fn get_font_atlas() -> &'static parking_lot::Mutex<FontAtlas> {
             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         
-        let local_font = exe_dir.join("fonts/HarmonyOS_Sans_SC.ttf");
-        let dev_font_path = "C:\\Users\\94023\\Documents\\commandline-tools-windows-x64\\command-line-tools\\sdk\\default\\hms\\previewer\\resources\\fonts\\HarmonyOS_Sans_SC.ttf";
-        
-        let font_path: std::path::PathBuf = if local_font.exists() {
-            local_font
-        } else if std::path::Path::new(dev_font_path).exists() {
-            std::path::PathBuf::from(dev_font_path)
-        } else {
-            Arc::new(Mutex::new(DfxSystem::new())).lock().get_logger().lock().log(LogLevel::Warn, "FontAtlas", &format!("Font file not found (checked {} and {})", local_font.display(), dev_font_path), file!(), line!());
+        // 发行包的字体跟随可执行文件，Cargo 构建则使用仓库内的开发字体。
+        let font_name = "fonts/HarmonyOS_Sans_SC.ttf";
+        let font_paths = [
+            exe_dir.join(font_name),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(font_name),
+        ];
+        let Some(font_index) = font_paths.iter().find_map(|path| {
+            let data = std::fs::read(path).ok()?;
+            atlas.try_add_font(&data)
+        }) else {
+            dfx_warn!("FontAtlas", "没有可用的 UI 字体，将跳过文字绘制");
             return parking_lot::Mutex::new(atlas);
         };
-        
-        let font_data = std::fs::read(font_path).expect("Failed to read font file");
-        let font_index = atlas.add_font(&font_data);
-        
+
         // Only pre-cache ASCII + basic symbols for fast startup.
         // All other characters (including CJK) will be rasterized on-demand.
         let ascii_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_+=[]{}|;:,.<>?/~ _\"'\\";
@@ -1147,7 +1009,7 @@ pub fn get_font_atlas() -> &'static parking_lot::Mutex<FontAtlas> {
         for emoji_path in &emoji_font_candidates {
             if std::path::Path::new(emoji_path).exists() {
                 if let Ok(emoji_data) = std::fs::read(emoji_path) {
-                    let emoji_idx = atlas.add_font(&emoji_data);
+                    let Some(emoji_idx) = atlas.try_add_font(&emoji_data) else { continue };
                     // Pre-cache common emoji ranges
                     let emoji_chars = "😀😁😂🤣😃😄😅😆😉😊😋😎😍😘😗😙😚🙂🤗🤔😐😑😶🙄😏😣😥😮🤐😯😪😫😴😌🤓🤔🤗🤕🤠🤡🤢🤣🤤🤥🤧🤮🤯🤰🤱🤲🤳🤴🤵🤶🤷🤸🤹🤺🤻🤼🤽🤾🤿🙄😂";
                     atlas.prerasterize_chars(emoji_idx, emoji_chars, &sizes);

@@ -15,11 +15,14 @@ use crate::bridge::EngineBridge;
 
 /// 启动MCP server (stdio transport)
 ///
-/// 用法:
-/// ```rust
+/// ```no_run
+/// use hezhou_mcp::{EngineBridge, HezhouMcpServer, RustBridge, run_stdio, run_http};
+/// use std::sync::Arc;
+/// # async fn example() {
 /// let bridge: Arc<dyn EngineBridge> = Arc::new(RustBridge::new_empty());
 /// let server = HezhouMcpServer::new(bridge);
-/// tokio::spawn(run_stdio(server));
+/// run_stdio(server).await.unwrap();
+/// # }
 /// ```
 pub async fn run_stdio(server: HezhouMcpServer) -> anyhow::Result<()> {
     let transport = rmcp::transport::stdio();
@@ -52,10 +55,13 @@ pub async fn run_with_io(
 ///                       GET /mcp → SSE事件流(session续连)
 ///                       DELETE /mcp → 关闭session
 ///
-/// 用法:
-/// ```rust
+/// ```no_run
+/// use hezhou_mcp::{EngineBridge, HezhouMcpServer, RustBridge, run_stdio, run_http};
+/// use std::sync::Arc;
+/// # async fn example() {
 /// let bridge: Arc<dyn EngineBridge> = Arc::new(RustBridge::new_empty());
-/// tokio::spawn(run_http(bridge, 3000));
+/// run_http(bridge, 3000).await.unwrap();
+/// # }
 /// ```
 pub async fn run_http(bridge: Arc<dyn EngineBridge>, port: u16) -> anyhow::Result<()> {
     use rmcp::transport::streamable_http_server::{

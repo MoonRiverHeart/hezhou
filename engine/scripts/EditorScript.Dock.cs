@@ -1,283 +1,249 @@
 using System;
 using System.Globalization;
+using System.IO;
 
 namespace Hezhou
 {
     public static partial class EditorScript
     {
         private const string DockLayoutPath = ".hezhou_layout";
-        private static bool _projectCollapsed;
-        private static bool _assetCollapsed;
-        private static float _dockInnerRestore = 0.38f;
-        private static float _dockLeftCenterRestore = 0.70f;
+        private const uint DockSplit = 0, DockHit = 1, DockMove = 2;
+
+        // 这里只声明工作区的组成。Luma 负责比例约束、折叠方向、命中和浮窗边界。
+        private sealed class DockPane
+        {
+            private readonly float initial, min, max;
+            private readonly bool second;
+            private ulong id, panel;
+            public bool Collapsed;
+            public float Ratio;
+
+            public DockPane(float initial, float min, float max, bool second)
+            {
+                this.initial = initial;
+                this.min = min;
+                this.max = max;
+                this.second = second;
+                Reset();
+            }
+
+            public void Reset() { Ratio = initial; Collapsed = false; }
+
+            public ulong Attach(ulong parent, uint axis, float y = 0f, float w = 0f, float h = 0f)
+            {
+                id = UI.CreateSplitView(parent, 0, y, w, h, axis);
+                panel = 0;
+                UI.SplitViewSetOnRatioChange(id, _dockRatioChanged);
+                Apply();
+                return id;
+            }
+
+            public void Bind(Panel child) { panel = child.Id; UI.SetWidgetVisible(panel, !Collapsed); }
+
+            public void Restore(string value)
+            {
+                float f;
+                if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)
+                    && !float.IsInfinity(f) && !float.IsNaN(f)) Ratio = f;
+            }
+
+            public void Remember()
+            {
+                if (id != 0 && !Collapsed) Ratio = UI.SplitViewGetSplitRatio(id);
+            }
+
+            public void Apply()
+            {
+                if (id == 0) return;
+                float[] args = { Ratio, min, max, second ? 1f : 0f, Collapsed ? 1f : 0f, 0f };
+                if (!UI.DockUpdate(args, DockSplit)) return;
+                Ratio = args[0];
+                // 先释放旧的固定上限，再设置新范围，零宽和全宽都可恢复。
+                UI.SplitViewSetMaxRatio(id, 1f);
+                UI.SplitViewSetMinRatio(id, args[1]);
+                UI.SplitViewSetMaxRatio(id, args[2]);
+                UI.SplitViewSetSplitRatio(id, args[5]);
+                if (panel != 0) UI.SetWidgetVisible(panel, !Collapsed);
+            }
+
+            public void Toggle()
+            {
+                Remember();
+                Collapsed = !Collapsed;
+                Apply();
+            }
+        }
+
+        private static readonly DockPane _workspace = new DockPane(0.72f, 0.4f, 0.9f, false);
+        private static readonly DockPane _assets = new DockPane(0.70f, 0.3f, 0.85f, true);
+        private static readonly DockPane _project = new DockPane(0.38f, 0.15f, 0.5f, false);
+        private static readonly UI.SplitViewRatioChangeCallbackDelegate _dockRatioChanged = OnDockRatioChanged;
+        private static ulong _textureStack;
 
         public static void LoadDockLayout()
         {
             try
             {
-                if (!System.IO.File.Exists(DockLayoutPath)) return;
-                foreach (string raw in System.IO.File.ReadAllLines(DockLayoutPath))
+                if (!File.Exists(DockLayoutPath)) return;
+                foreach (string raw in File.ReadAllLines(DockLayoutPath))
                 {
-                    string line = raw.Trim();
-                    int eq = line.IndexOf('=');
+                    int eq = raw.IndexOf('=');
                     if (eq <= 0) continue;
-                    string key = line.Substring(0, eq);
-                    string value = line.Substring(eq + 1);
-                    float f;
-                    ulong u;
-                    switch (key)
+                    string value = raw.Substring(eq + 1).Trim();
+                    ulong tab;
+                    switch (raw.Substring(0, eq).Trim())
                     {
-                        case "outer":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) _dockOuterRatio = f;
-                            break;
-                        case "leftCenter":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) _dockLeftCenterRatio = f;
-                            break;
-                        case "inner":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) _dockInnerRatio = f;
-                            break;
-                        case "propTab":
-                            if (ulong.TryParse(value, out u)) _dockPropTab = u;
-                            break;
-                        case "assetTab":
-                            if (ulong.TryParse(value, out u)) _dockAssetTab = u;
-                            break;
-                        case "rightMax":
-                            _rightPanelMaximized = value == "1";
-                            break;
-                        case "projectCollapsed":
-                            _projectCollapsed = value == "1";
-                            break;
-                        case "assetCollapsed":
-                            _assetCollapsed = value == "1";
-                            break;
-                        case "textureDocked":
-                            _textureDockedRight = value == "1";
-                            break;
+                        case "outer": _workspace.Restore(value); break;
+                        case "leftCenter": _assets.Restore(value); break;
+                        case "inner": _project.Restore(value); break;
+                        case "propTab": if (ulong.TryParse(value, out tab)) _dockPropTab = tab; break;
+                        case "assetTab": if (ulong.TryParse(value, out tab)) _dockAssetTab = tab; break;
+                        case "rightMax": _workspace.Collapsed = value == "1"; break;
+                        case "projectCollapsed": _project.Collapsed = value == "1"; break;
+                        case "assetCollapsed": _assets.Collapsed = value == "1"; break;
+                        case "textureDocked": _textureDockedRight = value == "1"; break;
                     }
                 }
             }
-            catch (Exception) { }
+            catch (Exception ex) { Log.Error("Dock", ex.Message); }
         }
 
         public static void ApplyDockLayout()
         {
-            if (_outerSplitViewId != 0)
+            _workspace.Apply();
+            _assets.Apply();
+            _project.Apply();
+            if (_propsTabWidget != null && _assetTabWidget != null)
             {
-                if (_rightPanelMaximized)
-                {
-                    UI.SplitViewSetMinRatio(_outerSplitViewId, 0.0f);
-                    UI.SplitViewSetMaxRatio(_outerSplitViewId, 1.0f);
-                    UI.SplitViewSetSplitRatio(_outerSplitViewId, 0.01f);
-                }
-                else
-                {
-                    UI.SplitViewSetMinRatio(_outerSplitViewId, 0.4f);
-                    UI.SplitViewSetMaxRatio(_outerSplitViewId, 0.9f);
-                    UI.SplitViewSetSplitRatio(_outerSplitViewId, _dockOuterRatio);
-                }
+                MoveTexture(_textureDockedRight);
+                if (_dockPropTab < _propsTabWidget.GetTabCount()) _propsTabWidget.SetActive(_dockPropTab);
+                if (_dockAssetTab < _assetTabWidget.GetTabCount()) _assetTabWidget.SetActive(_dockAssetTab);
             }
-            if (_leftCenterSplitViewId != 0)
-            {
-                UI.SplitViewSetSplitRatio(_leftCenterSplitViewId, _assetCollapsed ? 1.0f : _dockLeftCenterRatio);
-            }
-            if (_innerHorizontalSplitViewId != 0)
-            {
-                UI.SplitViewSetSplitRatio(_innerHorizontalSplitViewId, _projectCollapsed ? 1.0f : _dockInnerRatio);
-            }
-            if (_propsTabWidget != null && _dockPropTab < _propsTabWidget.GetTabCount())
-            {
-                _propsTabWidget.SetActive(_dockPropTab);
-            }
-            if (_assetTabWidget != null && _dockAssetTab < _assetTabWidget.GetTabCount())
-            {
-                _assetTabWidget.SetActive(_dockAssetTab);
-            }
-            if (_rightMaxButtonId != 0)
-            {
-                UI.SetText(_rightMaxButtonId, _rightPanelMaximized ? "◱" : "□");
-            }
-            UpdatePreviewExtent();
+            RefreshDock();
         }
 
         public static void SaveDockLayout()
         {
+            _workspace.Remember();
+            _assets.Remember();
+            _project.Remember();
+            if (_propsTabWidget != null) _dockPropTab = _propsTabWidget.GetActive();
+            if (_assetTabWidget != null) _dockAssetTab = _assetTabWidget.GetActive();
             try
             {
-                if (_outerSplitViewId != 0 && !_rightPanelMaximized)
-                {
-                    _dockOuterRatio = UI.SplitViewGetSplitRatio(_outerSplitViewId);
-                }
-                if (_leftCenterSplitViewId != 0)
-                {
-                    _dockLeftCenterRatio = UI.SplitViewGetSplitRatio(_leftCenterSplitViewId);
-                }
-                if (_innerHorizontalSplitViewId != 0)
-                {
-                    _dockInnerRatio = UI.SplitViewGetSplitRatio(_innerHorizontalSplitViewId);
-                }
-                if (_propsTabWidget != null) _dockPropTab = _propsTabWidget.GetActive();
-                if (_assetTabWidget != null) _dockAssetTab = _assetTabWidget.GetActive();
-
-                System.IO.File.WriteAllText(DockLayoutPath,
-                    "outer=" + _dockOuterRatio.ToString("R", CultureInfo.InvariantCulture) + "\n" +
-                    "leftCenter=" + _dockLeftCenterRatio.ToString("R", CultureInfo.InvariantCulture) + "\n" +
-                    "inner=" + _dockInnerRatio.ToString("R", CultureInfo.InvariantCulture) + "\n" +
-                    "propTab=" + _dockPropTab + "\n" +
-                    "assetTab=" + _dockAssetTab + "\n" +
-                    "rightMax=" + (_rightPanelMaximized ? "1" : "0") + "\n" +
-                    "projectCollapsed=" + (_projectCollapsed ? "1" : "0") + "\n" +
-                    "assetCollapsed=" + (_assetCollapsed ? "1" : "0") + "\n" +
-                    "textureDocked=" + (_textureDockedRight ? "1" : "0") + "\n");
+                File.WriteAllLines(DockLayoutPath, new string[] {
+                    "outer=" + _workspace.Ratio.ToString("R", CultureInfo.InvariantCulture),
+                    "leftCenter=" + _assets.Ratio.ToString("R", CultureInfo.InvariantCulture),
+                    "inner=" + _project.Ratio.ToString("R", CultureInfo.InvariantCulture),
+                    "propTab=" + _dockPropTab, "assetTab=" + _dockAssetTab,
+                    "rightMax=" + (_workspace.Collapsed ? "1" : "0"),
+                    "projectCollapsed=" + (_project.Collapsed ? "1" : "0"),
+                    "assetCollapsed=" + (_assets.Collapsed ? "1" : "0"),
+                    "textureDocked=" + (_textureDockedRight ? "1" : "0")
+                });
             }
-            catch (Exception) { }
+            catch (Exception ex) { Log.Error("Dock", ex.Message); }
+        }
+
+        private static void RefreshDock()
+        {
+            if (_rightMaxButtonId != 0) UI.SetText(_rightMaxButtonId, _workspace.Collapsed ? "◱" : "□");
+            UpdateRightMaxButtonPosition();
+            UpdatePreviewExtent();
+        }
+
+        private static void OnDockRatioChanged(ulong id, float ratio)
+        {
+            RefreshDock();
+            SaveDockLayout();
         }
 
         private static void OnRightMaxClick(ulong widgetId)
         {
-            if (!_rightPanelMaximized)
-            {
-                if (_outerSplitViewId != 0)
-                {
-                    _rightPanelRestoreRatio = UI.SplitViewGetSplitRatio(_outerSplitViewId);
-                }
-                _rightPanelMaximized = true;
-                UI.SplitViewSetMinRatio(_outerSplitViewId, 0.0f);
-                UI.SplitViewSetMaxRatio(_outerSplitViewId, 1.0f);
-                UI.SplitViewSetSplitRatio(_outerSplitViewId, 0.01f);
-            }
-            else
-            {
-                _rightPanelMaximized = false;
-                UI.SplitViewSetMinRatio(_outerSplitViewId, 0.4f);
-                UI.SplitViewSetMaxRatio(_outerSplitViewId, 0.9f);
-                UI.SplitViewSetSplitRatio(_outerSplitViewId, _rightPanelRestoreRatio);
-            }
-            if (_rightMaxButtonId != 0)
-            {
-                UI.SetText(_rightMaxButtonId, _rightPanelMaximized ? "◱" : "□");
-            }
-            UpdateRightMaxButtonPosition();
-            UpdatePreviewExtent();
-            SaveDockLayout();
+            _workspace.Toggle();
+            OnDockRatioChanged(widgetId, 0);
         }
 
         public static void ToggleProjectPanel()
         {
-            if (_projectCollapsed)
-            {
-                _projectCollapsed = false;
-                _dockInnerRatio = Math.Max(0.15f, Math.Min(0.85f, _dockInnerRestore));
-                UI.SplitViewSetSplitRatio(_innerHorizontalSplitViewId, _dockInnerRatio);
-            }
-            else
-            {
-                _dockInnerRestore = UI.SplitViewGetSplitRatio(_innerHorizontalSplitViewId);
-                _projectCollapsed = true;
-                UI.SplitViewSetSplitRatio(_innerHorizontalSplitViewId, 1.0f);
-            }
-            if (_statusItem != null) _statusItem.Text = _projectCollapsed ? "项目面板已收起" : "项目面板已展开";
-            SaveDockLayout();
+            _project.Toggle();
+            if (_statusItem != null) _statusItem.Text = _project.Collapsed ? "项目面板已收起" : "项目面板已展开";
+            OnDockRatioChanged(0, 0);
         }
 
         public static void ToggleAssetPanel()
         {
-            if (_assetCollapsed)
-            {
-                _assetCollapsed = false;
-                _dockLeftCenterRatio = Math.Max(0.15f, Math.Min(0.85f, _dockLeftCenterRestore));
-                UI.SplitViewSetSplitRatio(_leftCenterSplitViewId, _dockLeftCenterRatio);
-            }
-            else
-            {
-                _dockLeftCenterRestore = UI.SplitViewGetSplitRatio(_leftCenterSplitViewId);
-                _assetCollapsed = true;
-                UI.SplitViewSetSplitRatio(_leftCenterSplitViewId, 1.0f);
-            }
-            if (_statusItem != null) _statusItem.Text = _assetCollapsed ? "资产面板已收起" : "资产面板已展开";
-            SaveDockLayout();
+            _assets.Toggle();
+            if (_statusItem != null) _statusItem.Text = _assets.Collapsed ? "资产面板已收起" : "资产面板已展开";
+            OnDockRatioChanged(0, 0);
+        }
+
+        private static bool HitDock(float[] rect, float x, float y)
+        {
+            return rect != null && rect.Length >= 4 && UI.DockUpdate(
+                new float[] { rect[0], rect[1], rect[2], rect[3], x, y }, DockHit);
         }
 
         private static void OnTabDragEnd(ulong widgetId, int index, float localX, float localY, string title)
         {
-            if (title != "纹理") return;
-            float[] layout = UI.WidgetGetAbsoluteLayout(widgetId);
-            float screenX = (layout != null && layout.Length >= 4) ? layout[0] + localX : localX;
-            float screenY = (layout != null && layout.Length >= 4) ? layout[1] + localY : localY;
-
-            if (!_textureDockedRight && widgetId == _assetTabWidget.Id
-                && screenX > _screenWidth * 0.70f)
-            {
+            if (title != "纹理" || widgetId != UI.WidgetGetParent(_assetTextureTabContentId)) return;
+            float[] source = UI.WidgetGetAbsoluteLayout(widgetId);
+            if (source == null || source.Length < 4) return;
+            ulong target = _textureDockedRight ? _assetPanel.Id : _rightPanel.Id;
+            if (HitDock(UI.WidgetGetAbsoluteLayout(target), source[0] + localX, source[1] + localY))
                 ToggleTextureDock();
-            }
-            else if (_textureDockedRight && widgetId == _propsTabWidget.Id
-                && screenX < _screenWidth * 0.70f)
-            {
-                ToggleTextureDock();
-            }
-            else if (_statusItem != null)
-            {
-                _statusItem.Text = "拖拽 Tab: 未命中 Dock 区域";
-            }
+            else if (_statusItem != null) _statusItem.Text = "拖拽 Tab 未命中停靠区域";
         }
 
-        public static void TestDragTextureTabToRight()
+        private static bool MoveTexture(bool right)
         {
-            float[] layout = UI.WidgetGetAbsoluteLayout(_assetTabWidget.Id);
-            float x = _screenWidth * 0.85f - (layout != null && layout.Length >= 4 ? layout[0] : 0f);
-            OnTabDragEnd(_assetTabWidget.Id, 2, x, 0f, "纹理");
-        }
-
-        public static void TestDragTextureTabBack()
-        {
-            float[] layout = UI.WidgetGetAbsoluteLayout(_propsTabWidget.Id);
-            float x = _screenWidth * 0.2f - (layout != null && layout.Length >= 4 ? layout[0] : 0f);
-            OnTabDragEnd(_propsTabWidget.Id, 5, x, 0f, "纹理");
+            ulong source = UI.WidgetGetParent(_assetTextureTabContentId);
+            TabWidget target = right ? _propsTabWidget : _assetTabWidget;
+            _textureDockedRight = source == _propsTabWidget.Id;
+            if (source == target.Id) return true;
+            int at = right ? (int)target.GetTabCount() : 2;
+            if (!UI.DockTransfer(source, target.Id, _assetTextureTabContentId, at)) return false;
+            _textureDockedRight = right;
+            float width = right ? 320f : 880f;
+            UI.SetWidgetLayout(_textureStack, 5f, 5f, width, 300f);
+            UI.SetWidgetLayout(_assetTextureGridViewId, 0f, 0f, width - 20f, 240f);
+            target.SetActive((ulong)at);
+            return true;
         }
 
         public static void ToggleTextureDock()
         {
-            // 纹理停靠不应继承右侧最大化状态，否则重建后右栏会占满全屏。
-            _rightPanelMaximized = false;
-            if (_dockOuterRatio < 0.55f) _dockOuterRatio = 0.72f;
-            _textureDockedRight = !_textureDockedRight;
-            SaveDockLayout();
-            RebuildUIForTheme();
-            if (_textureDockedRight && _propsTabWidget != null && _propsTabWidget.GetTabCount() > 5)
-            {
-                _propsTabWidget.SetActive(5);
-            }
-            if (_outerSplitViewId != 0)
-            {
-                _dockOuterRatio = 0.72f;
-                UI.SplitViewSetMinRatio(_outerSplitViewId, 0.4f);
-                UI.SplitViewSetMaxRatio(_outerSplitViewId, 0.9f);
-                UI.SplitViewSetSplitRatio(_outerSplitViewId, _dockOuterRatio);
-            }
-            SaveDockLayout();
+            if (_propsTabWidget == null || _assetTabWidget == null || !MoveTexture(!_textureDockedRight)) return;
+            if (_workspace.Collapsed) _workspace.Toggle();
+            if (!_textureDockedRight && _assets.Collapsed) _assets.Toggle();
+            OnDockRatioChanged(0, 0);
             if (_statusItem != null) _statusItem.Text = _textureDockedRight ? "纹理页已停靠右侧" : "纹理页已回到底部";
         }
 
-        public static void TestToggleTextureDock() { ToggleTextureDock(); }
-        public static bool TestIsTextureDockedRight() { return _textureDockedRight; }
+        private static void DragTextureForTest(TabWidget source, Panel target)
+        {
+            float[] from = UI.WidgetGetAbsoluteLayout(source.Id);
+            float[] to = UI.WidgetGetAbsoluteLayout(target.Id);
+            OnTabDragEnd(source.Id, (int)source.GetActive(),
+                to[0] + to[2] / 2 - from[0], to[1] + to[3] / 2 - from[1], "纹理");
+        }
 
+        public static void TestDragTextureTabToRight() { DragTextureForTest(_assetTabWidget, _rightPanel); }
+        public static void TestDragTextureTabBack() { DragTextureForTest(_propsTabWidget, _assetPanel); }
+        public static void TestToggleTextureDock() { ToggleTextureDock(); }
+        public static bool TestIsTextureDockedRight() { return UI.WidgetGetParent(_assetTextureTabContentId) == _propsTabWidget.Id; }
         public static void TestToggleAssetPanel() { ToggleAssetPanel(); }
         public static void TestToggleProjectPanel() { ToggleProjectPanel(); }
-
-        public static bool TestIsProjectCollapsed() { return _projectCollapsed; }
-        public static bool TestIsAssetCollapsed() { return _assetCollapsed; }
+        public static bool TestIsProjectCollapsed() { return _project.Collapsed; }
+        public static bool TestIsAssetCollapsed() { return _assets.Collapsed; }
 
         public static void ResetDockLayout()
         {
-            _rightPanelMaximized = false;
-            _projectCollapsed = false;
-            _assetCollapsed = false;
+            _workspace.Reset();
+            _assets.Reset();
+            _project.Reset();
             _textureDockedRight = false;
-            _dockOuterRatio = 0.72f;
-            _dockLeftCenterRatio = 0.70f;
-            _dockInnerRatio = 0.38f;
-            _dockPropTab = 0;
-            _dockAssetTab = 0;
+            _dockPropTab = _dockAssetTab = 0;
             ApplyDockLayout();
             SaveDockLayout();
         }
@@ -285,16 +251,14 @@ namespace Hezhou
         private static void UpdateRightMaxButtonPosition()
         {
             if (_rightMaxButtonId == 0 || _outerSplitViewId == 0) return;
-            float ratio = UI.SplitViewGetSplitRatio(_outerSplitViewId);
-            float rightWidth = _screenWidth * (1.0f - ratio);
-            if (rightWidth < 40f) rightWidth = _screenWidth;
-            UI.SetWidgetLayout(_rightMaxButtonId, rightWidth - 34f, 8f, 26f, 22f);
+            float rightWidth = _screenWidth * (1f - UI.SplitViewGetSplitRatio(_outerSplitViewId));
+            UI.SetWidgetLayout(_rightMaxButtonId, Math.Max(0f, rightWidth - 34f), 8f, 26f, 22f);
         }
 
         public static void TestSaveDockLayout() { SaveDockLayout(); }
         public static void TestLoadDockLayout() { LoadDockLayout(); ApplyDockLayout(); }
         public static void TestResetDockLayout() { ResetDockLayout(); }
         public static void TestToggleRightPanelMax() { OnRightMaxClick(0); }
-        public static bool TestIsRightPanelMaximized() { return _rightPanelMaximized; }
+        public static bool TestIsRightPanelMaximized() { return _workspace.Collapsed; }
     }
 }

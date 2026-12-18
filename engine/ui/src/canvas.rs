@@ -151,6 +151,27 @@ impl Canvas {
         });
     }
 
+    /// 紧凑单行标题使用实际字形宽度，截断点只落在字素簇边界。
+    pub fn draw_caption(&mut self, bounds: Rect, text: &str, style: &TextStyle) {
+        let Some(atlas) = self.get_font_atlas() else {
+            return self.draw_text(bounds, text, style);
+        };
+        let width = |s: &str| atlas.measure_text(self.font_index, s, style.font_size).0;
+        if width(text) <= bounds.width {
+            return self.draw_text(bounds, text, style);
+        }
+        let mut remaining = bounds.width - width("...");
+        if remaining < 0.0 { return; }
+        let mut caption = String::new();
+        for ch in text.graphemes(true) {
+            remaining -= width(ch);
+            if remaining < 0.0 { break; }
+            caption.push_str(ch);
+        }
+        caption.push_str("...");
+        self.draw_text(bounds, &caption, style);
+    }
+
     pub fn draw_text(&mut self, bounds: Rect, text: &str, style: &TextStyle) {
         self.commands.push(DrawCommand::Text {
             bounds: self.transform.transform_point(&bounds.origin()),

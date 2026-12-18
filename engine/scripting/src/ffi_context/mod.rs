@@ -387,28 +387,24 @@ pub project_add_entity: ProjectAddEntityFn,
         pub plugin_list_json: PluginListJsonFn,
         pub plugin_set_enabled: PluginSetEnabledFn,
         pub plugin_commands_json: PluginCommandsJsonFn,
+        // Luma 编辑器控件，只在末尾追加。
+        pub ui_dock_update: DockUpdateFn,
+        pub ui_inspector_row: InspectorRowFn,
+        pub ui_dock_transfer: DockTransferFn,
+        pub ui_tree_view_hit_test: TreeViewHitTestFn,
+        pub ui_tree_view_range: TreeViewRangeFn,
     }
 
-static mut FFI_CONTEXT: Option<Box<FfiContext>> = None;
+// 兼容旧示例的线程本地注册。正式编辑器将上下文直接交给拥有它的会话。
+thread_local! {
+    static FFI_CONTEXT: std::cell::RefCell<Option<Box<FfiContext>>> = const { std::cell::RefCell::new(None) };
+}
 
 pub fn set_ffi_context(ctx: FfiContext) {
-    unsafe {
-        let boxed = Box::new(ctx);
-        FFI_CONTEXT = Some(boxed);
-    }
+    FFI_CONTEXT.with_borrow_mut(|slot| *slot = Some(Box::new(ctx)));
 }
 
+/// 返回值仅在当前线程有效，直到下一次 set_ffi_context 或线程退出。
 pub fn get_ffi_context_ptr() -> *const FfiContext {
-    unsafe {
-        match &FFI_CONTEXT {
-            Some(boxed) => boxed.as_ref() as *const FfiContext,
-            None => std::ptr::null(),
-        }
-    }
+    FFI_CONTEXT.with_borrow(|slot| slot.as_deref().map_or(std::ptr::null(), std::ptr::from_ref))
 }
-
-
-
-
-
-

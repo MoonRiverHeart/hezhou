@@ -152,15 +152,18 @@ impl Block {
 
     /// 每帧更新：破防硬直倒计时与护盾恢复。
     pub fn update(&mut self, dt: f32) {
-        let dt = dt.max(0.0);
+        let mut dt = crate::math::valid_delta(dt);
         if self.break_timer > 0.0 {
-            self.break_timer -= dt;
-            if self.break_timer <= 0.0 {
-                self.break_timer = 0.0;
-                // 破防恢复后先恢复一半护盾，避免立刻再次破防。
-                self.guard = self.config.guard_max.max(0.0) * 0.5;
+            if dt < self.break_timer {
+                self.break_timer -= dt;
+                return;
             }
-        } else if !self.guarding {
+            dt -= self.break_timer;
+            self.break_timer = 0.0;
+            // 硬直结束时恢复一半护盾，剩余时间正常恢复。
+            self.guard = self.config.guard_max.max(0.0) * 0.5;
+        }
+        if !self.guarding {
             self.guard = (self.guard + self.config.guard_regen_per_second * dt)
                 .min(self.config.guard_max.max(0.0));
         }

@@ -6,7 +6,7 @@
 |----|------|------|
 | UT | `cargo test -p hezhou-core -p hezhou-dfx -p hezhou-ui` | 纯 Rust 逻辑、解析、属性反射、场景 |
 | FUZZ | `cargo +nightly fuzz run project_json` + `project_fuzz_smoke` | 任意 JSON 输入不 panic |
-| 接口 | `python scripts/check_ffi_contract.py` | Rust FfiContext / C# FfiContext / 编辑器装配三方字段一致 |
+| 接口 | `python scripts/check_ffi_contract.py` | Rust 与 C# 的字段名称和顺序一致，编辑器和 Mono thunk 均完成装配 |
 | 集成 | `project_roundtrip`、`project_ffi_contract` | 工程保存/加载、FFI 往返 |
 | E2E | `scripts/run_autotest.ps1` | 真实编辑器进程、UI 点击、截图、性能、错误采集 |
 | 意图 | `HEZHOU_AUTOTEST_MODE=intent` | 用户意图级功能，不依赖具体 widget id |
@@ -54,15 +54,16 @@ test-results/random/
 
 ## 3. 意图测试
 
-当前用例（`engine/scripts/IntentTestRunner.cs`）：
+`scripts/UITestPlan.cs` 定义命名用例、共享断言和结果计数。用例按注册顺序执行，同一个计划禁止重名。`intent` 包含 26 个编辑器场景和 3 个控件场景。
 
-- `intent.new_scene_defaults`
-- `intent.create_select_delete_entity`
-- `intent.parent_child_hierarchy`
-- `intent.undo_redo_property`
-- `intent.multi_select_batch`
-- `intent.console_open_close`
-- `intent.running_paused_editing`
+| 入口 | 验证范围 |
+|---|---|
+| `IntentTestRunner.cs` | 场景、实体、层级、撤销重做、多选、脚本、图标、命令面板、Console、材质、Gizmo、纹理、标签停靠和运行状态 |
+| `WidgetTestCases.cs` 的 `intent.tree_view` | 展开、折叠、清空选择、可见区间、64 位实体 ID 和分支删除 |
+| `intent.dock_transfer` | 跨区域移动标签、拒绝无效来源、恢复输入框 ID 与输入内容 |
+| `intent.inspector_row` | 三分量输入、只读模式、布尔开关和无效字段类型 |
+
+控件用例通过 C# 桥接操作原生控件树，在临时面板中运行。结束时回收子树并检查控件总数。视觉与意图用例复用 `EditorTestActions` 的场景操作。报告保留 `hezhou.autotest.v1` 的步骤字段，`path` 是用例名，`success` 是判定结果，失败时 `error` 给出具体原因。
 
 运行：
 
@@ -103,7 +104,13 @@ test-results/visual/visual/
 ├── 07_theme_dark.png
 ├── 08_widget_gallery_dark.png
 ├── 09_widget_gallery_light.png
-└── 10_editor_restored.png
+├── 10_editor_restored.png
+├── …
+├── 16_inspector_rows.png
+├── 17_hierarchy_drag.png
+├── …
+├── 32_drag_dock_right.png
+└── 33_drag_dock_back.png
 ```
 
 `visual` 模式通过真实编辑器渲染截图，适合验证：
@@ -116,19 +123,13 @@ test-results/visual/visual/
 
 `check_visual.py` 校验截图存在、1280x720 尺寸和非空；进一步的人工/AI 检查直接读取 PNG。
 
-### AI 如何新增意图
+### 注册用例
 
-1. 把用户目标写成一句可验证的意图，例如“选中一个 Cube 后删除，实体数恢复”。
-2. 在 `IntentTestRunner.RunAll()` 增加一个 `RunCase("intent.xxx", Method)`。
-3. 只通过 `EditorScript.Test*` 钩子操作编辑器，避免依赖易变的 widget id。
-4. 运行 `run_autotest.ps1 -Mode intent`，检查 `report.json` 和 `summary.txt`。
-5. 如果用例失败，先看 `errors[]`、`ui_tree.txt`、`final.png`、`traces/`，再决定是修产品还是修测试。
-
-### 后续演进
-
-- 将 `IntentTestRunner` 的硬编码 case 迁移到 JSON DSL（action/assert/wait），由 Python 生成并回放。
-- 每个 P0 功能（撤销/重做、父子层级、多选、Console）必须新增至少一个意图 case。
-- AI 生成的意图用例先进入 `test-results` 草稿，稳定后沉淀到 `IntentTestRunner`。
+1. 在 `IntentTestRunner.RunAll()` 中调用 `plan.Add("intent.xxx", Method)`。方法返回成功说明，失败时由 `TestCheck.Require`、`TestCheck.Equal` 或 `TestCheck.Near` 抛出异常，执行器记录该步骤并继续运行。
+2. 编辑器场景通过 `EditorScript.Test*` 操作。独立控件测试在 `WidgetTestCases.Register` 中复用 `InPanel`，避免写死控件 ID。
+3. 需要截图时在 `VisualTestRunner.BuildPlan()` 中调用 `plan.Capture("34_xxx", Setup, 10)`，末尾参数是执行动作后等待的帧数。同步更新 `check_visual.py` 的文件清单。准备失败或截图出错均记为失败。
+4. 增加 C# 文件时，在 `scripts/editor-sources.rsp` 中逐行填写相对 `scripts/` 的文件名。完整编译、热重载和打包使用同一份清单。
+5. 运行对应模式，核对 `report.json`、`summary.txt`。故障定位可结合 `errors[]`、`ui_tree.txt`、`final.png` 和 `traces/`。
 
 ## 4. DFX 关联
 

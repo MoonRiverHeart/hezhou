@@ -78,6 +78,7 @@ def main():
         dst_scripts.mkdir(parents=True)
         for cs in script_src.glob("*.cs"):
             shutil.copy2(cs, dst_scripts / cs.name)
+        shutil.copy2(script_src / "editor-sources.rsp", dst_scripts)
         dll = script_src / "bin" / "Mono" / "EditorScript.dll"
         if dll.exists():
             (dst_scripts / "bin" / "Mono").mkdir(parents=True)

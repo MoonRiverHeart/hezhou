@@ -120,23 +120,24 @@ impl Dodge {
 
     /// 推进闪避状态机。
     pub fn update(&mut self, dt: f32) {
-        let dt = dt.max(0.0);
-        match self.phase {
-            DodgePhase::Ready => {}
-            DodgePhase::Active => {
-                self.elapsed += dt;
-                if self.elapsed >= self.config.duration.max(0.0) {
-                    self.elapsed = self.config.duration.max(0.0);
-                    self.phase = DodgePhase::Cooldown;
-                    self.cooldown_remaining = self.config.cooldown.max(0.0);
-                }
+        let mut remaining = crate::math::valid_delta(dt);
+        if self.phase == DodgePhase::Active {
+            let duration = self.config.duration.max(0.0);
+            let active = (duration - self.elapsed).max(0.0);
+            if remaining < active {
+                self.elapsed += remaining;
+                return;
             }
-            DodgePhase::Cooldown => {
-                self.cooldown_remaining -= dt;
-                if self.cooldown_remaining <= 0.0 {
-                    self.cooldown_remaining = 0.0;
-                    self.phase = DodgePhase::Ready;
-                }
+            self.elapsed = duration;
+            self.phase = DodgePhase::Cooldown;
+            self.cooldown_remaining = self.config.cooldown.max(0.0);
+            remaining -= active;
+        }
+        // 跨越闪避结束点的时间属于冷却阶段。
+        if self.phase == DodgePhase::Cooldown {
+            self.cooldown_remaining = (self.cooldown_remaining - remaining).max(0.0);
+            if self.cooldown_remaining == 0.0 {
+                self.phase = DodgePhase::Ready;
             }
         }
     }

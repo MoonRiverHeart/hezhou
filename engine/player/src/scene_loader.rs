@@ -16,7 +16,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use hezhou_core::{GameState, Project, Scene};
+use hezhou_core::{Project, Scene};
 
 use crate::asset_index::PlayerAssetIndex;
 use crate::manifest::PlayerManifest;
@@ -93,8 +93,7 @@ pub fn builtin_test_scene() -> Scene {
     let mut scene = Scene::new();
     scene.create_cube();
     scene.create_directional_light();
-    // 内置场景仅用于渲染验证；GameState 由 host 的 renderer.set_game_state(1) 控制。
-    scene.state = GameState::Running;
+    // 与工程场景一致，由窗口会话统一进入和退出 Running。
     scene
 }
 

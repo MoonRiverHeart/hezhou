@@ -1,3 +1,4 @@
+pub mod frame;
 pub mod ecs;
 pub mod event;
 pub mod ffi;
@@ -49,10 +50,13 @@ impl Engine {
     }
 
     pub fn run_frame(&mut self, delta_time: f32) {
+        if !self.is_running {
+            return;
+        }
         self.time.update(delta_time);
 
         self.event_bus.dispatch_pre_update();
-        self.world.update(delta_time);
+        self.world.update(self.time.delta);
         self.event_bus.dispatch_post_update();
     }
 }

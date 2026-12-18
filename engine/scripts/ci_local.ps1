@@ -37,8 +37,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo test -j 1 -p hezhou-player --features mono-host
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Step "FFI contract"
-python scripts/check_ffi_contract.py
+Step "FFI contract and test runner"
+python scripts/verify.py contract
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Step "Fuzz harness check"

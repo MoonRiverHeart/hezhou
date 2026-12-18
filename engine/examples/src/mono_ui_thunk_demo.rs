@@ -500,6 +500,11 @@ fn main() {
         plugin_list_json: stub_plugin_list_json,
         plugin_set_enabled: stub_plugin_set_enabled,
         plugin_commands_json: stub_plugin_commands_json,
+        ui_dock_update: ui_ffi::ui_dock_update,
+        ui_inspector_row: ui_ffi::ui_inspector_row,
+        ui_dock_transfer: ui_ffi::ui_dock_transfer,
+        ui_tree_view_hit_test: ui_ffi::ui_tree_view_hit_test,
+        ui_tree_view_range: ui_ffi::ui_tree_view_range,
     };
     hezhou_scripting::ffi_context::set_ffi_context(ffi_ctx);
     let ffi_ptr = hezhou_scripting::ffi_context::get_ffi_context_ptr();

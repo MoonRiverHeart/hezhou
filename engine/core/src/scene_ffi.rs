@@ -78,11 +78,7 @@ pub extern "C" fn scene_set_entity_position(scene: *mut Scene, entity_id: u64, x
         return;
     }
     unsafe {
-        let entity = Entity::new(entity_id);
-        if let Some(mut transform) = (*scene).world.get_component::<LocalTransform>(entity) {
-            transform.position = Vec3::new(x, y, z);
-            (*scene).world.add_component(entity, transform);
-        }
+        (*scene).set_entity_position(Entity::new(entity_id), Vec3::new(x, y, z));
     }
 }
 
@@ -92,11 +88,7 @@ pub extern "C" fn scene_set_entity_rotation(scene: *mut Scene, entity_id: u64, x
         return;
     }
     unsafe {
-        let entity = Entity::new(entity_id);
-        if let Some(mut transform) = (*scene).world.get_component::<LocalTransform>(entity) {
-            transform.rotation = Quaternion::new(x, y, z, w);
-            (*scene).world.add_component(entity, transform);
-        }
+        (*scene).set_entity_rotation(Entity::new(entity_id), Quaternion::new(x, y, z, w));
     }
 }
 
@@ -106,11 +98,7 @@ pub extern "C" fn scene_set_entity_scale(scene: *mut Scene, entity_id: u64, x: f
         return;
     }
     unsafe {
-        let entity = Entity::new(entity_id);
-        if let Some(mut transform) = (*scene).world.get_component::<LocalTransform>(entity) {
-            transform.scale = Vec3::new(x, y, z);
-            (*scene).world.add_component(entity, transform);
-        }
+        (*scene).set_entity_scale(Entity::new(entity_id), Vec3::new(x, y, z));
     }
 }
 
@@ -383,10 +371,9 @@ pub extern "C" fn scene_rotate_entity(scene: *mut Scene, entity_id: u64, angle_d
     }
     unsafe {
         let entity = Entity::new(entity_id);
-        if let Some(mut transform) = (*scene).world.get_component::<LocalTransform>(entity) {
+        if let Some(transform) = (*scene).world.get_component_mut::<LocalTransform>(entity) {
             let rotation = crate::math::Quaternion::from_axis_angle(crate::math::Vec3::up(), angle_degrees.to_radians());
             transform.rotation = rotation * transform.rotation;
-            (*scene).world.add_component(entity, transform);
         }
     }
 }
@@ -561,7 +548,7 @@ pub extern "C" fn scene_get_child_count(scene: *const Scene, parent_id: u64) -> 
     }
     unsafe {
         let parent = Entity::new(parent_id);
-        (*scene).get_children(parent).len()
+        (*scene).world.children(parent).len()
     }
 }
 
@@ -572,7 +559,7 @@ pub extern "C" fn scene_get_child_id(scene: *const Scene, parent_id: u64, index:
     }
     unsafe {
         let parent = Entity::new(parent_id);
-        let children = (*scene).get_children(parent);
+        let children = (*scene).world.children(parent);
         children.get(index).map(|c| c.id).unwrap_or(0)
     }
 }

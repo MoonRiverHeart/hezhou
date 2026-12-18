@@ -192,6 +192,7 @@ impl AnimationActionBridge {
     /// 返回的事件同时会从内部缓冲中取走；如需按 gameplay 的
     /// [`AnimationEventSource`] 接口拉取，可用 `update` 返回的 `Vec` 或 `drain_events`。
     pub fn update(&mut self, dt: f32) -> Vec<AnimationEvent> {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let state_events = self.machine.update(dt);
         self.raw_events.extend(state_events.iter().cloned());
         let mapped = self.mapper.map_events(state_events);
@@ -219,16 +220,16 @@ impl AnimationActionBridge {
 
     /// 当前动作的剩余时间（秒）。
     ///
-    /// - 一次性动作（攻击/受击/闪避/死亡等）：`Some(duration - time)`；
+    /// - 一次性动作返回按播放速度换算的实际剩余秒数，暂停时返回 None。
     /// - 循环动作（待机/奔跑/格挡保持）或未绑定 clip：`None`，表示由 gameplay
     ///   时间驱动（符合 gameplay `ActionStateBridge::state_remaining` 的默认约定）。
     pub fn state_remaining(&self) -> Option<f32> {
         let state = self.machine.current_state();
         let entry = self.machine.entry(state)?;
-        if entry.looping || entry.duration() <= 0.0 {
+        if entry.looping || entry.duration() <= 0.0 || !entry.speed.is_finite() || entry.speed <= 0.0 {
             return None;
         }
-        Some((entry.duration() - self.machine.current_time()).max(0.0))
+        Some((entry.duration() - self.machine.current_time()).max(0.0) / entry.speed)
     }
 
     // ---- 内部实现 -----------------------------------------------------

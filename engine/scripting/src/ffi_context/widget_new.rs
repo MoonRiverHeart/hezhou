@@ -101,3 +101,11 @@ pub type TabWidgetSetReorderableFn = extern "C" fn(WidgetTreeHandle, u64, bool);
 pub type RegisterTabDragEndThunkPtrFn = extern "C" fn(*const std::ffi::c_void);
 pub type LoadImageTextureFn = extern "C" fn(*const std::ffi::c_char) -> u64;
 pub type SetGizmo3DFn = extern "C" fn(i32, f32, f32, f32);
+
+// Luma 编辑器控件。缓冲区和属性名只在本次调用期间借用。
+pub type DockUpdateFn = unsafe extern "C" fn(*mut f32, usize, u32) -> bool;
+pub type InspectorRowFn = unsafe extern "C" fn(WidgetTreeHandle, u64, *const c_char, u32, u32) -> u64;
+pub type DockTransferFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u64, u64, usize) -> bool;
+pub type TreeViewHitTestFn = extern "C" fn(WidgetTreeHandle, u64, f32, f32) -> u64;
+pub type TreeViewRangeFn =
+    unsafe extern "C" fn(WidgetTreeHandle, u64, u64, u64, *mut u64, u32) -> u32;

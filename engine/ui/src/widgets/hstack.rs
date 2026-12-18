@@ -17,6 +17,7 @@ pub struct HStack {
     flags: WidgetFlags,
     pub spacing: f32,
     pub padding: EdgeInsets,
+    pub(crate) inspector: Option<luma_ui::inspector::Field>,
 }
 
 impl HStack {
@@ -31,6 +32,7 @@ impl HStack {
             flags: WidgetFlags::default(),
             spacing: 8.0,
             padding: EdgeInsets::zero(),
+            inspector: None,
         }
     }
 

@@ -173,8 +173,8 @@ fn draw(&mut self, canvas: &mut Canvas) {
             });
         
         let padding = 8.0;
-        canvas.draw_text(
-            Rect::new(padding, 0.0, width - padding * 2.0, height),
+        canvas.draw_caption(
+            Rect::new(padding, 0.0, (width - padding * 2.0).max(0.), height),
             &self.text,
             &text_style,
         );

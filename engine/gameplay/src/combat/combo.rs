@@ -375,7 +375,7 @@ impl ComboAction {
 
     /// 推进时间。
     pub fn advance(&mut self, dt: f32) {
-        self.elapsed += dt.max(0.0);
+        self.elapsed += crate::math::valid_delta(dt);
     }
 
     /// 当前阶段。
@@ -501,6 +501,7 @@ impl ComboState {
         let Some(mut current) = self.current else {
             return ComboUpdate::default();
         };
+        let previous = current.elapsed;
         current.advance(dt);
         let Some(definition) = graph.attack(current.attack) else {
             self.current = None;
@@ -521,10 +522,12 @@ impl ComboState {
         // 连招衔接：排队输入在窗口开始后立即生效（可取消当前后摇/判定）。
         if let Some(next) = current.queued {
             if current.elapsed >= combo_window.start
-                && current.elapsed <= combo_window.end
+                && previous <= combo_window.end
                 && graph.can_chain(current.attack, next)
             {
-                let next_action = ComboAction::new(next);
+                // 窗口可能在单个长帧中完整经过，衔接点后的时间归入下一招。
+                let mut next_action = ComboAction::new(next);
+                next_action.advance(current.elapsed - previous.max(combo_window.start));
                 let next_definition = graph.attack(next);
                 let (next_phase, next_hitbox) = match next_definition {
                     Some(next_definition) => (
@@ -537,6 +540,16 @@ impl ComboState {
                     ),
                     None => (AttackPhase::Startup, None),
                 };
+                if next_phase == AttackPhase::Finished {
+                    self.current = None;
+                    return ComboUpdate {
+                        phase: Some(next_phase),
+                        started: Some(next),
+                        chained: Some(next),
+                        finished: Some(next),
+                        ..ComboUpdate::default()
+                    };
+                }
                 self.current = Some(next_action);
                 return ComboUpdate {
                     action: Some(next),

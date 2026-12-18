@@ -5,6 +5,36 @@ namespace Hezhou
 {
     public static partial class UI
     {
+        public static bool DockUpdate(float[] data, uint action)
+        {
+            if (data == null || data.Length == 0 || _ffi.ui_dock_update == IntPtr.Zero) return false;
+            var update = Marshal.GetDelegateForFunctionPointer<DockUpdateDelegate>(_ffi.ui_dock_update);
+            // Rust 在本次调用中原地更新，返回后不保留托管数组地址。
+            GCHandle pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                return update(pin.AddrOfPinnedObject(), (UIntPtr)data.Length, action);
+            }
+            finally
+            {
+                pin.Free();
+            }
+        }
+
+        public static bool DockTransfer(ulong source, ulong destination, ulong contentId, int at)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_dock_transfer == IntPtr.Zero || at < 0) return false;
+            var transfer = Marshal.GetDelegateForFunctionPointer<DockTransferDelegate>(_ffi.ui_dock_transfer);
+            return transfer(_widgetTree, source, destination, contentId, (UIntPtr)at);
+        }
+
+        public static ulong InspectorRow(ulong parentId, string name, uint kind, bool readOnly)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_inspector_row == IntPtr.Zero) return 0;
+            var create = Marshal.GetDelegateForFunctionPointer<InspectorRowDelegate>(_ffi.ui_inspector_row);
+            return create(_widgetTree, parentId, name ?? "", kind, readOnly ? 1u : 0u);
+        }
+
         public static ulong CreateTabWidget(ulong parentId, float x, float y, float width, float height)
         {
             if (_ffi.ui_create_tab_widget == IntPtr.Zero)
@@ -177,6 +207,35 @@ namespace Hezhou
             func(_widgetTree, treeViewId, nodeId);
         }
         
+        public static ulong TreeViewHitTest(ulong treeViewId, float x, float y)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_tree_view_hit_test == IntPtr.Zero) return 0;
+            var hitTest = Marshal.GetDelegateForFunctionPointer<TreeViewHitTestDelegate>(_ffi.ui_tree_view_hit_test);
+            return hitTest(_widgetTree, treeViewId, x, y);
+        }
+
+        // anchor 和 target 是节点 ID。区间按可见行排序，返回绑定数据（含两个端点）。
+        public static ulong[] TreeViewRange(ulong treeViewId, ulong anchor, ulong target)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_tree_view_range == IntPtr.Zero) return new ulong[0];
+            var range = Marshal.GetDelegateForFunctionPointer<TreeViewRangeDelegate>(_ffi.ui_tree_view_range);
+            uint count = range(_widgetTree, treeViewId, anchor, target, IntPtr.Zero, 0);
+            if (count == 0 || count > int.MaxValue) return new ulong[0];
+
+            var data = new ulong[count];
+            GCHandle pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                uint written = range(_widgetTree, treeViewId, anchor, target, pin.AddrOfPinnedObject(), count);
+                // 两次调用之间若行数发生变化，不能把部分结果当作完整选区。
+                return written == count ? data : new ulong[0];
+            }
+            finally
+            {
+                pin.Free();
+            }
+        }
+
         public static ulong TreeViewGetSelected(ulong treeViewId)
         {
             if (_ffi.ui_tree_view_get_selected == IntPtr.Zero)

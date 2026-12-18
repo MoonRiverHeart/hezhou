@@ -166,7 +166,7 @@ clip 事件名约定（来自动画资产命名，可用 `mapper_mut().register_
   停止输入/AI 并让 palette 停在最后一帧；
 - **一次性动作不循环**：`ActionState::is_one_shot()`（Land/Attack/HeavyAttack/Dodge/Hit/Death）
   即使注册的 binding 标记循环也会被强制 `looping = false`；`Block` 是保持型动作，默认循环；
-- **state_remaining**：一次性动作返回 `Some(duration - time)`；循环动作/未绑定 clip 返回
+- **state_remaining**：一次性动作返回 `Some((duration - time) / speed)`。暂停、循环或未绑定 clip 时返回
   `None`（表示由 gameplay 时间驱动），符合 gameplay `ActionStateBridge` 的约定。
 
 ## 7. physics ↔ gameplay 集成（`PhysicsCombatAdapter`）
@@ -187,21 +187,19 @@ integration::physics::PhysicsCombatAdapter
 ### 7.1 每帧顺序（单一积分来源）
 
 ```text
-每帧 frame_dt：
+每个渲染帧调用一次 adapter.advance_with(frame_dt, ...)，每个固定子步依次执行
   1. input -> gameplay CharacterMotor::step(fixed_dt, &input, &adapter.character_query_for(player))
        - motor 内部只调用 CharacterCollisionQuery::move_capsule / ground_probe 做扫掠
        - 位移/重力/跳跃速度全部由 gameplay motor 积分
   2. adapter.sync_character_transform(player, output.position)
        - 把 motor 的脚底位置写到角色 Kinematic body（physics 不参与角色积分）
-  3. adapter.advance(frame_dt)
-       - 按 FixedTimestep 只推进动态刚体（道具/敌人受击位移等）
-       - 绝不调用 physics::CharacterMotor::step
-  4. 命中帧：runtime.detect(&adapter.combat_hit_query_for(player), &hitbox, &pose)
+  3. 命中帧：runtime.detect(&adapter.combat_hit_query_for(player), &hitbox, &pose)
        - 结果 target 已由 body_id 映射为业务 CombatantId，并按目标去重
-  5. DamageEvent::from_contact(source, contact, amount, kind)
+  4. DamageEvent::from_contact(source, contact, amount, kind)
        -> resolve_damage(&mut health, block, dodge, forward, &event)
-  6. 相机：camera.update(..., &adapter.camera_query_for(player)) 做防穿墙，
+  5. 相机：camera.update(..., &adapter.camera_query_for(player)) 做防穿墙，
      锁定视线：adapter.camera_query_for(player).has_line_of_sight(from, to)
+  6. 子步回调返回后，适配器自动推进一次动态刚体。
 ```
 
 关键约定：
@@ -209,7 +207,7 @@ integration::physics::PhysicsCombatAdapter
 - **唯一积分来源**：角色运动 = gameplay `CharacterMotor`；physics `advance` 只处理动态刚体。
   角色 body 是 `Kinematic`，不会被 physics `step` 积分，位置只由 `sync_character_transform` 写入；
 - **固定步**：`adapter.timestep().step()` 是 gameplay motor 每步的 `dt`；
-  `adapter.advance(frame_dt).steps` 是本次物理应跑的步数，`alpha` 用于渲染插值；
+  `advance_with` 返回的 `steps` 是实际执行的子步数，`alpha` 用于渲染插值。回调内再次调用 `advance` 会重复积分。
 - **过滤器透传**：`set_character_filter` / `set_camera_filter` / `set_hit_filter`（或
   `set_*_layer_mask`）直接传给 physics 查询；`*_query_for(combatant)` 会自动排除该
   combatant 的**第一个** body（`QueryFilter` 0.2 只支持排除单个 body）；
@@ -230,14 +228,11 @@ adapter.spawn_character(player, Vec3::new(0.0, 2.0, 0.0), 0.35, 1.8);
 
 let mut motor = CharacterMotor::with_position(MotorConfig::default(), Vec3::new(0.0, 2.0, 0.0));
 let input = MotorInput::default();
-let fixed_dt = adapter.timestep().step();
-for _ in 0..120 {
-    let output = {
-        let query = adapter.character_query_for(player);
-        motor.step(fixed_dt, &input, &query)
-    };
-    adapter.sync_character_transform(player, output.position);
-    adapter.advance(fixed_dt);
+for _ in 0..60 {
+    adapter.advance_with(1.0 / 30.0, |physics, dt| {
+        let output = motor.step(dt, &input, &physics.character_query_for(player));
+        physics.sync_character_transform(player, output.position);
+    });
 }
 assert!(motor.is_grounded());
 ```

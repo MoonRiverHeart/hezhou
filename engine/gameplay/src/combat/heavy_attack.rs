@@ -118,7 +118,7 @@ impl HeavyAttack {
     /// 推进蓄力计时。
     pub fn update(&mut self, dt: f32) {
         if self.charging {
-            self.elapsed += dt.max(0.0);
+            self.elapsed += crate::math::valid_delta(dt);
         }
     }
 

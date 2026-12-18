@@ -1,5 +1,5 @@
 use crate::ecs::Component;
-use crate::math::{Vec3, Quaternion};
+use crate::math::{Mat4, Vec3, Quaternion};
 use serde::{Deserialize, Serialize};
 
 /// 每实体 PBR 材质（0.2，编辑器/Project 持久化用）。
@@ -256,7 +256,7 @@ impl BoundsComponent {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct LocalTransform {
     pub position: Vec3,
     pub rotation: Quaternion,
@@ -268,7 +268,20 @@ impl Component for LocalTransform {
     fn type_name() -> &'static str { "LocalTransform" }
 }
 
+impl Default for LocalTransform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LocalTransform {
+    /// 与 Mat4::transform_point 的存储约定一致，按缩放、旋转、平移的顺序作用于点。
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::scale(self.scale)
+            * Mat4::from_quaternion(self.rotation)
+            * Mat4::translate(self.position)
+    }
+
     pub fn new() -> Self {
         Self {
             position: Vec3::zero(),

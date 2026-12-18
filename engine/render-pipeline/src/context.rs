@@ -103,6 +103,8 @@ pub struct RenderContext {
     pub selected_entity_ids: Vec<hezhou_core::ecs::EntityId>,
     /// 当前帧索引（用于动态资源轮转）
     pub frame_index: u32,
+    /// 独立演示窗口没有场景时使用的立方体模型。
+    pub fallback_model: Option<hezhou_core::Mat4>,
     /// 是否绘制 3D Gizmo 轴线段
     pub gizmo_visible: bool,
     /// Gizmo 世界坐标
@@ -132,6 +134,7 @@ impl Default for RenderContext {
             viewport_extent: ViewportExtent::new(1280, 720),
             selected_entity_ids: Vec::new(),
             frame_index: 0,
+            fallback_model: None,
             gizmo_visible: false,
             gizmo_position: [0.0, 0.0, 0.0],
             sky_enabled: true,

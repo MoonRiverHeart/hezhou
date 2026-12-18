@@ -16,9 +16,9 @@ namespace Hezhou
         {
             if (category == null || category.Length == 0) return 1; // default: 位置
             string lower = category.ToLower();
-            if (lower == "geometry" || lower == "mesh" || lower == "几何") return 0;
+            if (lower == "geometry" || lower == "identity" || lower == "mesh" || lower == "几何") return 0;
             if (lower == "position" || lower == "transform" || lower == "位置") return 1;
-            if (lower == "render" || lower == "material" || lower == "渲染") return 2;
+            if (lower == "render" || lower == "renderable" || lower == "light" || lower == "material" || lower == "渲染") return 2;
             if (lower == "motion" || lower == "script" || lower == "运动") return 3;
             if (lower == "physics" || lower == "物理") return 4;
             return 1; // default: 位置
@@ -174,54 +174,25 @@ namespace Hezhou
             UI.ThemeSetBackground(_audioTestButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_audioTestButtonId, ThemeRole.TextPrimary);
 
-            // === SplitView-based Main Layout ===
-            // Structure:
-            //   OuterSplitView (Horizontal): LeftCenterZone | PropertiesPanel
-            //     LeftCenterSplitView (Vertical): TopZone | AssetPanel
-            //       InnerSplitView (Horizontal): ProjectPanel | PreviewPanel
-            //     PropertiesPanel (with 5-tab TabWidget)
-
-            // Outer Horizontal SplitView: Left+Center (75%) | Properties (25%)
-            _outerSplitViewId = UI.CreateSplitView(rootId, 0, mainY, _screenWidth, mainHeight, 0);
-            UI.SplitViewSetSplitRatio(_outerSplitViewId, 0.72f);
-            UI.SplitViewSetMinRatio(_outerSplitViewId, 0.4f);
-            UI.SplitViewSetMaxRatio(_outerSplitViewId, 0.9f);
-            UI.SplitViewSetOnRatioChange(_outerSplitViewId, _outerSplitViewRatioCallback);
-
-            // First pane of outer SplitView: LeftCenter zone
+            // 工作区由三个可嵌套分栏组成。先固定子面板顺序，再装配各自内容。
+            _outerSplitViewId = _workspace.Attach(rootId, 0, mainY, _screenWidth, mainHeight);
             _leftCenterPanel = new Panel(_outerSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
-            
-            // Second pane of outer SplitView: Properties panel
+            _workspace.Bind(_leftCenterPanel);
             _rightPanel = new Panel(_outerSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
-
             _rightMaxButtonId = UI.CreateButton(_rightPanel.Id, 26f, 22f, "□");
-            UI.SetWidgetLayout(_rightMaxButtonId, _screenWidth * 0.28f - 34f, 8f, 26f, 22f);
+            UpdateRightMaxButtonPosition();
             UI.SetOnClick(_rightMaxButtonId, _rightMaxClickCallback);
             UI.ThemeSetBackground(_rightMaxButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_rightMaxButtonId, ThemeRole.TextPrimary);
 
-            // LeftCenter Vertical SplitView: Top (70%) | Asset (30%)
-            _leftCenterSplitViewId = UI.CreateSplitView(_leftCenterPanel.Id, 0, 0, 0, 0, 1);
-            UI.SplitViewSetSplitRatio(_leftCenterSplitViewId, 0.7f);
-            UI.SplitViewSetMinRatio(_leftCenterSplitViewId, 0.3f);
-            UI.SplitViewSetMaxRatio(_leftCenterSplitViewId, 0.85f);
-            UI.SplitViewSetOnRatioChange(_leftCenterSplitViewId, _leftCenterSplitViewRatioCallback);
-
-            // First pane of LeftCenter SplitView: Top zone
+            _leftCenterSplitViewId = _assets.Attach(_leftCenterPanel.Id, 1);
             _topPanel = new Panel(_leftCenterSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
-
-            // Second pane of LeftCenter SplitView: Asset panel
             _assetPanel = new Panel(_leftCenterSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
+            _assets.Bind(_assetPanel);
 
-            // Inner Horizontal SplitView: Project (33%) | Preview (67%)
-            _innerHorizontalSplitViewId = UI.CreateSplitView(_topPanel.Id, 0, 0, 0, 0, 0);
-            UI.SplitViewSetSplitRatio(_innerHorizontalSplitViewId, 0.38f);
-            UI.SplitViewSetMinRatio(_innerHorizontalSplitViewId, 0.15f);
-            UI.SplitViewSetMaxRatio(_innerHorizontalSplitViewId, 0.5f);
-            UI.SplitViewSetOnRatioChange(_innerHorizontalSplitViewId, _innerHorizontalSplitViewRatioCallback);
-
-            // First pane of Inner SplitView: Project panel
+            _innerHorizontalSplitViewId = _project.Attach(_topPanel.Id, 0);
             _projectPanel = new Panel(_innerHorizontalSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
+            _project.Bind(_projectPanel);
             UI.CreateLabel(_projectPanel.Id, 10f, 10f, 200f, 25f, "项目结构");
             CreateProjectStructureTree();
 
@@ -231,8 +202,8 @@ namespace Hezhou
             UI.ThemeSetIconColor(previewIcon, ThemeRole.Success);
             UI.CreateLabel(_previewPanel.Id, 34f, 10f, 200f, 25f, "游戏预览");
             
-            float initialPreviewWidth = _screenWidth * 0.75f * 0.67f - 20f;
-            float initialPreviewHeight = mainHeight * 0.7f - 50f;
+            float initialPreviewWidth = _screenWidth * _workspace.Ratio * (_project.Collapsed ? 1f : 1f - _project.Ratio) - 20f;
+            float initialPreviewHeight = mainHeight * (_assets.Collapsed ? 1f : _assets.Ratio) - 50f;
             if (initialPreviewWidth < 100f) initialPreviewWidth = 100f;
             if (initialPreviewHeight < 100f) initialPreviewHeight = 100f;
             
@@ -303,11 +274,20 @@ namespace Hezhou
                 textureTabContent = BuildTextureTabContent(_assetTabWidget.Id, false);
             }
 
-            ulong scriptTabContent = UI.CreateVStack(_assetTabWidget.Id, 5f);
-            UI.CreateLabel(scriptTabContent, 200f, 25f, "脚本列表 (待实现)");
-            
-            ulong sceneTabContent = UI.CreateVStack(_assetTabWidget.Id, 5f);
-            UI.CreateLabel(sceneTabContent, 200f, 25f, "场景列表 (待实现)");
+            _assetScriptTreeId = UI.CreateTreeView(_assetTabWidget.Id, 0, 0, 0, 0);
+            _assetScriptRootId = UI.TreeViewAddNode(_assetScriptTreeId, 0, "scripts", 0, true);
+            _assetScriptNodes.Clear();
+            RefreshScriptFiles(_assetScriptTreeId, _assetScriptRootId, _assetScriptNodes, "");
+            UI.TreeViewSetOnSelect(_assetScriptTreeId, _treeNodeSelectCallback);
+            UI.TreeViewExpandNode(_assetScriptTreeId, _assetScriptRootId);
+
+            _assetSceneTreeId = UI.CreateTreeView(_assetTabWidget.Id, 0, 0, 0, 0);
+            _assetSceneRootId = UI.TreeViewAddNode(_assetSceneTreeId, 0, "当前场景", 0, true);
+            _sceneEntityNodes.Clear();
+            UI.TreeViewSetOnSelect(_assetSceneTreeId, _treeNodeSelectCallback);
+            UI.TreeViewSetOnToggle(_assetSceneTreeId, _treeNodeToggleCallback);
+            UI.TreeViewExpandNode(_assetSceneTreeId, _assetSceneRootId);
+            RefreshProjectSearch();
 
             // 0.2 工程资产数据库面板：扫描/导入 glTF + 扫描结果摘要
             ulong projectAssetTabContent = UI.CreateVStack(_assetTabWidget.Id, 6f);
@@ -472,8 +452,8 @@ namespace Hezhou
             {
                 _assetTabWidget.AddTab("纹理", textureTabContent, false);
             }
-            _assetTabWidget.AddTab("脚本", scriptTabContent, false);
-            _assetTabWidget.AddTab("场景", sceneTabContent, false);
+            _assetTabWidget.AddTab("脚本", _assetScriptTreeId, false);
+            _assetTabWidget.AddTab("场景", _assetSceneTreeId, false);
             _assetTabWidget.AddTab("工程", projectAssetTabContent, false);
             _assetTabWidget.AddTab("Profiler", _profilerTabContentId, false);
             _assetTabWidget.AddTab("Build", buildSettingsTabContent, false);
@@ -492,18 +472,11 @@ namespace Hezhou
             
             _propsTabWidget = new TabWidget(_rightPanel.Id, 5f, tabWidgetY, 0, tabWidgetHeight);
             
-            // 属性页内容用 VStack 直接作为 Tab 内容。
-            // ScrollView 在“隐藏 Tab 首次显示”时会保留 0 尺寸（已知布局缺陷），
-            // 会导致切换主题/切 Tab 后属性行不可见；属性列表本身很短，先不套 ScrollView。
-            _geometryTabContentId = UI.CreateVStack(_propsTabWidget.Id, 5f);
-            ulong geometryVStack = _geometryTabContentId;
-            
-            _positionTabContentId = UI.CreateVStack(_propsTabWidget.Id, 5f);
-            ulong positionVStack = _positionTabContentId;
-            
-            _renderTabContentId = UI.CreateVStack(_propsTabWidget.Id, 5f);
-            ulong renderVStack = _renderTabContentId;
-            
+            // 由 ScrollView 根据实际行高计算滚动范围，适应窄停靠区和动态脚本列表。
+            ulong geometryVStack = CreateInspectorPage(out _geometryTabContentId);
+            ulong positionVStack = CreateInspectorPage(out _positionTabContentId);
+            ulong renderVStack = CreateInspectorPage(out _renderTabContentId);
+
             // === 管线选择区域 (渲染tab顶部) ===
             UI.CreateLabel(renderVStack, RIGHT_PANEL_WIDTH - 40f, 20f, "管线选择:");
             
@@ -546,47 +519,23 @@ namespace Hezhou
             // 0.2 per-entity PBR 材质编辑（task-26）
             BuildPbrMaterialPanel(renderVStack);
             
-            _motionTabContentId = UI.CreateVStack(_propsTabWidget.Id, 5f);
-            
-            _physicsTabContentId = UI.CreateVStack(_propsTabWidget.Id, 5f);
-            ulong physicsVStack = _physicsTabContentId;
-
-            // Build property panels for each category tab
+            ulong motionVStack = CreateInspectorPage(out _motionTabContentId);
+            ulong physicsVStack = CreateInspectorPage(out _physicsTabContentId);
+            ulong[] pages = { geometryVStack, positionVStack, renderVStack, motionVStack, physicsVStack };
             _propertyDescriptors.Clear();
-            _propertyCallbacks.Clear();
-            _propertyInputFieldCallbacks.Clear();
-            
             uint propCount = UI.EntityGetPropertyCount();
             
             // Categorize properties into tab content containers
             for (uint i = 0; i < propCount; i++)
             {
                 string name = UI.EntityGetPropertyName(i);
-                uint type = UI.EntityGetPropertyType(i);
-                string category = UI.EntityGetPropertyCategory(i);
-                bool readOnly = UI.EntityGetPropertyReadOnly(i);
-                
-                int tabIndex = MapCategoryToTabIndex(category);
-                ulong targetContainer;
-                
-                switch (tabIndex)
-                {
-                    case 0: targetContainer = geometryVStack; break;
-                    case 1: targetContainer = positionVStack; break;
-                    case 2: targetContainer = renderVStack; break;
-                    case 3: targetContainer = _motionTabContentId; break;
-                    case 4: targetContainer = physicsVStack; break;
-                    default: targetContainer = positionVStack; break;
-                }
-                
-                BuildSingleProperty(targetContainer, name, type, category, readOnly);
+                PropertyKind kind = (PropertyKind)UI.EntityGetPropertyType(i);
+                int tab = MapCategoryToTabIndex(UI.EntityGetPropertyCategory(i));
+                BuildSingleProperty(pages[tab], name, kind, UI.EntityGetPropertyReadOnly(i));
             }
-            
-            // Build Motion tab: script dropdown + 绑定 button + binding list
-            BuildMotionTab(_motionTabContentId);
-            
-            // 属性页直接使用 VStack，无需 ScrollView content size。
-            
+
+            BuildMotionTab(motionVStack);
+
             _propsTabWidget.AddTab("几何", _geometryTabContentId, false);
             _propsTabWidget.AddTab("位置", _positionTabContentId, false);
             _propsTabWidget.AddTab("渲染", _renderTabContentId, false);
@@ -599,51 +548,7 @@ namespace Hezhou
             }
             _propsTabWidget.SetOnSelect(_tabSelectCallback);
 
-            // === Status Bar (fixed, bottom) ===
-            _statusBar = new Panel(rootId, 0, statusY, _screenWidth, STATUS_BAR_HEIGHT, ThemeRole.ToolbarBg);
-            _statusItems = new List(_statusBar.Id, 0f, true);
-            UI.SetWidgetLayout(_statusItems.Id, 10f, 0f, _screenWidth - 20f, STATUS_BAR_HEIGHT);
-            
-            float fontSize = 15f;
-            float itemHeight = STATUS_BAR_HEIGHT - 4f;
-            
-            _fpsItem = _statusItems.AddItem("FPS: 0", false);
-            UI.SetWidgetLayout(_fpsItem.Id, 0f, 2f, 110f, itemHeight);
-            UI.SetListItemFontSize(_fpsItem.Id, fontSize);
-
-            _statusItem = _statusItems.AddItem("状态: 就绪", true);
-            UI.SetWidgetLayout(_statusItem.Id, 120f, 2f, 130f, itemHeight);
-            UI.SetListItemFontSize(_statusItem.Id, fontSize);
-
-            _projectItem = _statusItems.AddItem("项目: 未命名", true);
-            UI.SetWidgetLayout(_projectItem.Id, 260f, 2f, 130f, itemHeight);
-            UI.SetListItemFontSize(_projectItem.Id, fontSize);
-
-            _selectionItem = _statusItems.AddItem("选择: 0", true);
-            UI.SetWidgetLayout(_selectionItem.Id, 400f, 2f, 110f, itemHeight);
-            UI.SetListItemFontSize(_selectionItem.Id, fontSize);
-
-            _themeItem = _statusItems.AddItem(Theme.IsDark ? "主题: 深色" : "主题: 浅色", true);
-            UI.SetWidgetLayout(_themeItem.Id, 520f, 2f, 120f, itemHeight);
-            UI.SetListItemFontSize(_themeItem.Id, fontSize);
-
-            // 0.2 渲染质量/PBR 摘要（文本由 Update() 每帧刷新，见 EditorScript.cs）
-            _renderItem = _statusItems.AddItem("渲染: Legacy", true);
-            UI.SetWidgetLayout(_renderItem.Id, 650f, 2f, 270f, itemHeight);
-            UI.SetListItemFontSize(_renderItem.Id, fontSize);
-
-            // 0.2 资产数据库 / 音频状态摘要（task-16）
-            _assetItem = _statusItems.AddItem("资产: -", true);
-            UI.SetWidgetLayout(_assetItem.Id, 930f, 2f, 110f, itemHeight);
-            UI.SetListItemFontSize(_assetItem.Id, fontSize);
-
-            _audioItem = _statusItems.AddItem("音频: -", true);
-            UI.SetWidgetLayout(_audioItem.Id, 1050f, 2f, 110f, itemHeight);
-            UI.SetListItemFontSize(_audioItem.Id, fontSize);
-
-            _errorItem = _statusItems.AddItem("错误: 0", true);
-            UI.SetWidgetLayout(_errorItem.Id, 1170f, 2f, 100f, itemHeight);
-            UI.SetListItemFontSize(_errorItem.Id, fontSize);
+            CreateStatusBar(rootId, statusY);
 
             // === Script Editor Panel (pre-created, initially hidden) ===
             // Created under rootId at the same level as outerSplitView, toggled via SetWidgetVisible
@@ -687,186 +592,57 @@ namespace Hezhou
         private static ulong BuildTextureTabContent(ulong parentId, bool compact)
         {
             ulong textureTabContent = UI.CreateScrollView(parentId, 0, 0, 0, 0);
-            ulong textureContentStack = UI.CreateVStack(textureTabContent, 6f);
+            ulong textureContentStack = _textureStack = UI.CreateVStack(textureTabContent, 6f);
             UI.SetWidgetLayout(textureContentStack, 5f, 5f, compact ? 320f : 880f, 300f);
             UI.CreateLabel(textureContentStack, 300f, 22f, "纹理库");
-            _assetTextureGridViewId = UI.CreateGridView(textureContentStack, 0f, 0f, compact ? 300f : 860f, 240f, compact ? 48 : 64);
+            _assetTextureGridViewId = UI.CreateGridView(textureContentStack, 0f, 0f, compact ? 300f : 860f, 240f, 56);
             RefreshTextureGridView();
             UI.GridViewSetOnClick(_assetTextureGridViewId, _textureGridClickCallback);
             _assetTextureTabContentId = textureTabContent;
             return textureTabContent;
         }
 
-        // === Build a single property widget into a target container ===
-        // 现代 Inspector 行：一行内 Label + 输入控件，避免标签/输入各占一行。
-        private static ulong CreatePropertyRow(ulong parentContainerId, string displayName, out ulong labelId)
+        private static ulong CreateInspectorPage(out ulong contentId)
         {
-            ulong rowId = UI.CreateHStack(parentContainerId, 6f);
-            string labelText = displayName.Length > 10 ? displayName.Substring(0, 9) + "." : displayName;
-            labelId = UI.CreateLabel(rowId, 150f, 24f, labelText + ":");
-            return rowId;
+            contentId = UI.CreateScrollView(_propsTabWidget.Id, 0, 0, 0, 0);
+            return UI.CreateVStack(contentId, 5f);
         }
 
-        private static void BuildSingleProperty(ulong parentContainerId, string name, uint type, string category, bool readOnly)
+        private static void BuildSingleProperty(ulong parent, string name, PropertyKind kind, bool readOnly)
         {
-            PropertyDescriptor desc = new PropertyDescriptor();
-            desc.Name = name;
-            desc.Type = type;
-            desc.Category = category;
-            desc.ReadOnly = readOnly;
+            string title = name.Replace('_', ' ');
+            if (title.Length > 0) title = char.ToUpperInvariant(title[0]) + title.Substring(1);
+            ulong row = UI.InspectorRow(parent, title, (uint)kind, readOnly);
+            if (row == 0) return;
 
-            string displayName = name.Length > 0 ? name.Substring(0, 1).ToUpper() + name.Substring(1) : name;
-            ulong rowId = CreatePropertyRow(parentContainerId, displayName, out desc.LabelId);
-
-            if (type == 1) // Float3
+            // 第一个子节点为属性名，后续节点与值的各分量一一对应。
+            ulong[] ids = new ulong[UI.WidgetGetChildCount(row) - 1];
+            for (uint i = 0; i < ids.Length; i++)
             {
-                desc.WidgetIds = new ulong[3];
-                string[] axisLabels = new string[] { "X", "Y", "Z" };
-                for (int j = 0; j < 3; j++)
-                {
-                    ulong inputId = UI.CreateInputField(rowId, 52f, 24f);
-                    UI.InputFieldSetPlaceholder(inputId, axisLabels[j]);
-
-                    string propName = name;
-                    int compIdx = j;
-
-                    PropertyChangeCallback pcb = delegate(ulong wid, string txt) {
-                        HandleFloat3ComponentChange(propName, compIdx, wid, txt);
-                    };
-                    _propertyCallbacks[inputId] = pcb;
-
-                    UI.InputFieldChangeCallbackDelegate ifcb = delegate(ulong wid, string txt) {
-                        HandleFloat3ComponentChange(propName, compIdx, wid, txt);
-                    };
-                    _propertyInputFieldCallbacks[inputId] = ifcb;
-                    UI.InputFieldSetOnChange(inputId, ifcb);
-
-                    desc.WidgetIds[j] = inputId;
-                }
-            }
-            else if (type == 2) // String
-            {
-                if (readOnly)
-                {
-                    ulong valueLabelId = UI.CreateLabel(rowId, 155f, 22f, "");
-                    desc.WidgetIds = new ulong[] { valueLabelId };
-                }
+                ids[i] = UI.WidgetGetChildId(row, i + 1);
+                if (readOnly) continue;
+                if (kind == PropertyKind.Bool)
+                    UI.CheckboxSetOnChange(ids[i], _propertyCheck);
                 else
-                {
-                    ulong inputId = UI.CreateInputField(rowId, 155f, 24f);
-                    UI.InputFieldSetPlaceholder(inputId, displayName);
-
-                    string propName = name;
-
-                    PropertyChangeCallback pcb = delegate(ulong wid, string txt) {
-                        HandleStringPropertyChange(propName, wid, txt);
-                    };
-                    _propertyCallbacks[inputId] = pcb;
-
-                    UI.InputFieldChangeCallbackDelegate ifcb = delegate(ulong wid, string txt) {
-                        pcb(wid, txt);
-                    };
-                    _propertyInputFieldCallbacks[inputId] = ifcb;
-                    UI.InputFieldSetOnChange(inputId, ifcb);
-
-                    desc.WidgetIds = new ulong[] { inputId };
-                }
+                    UI.InputFieldSetOnChange(ids[i], _propertyInput);
             }
-            else if (type == 4) // Int
-            {
-                if (readOnly)
-                {
-                    ulong valueLabelId = UI.CreateLabel(rowId, 155f, 22f, "");
-                    desc.WidgetIds = new ulong[] { valueLabelId };
-                }
-                else
-                {
-                    ulong inputId = UI.CreateInputField(rowId, 155f, 24f);
-                    UI.InputFieldSetPlaceholder(inputId, "0");
+            _propertyDescriptors.Add(new PropertyDescriptor {
+                Name = name, Kind = kind, ReadOnly = readOnly, WidgetIds = ids
+            });
+        }
 
-                    string propName = name;
-
-                    PropertyChangeCallback pcb = delegate(ulong wid, string txt) {
-                        HandleIntPropertyChange(propName, wid, txt);
-                    };
-                    _propertyCallbacks[inputId] = pcb;
-
-                    UI.InputFieldChangeCallbackDelegate ifcb = delegate(ulong wid, string txt) {
-                        pcb(wid, txt);
-                    };
-                    _propertyInputFieldCallbacks[inputId] = ifcb;
-                    UI.InputFieldSetOnChange(inputId, ifcb);
-
-                    desc.WidgetIds = new ulong[] { inputId };
-                }
-            }
-            else if (type == 0) // Float
-            {
-                if (readOnly)
-                {
-                    ulong valueLabelId = UI.CreateLabel(rowId, 155f, 22f, "");
-                    desc.WidgetIds = new ulong[] { valueLabelId };
-                }
-                else
-                {
-                    ulong inputId = UI.CreateInputField(rowId, 155f, 24f);
-                    UI.InputFieldSetPlaceholder(inputId, "0");
-
-                    string propName = name;
-
-                    PropertyChangeCallback pcb = delegate(ulong wid, string txt) {
-                        HandleFloatPropertyChange(propName, wid, txt);
-                    };
-                    _propertyCallbacks[inputId] = pcb;
-
-                    UI.InputFieldChangeCallbackDelegate ifcb = delegate(ulong wid, string txt) {
-                        pcb(wid, txt);
-                    };
-                    _propertyInputFieldCallbacks[inputId] = ifcb;
-                    UI.InputFieldSetOnChange(inputId, ifcb);
-
-                    desc.WidgetIds = new ulong[] { inputId };
-                }
-            }
-            else if (type == 3) // Bool
-            {
-                if (readOnly)
-                {
-                    ulong valueLabelId = UI.CreateLabel(rowId, 155f, 22f, "");
-                    desc.WidgetIds = new ulong[] { valueLabelId };
-                }
-                else
-                {
-                    ulong inputId = UI.CreateInputField(rowId, 155f, 24f);
-                    UI.InputFieldSetPlaceholder(inputId, "true/false");
-
-                    string propName = name;
-
-                    PropertyChangeCallback pcb = delegate(ulong wid, string txt) {
-                        HandleBoolPropertyChange(propName, wid, txt);
-                    };
-                    _propertyCallbacks[inputId] = pcb;
-
-                    UI.InputFieldChangeCallbackDelegate ifcb = delegate(ulong wid, string txt) {
-                        pcb(wid, txt);
-                    };
-                    _propertyInputFieldCallbacks[inputId] = ifcb;
-                    UI.InputFieldSetOnChange(inputId, ifcb);
-
-                    desc.WidgetIds = new ulong[] { inputId };
-                }
-            }
-            else
-            {
-                desc.LabelId = 0;
-                desc.WidgetIds = new ulong[0];
-            }
-
-            _propertyDescriptors.Add(desc);
+        private static ulong BuildScriptConfigField(ulong parent, ulong main, string title, float value)
+        {
+            ulong row = UI.InspectorRow(parent, title, (uint)PropertyKind.Float, false);
+            ulong input = UI.WidgetGetChildId(row, 1);
+            UI.InputFieldSetText(input, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            _scriptMinMaxInitialToMainWidgetMap[input] = main;
+            UI.InputFieldSetOnChange(input, _scriptConfigInput);
+            return input;
         }
 
         // === Build a single script property widget (Slider or InputField + Min/Max/Step/Initial) ===
-        private static ScriptPropertyInfo BuildSingleScriptProperty(ulong parentId, ScriptPropertyDescriptor descriptor, ulong entityId, int bindingIndex, ulong instanceId, Type scriptType)
+        private static void BuildSingleScriptProperty(ulong parentId, ScriptPropertyDescriptor descriptor, ulong entityId, int bindingIndex, ulong instanceId, Type scriptType)
         {
             ScriptPropertyInfo info = new ScriptPropertyInfo();
             info.EntityId = entityId;
@@ -900,75 +676,34 @@ namespace Hezhou
                 currentRuntimeValue = HezhouScripts.ScriptEntityHelper.GetFieldValue(instancePtr, descriptor.Name, scriptType);
             }
 
-            // === Label (Wrap模式) ===
-            ulong labelId = UI.CreateLabel(parentId, 0, 20f, displayName + ":");
-            UI.SetLabelWrapMode(labelId, 1);
-
-            // === 主控件: Slider 或 InputField ===
-            ulong mainWidgetId = 0;
-            if (descriptor.Widget == "slider")
+            PropertyKind kind = descriptor.Widget == "slider" ? PropertyKind.Slider : PropertyKind.Float;
+            ulong row = UI.InspectorRow(parentId, displayName, (uint)kind, false);
+            ulong mainWidgetId = UI.WidgetGetChildId(row, 1);
+            info.MainWidgetId = mainWidgetId;
+            if (kind == PropertyKind.Slider)
             {
-                mainWidgetId = UI.CreateSlider(parentId, 150f, 24f);
                 UI.SliderSetRange(mainWidgetId, effectiveMin, effectiveMax);
                 UI.SliderSetStep(mainWidgetId, effectiveStep);
                 UI.SliderSetValue(mainWidgetId, currentRuntimeValue);
+                UI.SliderSetOnChange(mainWidgetId, _scriptSlider);
             }
             else
             {
-                // "input" 或其他 → InputField
-                mainWidgetId = UI.CreateInputField(parentId, 150f, 24f);
-                UI.InputFieldSetText(mainWidgetId, currentRuntimeValue.ToString());
-                UI.InputFieldSetPlaceholder(mainWidgetId, displayName);
+                UI.InputFieldSetText(mainWidgetId, currentRuntimeValue.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                UI.InputFieldSetOnChange(mainWidgetId, _scriptInput);
             }
-            info.MainWidgetId = mainWidgetId;
 
-            // === Min/Max/Step/Initial: 两行布局，避免窄属性面板横向溢出 ===
-            ulong configVStack = UI.CreateVStack(parentId, 3f);
-
-            ulong configRow1 = UI.CreateHStack(configVStack, 6f);
-            // Min
-            ulong minLabelId = UI.CreateLabel(configRow1, 40f, 20f, "Min");
-            ulong minInputId = UI.CreateInputField(configRow1, 70f, 24f);
-            UI.InputFieldSetText(minInputId, effectiveMin.ToString());
-            UI.InputFieldSetPlaceholder(minInputId, "Min");
-            info.MinInputId = minInputId;
+            info.MinInputId = BuildScriptConfigField(parentId, mainWidgetId, "Min", effectiveMin);
+            info.MaxInputId = BuildScriptConfigField(parentId, mainWidgetId, "Max", effectiveMax);
+            info.StepInputId = BuildScriptConfigField(parentId, mainWidgetId, "Step", effectiveStep);
+            info.InitialInputId = BuildScriptConfigField(parentId, mainWidgetId, "Init", effectiveInitial);
             info.CurrentMin = effectiveMin;
-
-            // Max
-            ulong maxLabelId = UI.CreateLabel(configRow1, 40f, 20f, "Max");
-            ulong maxInputId = UI.CreateInputField(configRow1, 70f, 24f);
-            UI.InputFieldSetText(maxInputId, effectiveMax.ToString());
-            UI.InputFieldSetPlaceholder(maxInputId, "Max");
-            info.MaxInputId = maxInputId;
             info.CurrentMax = effectiveMax;
-
-            ulong configRow2 = UI.CreateHStack(configVStack, 6f);
-            // Step
-            ulong stepLabelId = UI.CreateLabel(configRow2, 40f, 20f, "Step");
-            ulong stepInputId = UI.CreateInputField(configRow2, 70f, 24f);
-            UI.InputFieldSetText(stepInputId, effectiveStep.ToString());
-            UI.InputFieldSetPlaceholder(stepInputId, "Step");
-            info.StepInputId = stepInputId;
             info.CurrentStep = effectiveStep;
-
-            // Init
-            ulong initLabelId = UI.CreateLabel(configRow2, 40f, 20f, "Init");
-            ulong initInputId = UI.CreateInputField(configRow2, 70f, 24f);
-            UI.InputFieldSetText(initInputId, effectiveInitial.ToString());
-            UI.InputFieldSetPlaceholder(initInputId, "Init");
-            info.InitialInputId = initInputId;
             info.CurrentInitial = effectiveInitial;
-
-            // 注册 Min/Max/Step/Initial input → mainWidget 映射（回调路由用）
-            _scriptMinMaxInitialToMainWidgetMap[minInputId] = mainWidgetId;
-            _scriptMinMaxInitialToMainWidgetMap[maxInputId] = mainWidgetId;
-            _scriptMinMaxInitialToMainWidgetMap[stepInputId] = mainWidgetId;
-            _scriptMinMaxInitialToMainWidgetMap[initInputId] = mainWidgetId;
 
             // 注册 mainWidget → ScriptPropertyInfo 映射（回调路由用）
             _scriptPropertyInfoMap[mainWidgetId] = info;
-
-            return info;
         }
 
         // === Build Motion tab: script dropdown + 绑定 button + binding list ===
@@ -990,15 +725,39 @@ namespace Hezhou
             _scriptsListContainerId = UI.CreateVStack(motionTabContentId, 5f);
         }
 
-        // === Update ScrollView content size based on child count ===
-        private static void UpdatePropertyScrollViewContentSize(ulong scrollViewId, ulong contentVStackId)
+        // === Resize Handling ===
+
+        private static void CreateStatusBar(ulong root, float y)
         {
-            uint childCount = UI.WidgetGetChildCount(contentVStackId);
-            float estimatedHeight = childCount * 30f; // rough estimate per property row
-            UI.ScrollViewSetContentSize(scrollViewId, RIGHT_PANEL_WIDTH - 20f, estimatedHeight);
+            _statusBar = new Panel(root, 0, y, _screenWidth, STATUS_BAR_HEIGHT, ThemeRole.ToolbarBg);
+            _statusItems = new List(_statusBar.Id, 0f, true);
+            _fpsItem = _statusItems.AddItem("FPS: 0");
+            _statusItem = _statusItems.AddItem("状态: 就绪", true);
+            _projectItem = _statusItems.AddItem("项目: 未命名", true);
+            _selectionItem = _statusItems.AddItem("选择: 0", true);
+            _themeItem = _statusItems.AddItem(Theme.IsDark ? "主题: 深色" : "主题: 浅色", true);
+            _renderItem = _statusItems.AddItem("渲染: Legacy", true);
+            _assetItem = _statusItems.AddItem("资产: -", true);
+            _audioItem = _statusItems.AddItem("音频: -", true);
+            _errorItem = _statusItems.AddItem("错误: 0", true);
+            LayoutStatusBar();
         }
 
-        // === Resize Handling ===
+        private static void LayoutStatusBar()
+        {
+            if (_statusItems == null) return;
+            float width = Math.Max(1f, _screenWidth - 20f);
+            UI.SetWidgetLayout(_statusItems.Id, 10f, 0f, width, STATUS_BAR_HEIGHT);
+            ListItem[] items = { _fpsItem, _statusItem, _projectItem, _selectionItem, _themeItem,
+                                 _renderItem, _assetItem, _audioItem, _errorItem };
+            // 长消息、工程名和渲染摘要分配更多空间，边界由父容器宽度决定。
+            float[] weights = { 7, 20, 12, 8, 9, 17, 10, 10, 7 };
+            for (int i = 0; i < items.Length; ++i)
+            {
+                UI.SetWidgetLayout(items[i].Id, 0f, 2f, width * weights[i] / 100f, STATUS_BAR_HEIGHT - 4f);
+                UI.SetListItemFontSize(items[i].Id, width < 1040 ? 12f : 14f);
+            }
+        }
 
         private static void OnResize(float width, float height)
         {
@@ -1032,6 +791,8 @@ namespace Hezhou
             if (_statusBar != null)
                 UI.SetWidgetLayout(_statusBar.Id, 0, statusY, _screenWidth, STATUS_BAR_HEIGHT);
             
+            LayoutStatusBar();
+            UpdateRightMaxButtonPosition();
             // Update preview window extent after layout pass
             UpdatePreviewExtent();
             
@@ -1076,29 +837,6 @@ namespace Hezhou
                 uint physHeight = (uint)(previewHeight * UI.GetContentScale());
                 UI.SetGamePreviewExtent(physWidth, physHeight);
             }
-        }
-
-        // === SplitView Ratio Change Callbacks ===
-
-        private static void OnOuterSplitViewRatioChange(ulong widgetId, float ratio)
-        {
-            // Outer split changed: update preview extent + dock layout
-            UpdatePreviewExtent();
-            SaveDockLayout();
-        }
-
-        private static void OnLeftCenterSplitViewRatioChange(ulong widgetId, float ratio)
-        {
-            // LeftCenter vertical split changed: update preview extent + dock layout
-            UpdatePreviewExtent();
-            SaveDockLayout();
-        }
-
-        private static void OnInnerHorizontalSplitViewRatioChange(ulong widgetId, float ratio)
-        {
-            // Inner horizontal split changed: update preview extent + dock layout
-            UpdatePreviewExtent();
-            SaveDockLayout();
         }
 
         private static void OnScriptEditorSplitViewRatioChange(ulong widgetId, float ratio)
@@ -1192,66 +930,25 @@ namespace Hezhou
             
             _projectSearchInputId = UI.CreateInputField(_projectPanel.Id, 240f, 26f);
             UI.SetWidgetLayout(_projectSearchInputId, 10f, 8f, 240f, 26f);
-            UI.InputFieldSetPlaceholder(_projectSearchInputId, "搜索实体...");
+            UI.InputFieldSetPlaceholder(_projectSearchInputId, "搜索实体或脚本...");
             UI.InputFieldSetOnChange(_projectSearchInputId, _projectSearchChangeCallback);
 
             _projectTreeViewId = UI.CreateTreeView(_projectPanel.Id, 10, 40, 340f, estimatedProjectHeight);
             
             _assetsNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "📦 Assets", 0, true);
             _scenesNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "🎬 Scenes", 0, true);
-            _scriptsNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "📜 Scripts", 0, true);
             _entitiesNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "🧩 Entities", 0, true);
-            
-            _nodeIdToName[_assetsNodeId] = "Assets";
-            _nodeIdToName[_scenesNodeId] = "Scenes";
-            _nodeIdToName[_scriptsNodeId] = "Scripts";
-            _nodeIdToName[_entitiesNodeId] = "Entities";
-            
-            foreach (var script in _availableScripts)
-            {
-                ulong scriptNodeId = UI.TreeViewAddNode(_projectTreeViewId, _scriptsNodeId, "📝 " + script, 0, false);
-                _nodeIdToName[scriptNodeId] = script;
-            }
-            
-            if (_gameScene != null)
-            {
-                int entityCount = _gameScene.GetEntityCount();
-                for (int i = 0; i < entityCount; i++)
-                {
-                    ulong entityId = _gameScene.GetEntityId(i);
-                    string name = UI.SceneGetEntityName(_gameScene.ScenePtr, entityId);
-                    ulong nodeId = UI.TreeViewAddNode(_projectTreeViewId, _entitiesNodeId, "🔷 " + name, entityId, false);
-                    _entityNodeMap[entityId] = nodeId;
-                    _nodeIdToName[nodeId] = name;
-                }
-            }
-            
+            _scriptsNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "📜 Scripts", 0, true);
+
             UI.TreeViewSetOnSelect(_projectTreeViewId, _treeNodeSelectCallback);
             UI.TreeViewSetOnToggle(_projectTreeViewId, _treeNodeToggleCallback);
-            
-            // Restore expansion state
-            if (_expandedNodeNames.Count > 0)
-            {
-                if (_expandedNodeNames.Contains("Assets")) UI.TreeViewExpandNode(_projectTreeViewId, _assetsNodeId);
-                else UI.TreeViewCollapseNode(_projectTreeViewId, _assetsNodeId);
-                if (_expandedNodeNames.Contains("Scenes")) UI.TreeViewExpandNode(_projectTreeViewId, _scenesNodeId);
-                else UI.TreeViewCollapseNode(_projectTreeViewId, _scenesNodeId);
-                if (_expandedNodeNames.Contains("Scripts")) UI.TreeViewExpandNode(_projectTreeViewId, _scriptsNodeId);
-                else UI.TreeViewCollapseNode(_projectTreeViewId, _scriptsNodeId);
-                if (_expandedNodeNames.Contains("Entities")) UI.TreeViewExpandNode(_projectTreeViewId, _entitiesNodeId);
-                else UI.TreeViewCollapseNode(_projectTreeViewId, _entitiesNodeId);
-            }
-            else
-            {
-                UI.TreeViewExpandNode(_projectTreeViewId, _assetsNodeId);
-                UI.TreeViewExpandNode(_projectTreeViewId, _scenesNodeId);
-                UI.TreeViewExpandNode(_projectTreeViewId, _scriptsNodeId);
-                UI.TreeViewExpandNode(_projectTreeViewId, _entitiesNodeId);
-                _expandedNodeNames.Add("Assets");
-                _expandedNodeNames.Add("Scenes");
-                _expandedNodeNames.Add("Scripts");
-                _expandedNodeNames.Add("Entities");
-            }
+            if (_expandedNodeNames.Contains("Assets")) UI.TreeViewExpandNode(_projectTreeViewId, _assetsNodeId);
+            if (_expandedNodeNames.Contains("Scenes")) UI.TreeViewExpandNode(_projectTreeViewId, _scenesNodeId);
+
+            _projectScriptNodes.Clear();
+            _entityNodeMap.Clear();
+            if (!string.IsNullOrEmpty(_projectSearchQuery))
+                UI.InputFieldSetText(_projectSearchInputId, _projectSearchQuery);
         }
 
         // === Asset Grid View UI Creation ===

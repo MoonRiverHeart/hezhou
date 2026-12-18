@@ -44,17 +44,27 @@ namespace Hezhou
         public static void HideFloatingAssetPanel()
         {
             if (_floatingPanelId == 0) return;
+            EndFloatingDrag();
             UI.RemoveWidget(_floatingPanelId);
             _floatingPanelId = 0;
         }
 
-        private static bool PointInFloatingPanel(float x, float y)
+        private static bool PointInFloatingTitle(float x, float y)
         {
             if (_floatingPanelId == 0) return false;
             float[] layout = UI.WidgetGetAbsoluteLayout(_floatingPanelId);
             if (layout == null || layout.Length < 4) return false;
-            return x >= layout[0] && x <= layout[0] + layout[2]
-                && y >= layout[1] && y <= layout[1] + layout[3];
+            layout[3] = Math.Min(layout[3], 36f * UI.GetContentScale());
+            return HitDock(layout, x, y);
+        }
+
+        private static void MoveFloatingPanel(float x, float y)
+        {
+            float[] rect = UI.WidgetGetAbsoluteLayout(_floatingPanelId);
+            if (rect == null || rect.Length < 4) return;
+            float[] data = { x, y, rect[2], rect[3], _screenWidth, _screenHeight };
+            if (UI.DockUpdate(data, DockMove))
+                UI.SetWidgetLayout(_floatingPanelId, data[0], data[1], data[2], data[3]);
         }
 
         private static void BeginFloatingDrag(float x, float y)
@@ -71,9 +81,8 @@ namespace Hezhou
         private static void UpdateFloatingDrag(float x, float y)
         {
             if (!_floatingDragging) return;
-            UI.SetWidgetLayout(_floatingPanelId,
-                _floatingPanelStartX + x - _floatingDragStartX,
-                _floatingPanelStartY + y - _floatingDragStartY, 0f, 0f);
+            MoveFloatingPanel(_floatingPanelStartX + x - _floatingDragStartX,
+                _floatingPanelStartY + y - _floatingDragStartY);
         }
 
         private static void EndFloatingDrag() { _floatingDragging = false; }
@@ -83,7 +92,7 @@ namespace Hezhou
             if (_floatingPanelId == 0) return;
             float[] layout = UI.WidgetGetAbsoluteLayout(_floatingPanelId);
             if (layout == null || layout.Length < 4) return;
-            UI.SetWidgetLayout(_floatingPanelId, layout[0] + dx, layout[1] + dy, 0f, 0f);
+            MoveFloatingPanel(layout[0] + dx, layout[1] + dy);
         }
 
         public static void TestShowFloatingPanel() { ShowFloatingAssetPanel(); }

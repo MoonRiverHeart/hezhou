@@ -25,8 +25,7 @@ pub extern "C" fn ui_create_grid_view(
         
         let content_scale = crate::thunk::ui_get_content_scale();
         let mut grid_view = crate::widgets::GridView::new()
-            .with_cell_size(cell_size * content_scale)
-            .with_spacing(8.0 * content_scale);
+            .with_cell_size(cell_size);
         grid_view.set_content_scale(content_scale);
         grid_view.set_layout(Layout::new(x, y, width, height));
         

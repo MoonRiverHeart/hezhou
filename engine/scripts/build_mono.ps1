@@ -58,69 +58,20 @@ if (-not $McsPath) {
 # 定义编译文件列表
 # ============================================================
 
-# 所有C#脚本文件（完整列表）
-$AllSourceFiles = @(
-    "$ScriptsDir/RotationScript.cs",
-    "$ScriptsDir/UI.cs",
-    "$ScriptsDir/IconIds.cs",
-    "$ScriptsDir/UI.Theme.cs",
-    "$ScriptsDir/UI.Widgets.cs",
-    "$ScriptsDir/UI.ComplexWidgets.cs",
-    "$ScriptsDir/UI.NewWidgets.cs",
-    "$ScriptsDir/UI.Scene.cs",
-    "$ScriptsDir/UI.Pipeline.cs",
-    "$ScriptsDir/UI.AssetProject.cs",
-    "$ScriptsDir/DFX.cs",
-    "$ScriptsDir/EditorScript.cs",
-    "$ScriptsDir/EditorScript.State.cs",
-    "$ScriptsDir/EditorScript.View.cs",
-    "$ScriptsDir/EditorScript.Presenter.cs",
-    "$ScriptsDir/EditorScript.WidgetGallery.cs",
-    "$ScriptsDir/EditorScript.Dock.cs",
-    "$ScriptsDir/EditorScript.CommandPalette.cs",
-    "$ScriptsDir/EditorScript.Gizmo.cs",
-    "$ScriptsDir/EditorScript.FloatingPanel.cs",
-    "$ScriptsDir/EditorScript.TextureThumb.cs",
-    "$ScriptsDir/AssetProjectTest.cs",
-    "$ScriptsDir/UITestRunner.cs",
-    "$ScriptsDir/UITestRunner.Report.cs",
-    "$ScriptsDir/IntentTestRunner.cs",
-    "$ScriptsDir/TestTelemetry.cs",
-    "$ScriptsDir/ExposeAttribute.cs",
-    "$ScriptsDir/IScriptEntity.cs",
-    "$ScriptsDir/RotatingEntity.cs",
-    "$ScriptsDir/TestRunner.cs",
-    # 稳定 C# 引擎 API 外观（task-48）
-    "$ScriptsDir/EngineApi.cs",
-    # Player C# 入口（task-30）：不依赖 UI/FfiContext，供 Player host 静态调用
-    "$ScriptsDir/PlayerGame.cs"
-)
+# 全量编译、编辑器热重载和打包共享 editor-sources.rsp。
+$SourceManifest = "$ScriptsDir/editor-sources.rsp"
 
-# UI相关脚本子集（用于快速编译UI模块）
-$UiSourceFiles = @(
-    "$ScriptsDir/UI.cs",
-    "$ScriptsDir/IconIds.cs",
-    "$ScriptsDir/UI.Theme.cs",
-    "$ScriptsDir/UI.Widgets.cs",
-    "$ScriptsDir/UI.ComplexWidgets.cs",
-    "$ScriptsDir/UI.NewWidgets.cs",
-    "$ScriptsDir/UI.Scene.cs",
-    "$ScriptsDir/UI.Pipeline.cs",
-    "$ScriptsDir/UI.AssetProject.cs",
-    "$ScriptsDir/DFX.cs",
-    "$ScriptsDir/TestTelemetry.cs",
-    "$ScriptsDir/EngineApi.cs"
-)
-
-# ============================================================
-# 选择编译目标
-# ============================================================
+$SourceNames = Get-Content -LiteralPath $SourceManifest -ErrorAction Stop
 if ($UiOnly -and -not $All) {
-    $SourceFiles = $UiSourceFiles
+    # 从同一清单选取 UI 分部类及其依赖，避免漏掉新控件或引入编辑器测试。
+    $SourceNames = $SourceNames | Where-Object {
+        $_ -like "UI.*.cs" -or $_ -in @("UI.cs", "IconIds.cs", "DFX.cs", "TestTelemetry.cs", "EngineApi.cs")
+    }
+    $SourceArguments = $SourceNames
     $AssemblyPrefix = "UIScript"
     Write-Host "[模式] UI脚本编译 (UiOnly)" -ForegroundColor Cyan
 } else {
-    $SourceFiles = $AllSourceFiles
+    $SourceArguments = "@editor-sources.rsp"
     $AssemblyPrefix = "RotationScript"
     Write-Host "[模式] 全量脚本编译 (All)" -ForegroundColor Cyan
 }
@@ -130,8 +81,8 @@ if ($UiOnly -and -not $All) {
 # ============================================================
 Write-Host "[信息] 编译文件列表:" -ForegroundColor DarkGray
 $MissingFiles = @()
-foreach ($file in $SourceFiles) {
-    $FileName = Split-Path -Leaf $file
+foreach ($FileName in $SourceNames) {
+    $file = Join-Path $ScriptsDir $FileName
     if (Test-Path $file) {
         Write-Host "  ✓ $FileName" -ForegroundColor DarkGray
     } else {
@@ -153,21 +104,22 @@ if ($MissingFiles.Count -gt 0) {
 # ============================================================
 # 生成唯一assembly名称（绕过Mono缓存）
 $Timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-$AssemblyName = "$AssemblyPrefix_$Timestamp"
+$AssemblyName = "${AssemblyPrefix}_$Timestamp"
 
 $OutputDll = "$OutputDir/$AssemblyName.dll"
 
 Write-Host ""
 Write-Host "[编译] $AssemblyName → $OutputDir" -ForegroundColor Green
 
-$Output = & $McsPath `
-    -target:library `
-    -out:"$OutputDll" `
-    $SourceFiles `
-    -define:MONO `
-    2>&1
+Push-Location -LiteralPath $ScriptsDir
+try {
+    $Output = & $McsPath -target:library -out:"$OutputDll" -define:MONO $SourceArguments 2>&1
+    $CompileExitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
 
-if ($LASTEXITCODE -eq 0) {
+if ($CompileExitCode -eq 0) {
     $DllSize = (Get-Item $OutputDll).Length
     Write-Host "[成功] $AssemblyName.dll 编译完成" -ForegroundColor Green
     Write-Host "  DLL大小: $DllSize 字节 ($([math]::Round($DllSize / 1024, 2)) KB)" -ForegroundColor DarkGray
@@ -176,7 +128,7 @@ if ($LASTEXITCODE -eq 0) {
 
     # 复制到编辑器加载路径 scripts/bin/Mono/EditorScript.dll
     # 编辑器在 editor/mod.rs 中硬编码加载此路径
-    if (-not $UiOnly) {
+    if (-not $UiOnly -or $All) {
         $EditorDllPath = "$ScriptsDir/bin/Mono/EditorScript.dll"
         Copy-Item -LiteralPath $OutputDll -Destination $EditorDllPath -Force
         Write-Host "[部署] 已复制到编辑器加载路径: $EditorDllPath" -ForegroundColor Cyan

@@ -1061,7 +1061,28 @@ namespace Hezhou
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate ulong PluginCommandsJsonDelegate(IntPtr projectRoot, IntPtr buffer, ulong bufferSize);
 
-[StructLayout(LayoutKind.Sequential)]
+        // Rust 的 bool 为一个字节，usize 随目标平台指针宽度变化。
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool DockUpdateDelegate(IntPtr data, UIntPtr length, uint action);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate ulong InspectorRowDelegate(IntPtr handle, ulong parentId,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint kind, uint readOnly);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool DockTransferDelegate(IntPtr handle, ulong source, ulong destination,
+            ulong contentId, UIntPtr at);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate ulong TreeViewHitTestDelegate(IntPtr handle, ulong treeViewId, float x, float y);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate uint TreeViewRangeDelegate(IntPtr handle, ulong treeViewId,
+            ulong anchor, ulong target, IntPtr values, uint capacity);
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct FfiContext
         {
             public IntPtr ui_get_primary_button_id;
@@ -1425,6 +1446,12 @@ namespace Hezhou
             public IntPtr plugin_list_json;
             public IntPtr plugin_set_enabled;
             public IntPtr plugin_commands_json;
+            // Luma 编辑器控件，顺序与 Rust 保持一致。
+            public IntPtr ui_dock_update;
+            public IntPtr ui_inspector_row;
+            public IntPtr ui_dock_transfer;
+            public IntPtr ui_tree_view_hit_test;
+            public IntPtr ui_tree_view_range;
         }
 
         public static void InitFromContext(IntPtr contextPtr)

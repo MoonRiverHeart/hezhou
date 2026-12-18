@@ -47,3 +47,5 @@ pub use file_browser::*;
 pub use misc::*;
 pub use image::*;
 pub use theme::*;
+pub use crate::workspace::{ui_dock_transfer, ui_dock_update};
+pub use crate::inspector::ui_inspector_row;

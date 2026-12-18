@@ -1,39 +1,62 @@
+use hezhou_core::Scene;
+use std::{cell::RefCell, ffi::c_void};
 
+// 每个场景单独装箱，让脚本持有的地址不随容器扩容移动。最后创建的场景用于预览。
+thread_local! {
+    static SCENES: RefCell<Vec<Box<Scene>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) fn current() -> Option<*mut Scene> {
+    SCENES.with_borrow_mut(|scenes| scenes.last_mut().map(|scene| std::ptr::from_mut(&mut **scene)))
+}
+
+fn bind_preview(scene: Option<*mut Scene>) {
+    if let Some(renderer) = super::RENDERER.get() {
+        unsafe { (*renderer).set_scene(scene.unwrap_or(std::ptr::null_mut())); }
+    }
+}
+
+pub(super) fn close_all() {
+    bind_preview(None);
+    SCENES.with_borrow_mut(Vec::clear);
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn scene_create_editor() -> *mut std::ffi::c_void {
-    unsafe {
-        let scene = Box::new(hezhou_core::Scene::new());
-        let ptr = Box::into_raw(scene);
-        super::SCENE = Some(ptr);
-        // Wire Scene pointer to renderer for multi-entity rendering
-        if let Some(renderer_ptr) = super::RENDERER {
-            (*renderer_ptr).set_scene(ptr);
-        }
-        ptr as *mut std::ffi::c_void
+pub extern "C" fn scene_create_editor() -> *mut c_void {
+    SCENES.with_borrow_mut(|scenes| scenes.push(Box::new(Scene::new())));
+    let ptr = current();
+    bind_preview(ptr);
+    ptr.unwrap().cast()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scene_destroy_editor(scene: *mut c_void) {
+    let removed = SCENES.with_borrow_mut(|scenes| {
+        let index = scenes.iter().position(|item| std::ptr::eq(&**item, scene.cast::<Scene>()))?;
+        Some(scenes.remove(index))
+    });
+    if removed.is_some() {
+        // 先解除设备引用，然后释放场景。传入空指针或已销毁的地址不会重复回收。
+        bind_preview(current());
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn scene_destroy_editor(scene: *mut std::ffi::c_void) {
-    if scene.is_null() {
-        return;
-    }
-    unsafe {
-        let scene_ptr = scene as *mut hezhou_core::Scene;
-        let _ = Box::from_raw(scene_ptr);
-        super::SCENE = None;
-    }
+pub extern "C" fn scene_get_existing_ptr_editor() -> *mut c_void {
+    current().unwrap_or(std::ptr::null_mut()).cast()
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn scene_get_existing_ptr_editor() -> *mut std::ffi::c_void {
-    unsafe {
-        match super::SCENE {
-            Some(ptr) => ptr as *mut std::ffi::c_void,
-            None => std::ptr::null_mut(),
-        }
-    }
+#[test]
+fn scenes_belong_to_the_host_thread_and_destroy_restores_the_previous_scene() {
+    let first = scene_create_editor();
+    let second = scene_create_editor();
+    assert_eq!(scene_get_existing_ptr_editor(), second);
+    assert!(std::thread::spawn(|| scene_get_existing_ptr_editor().is_null()).join().unwrap());
+    scene_destroy_editor(second);
+    scene_destroy_editor(second);
+    assert_eq!(scene_get_existing_ptr_editor(), first);
+    close_all();
+    assert!(scene_get_existing_ptr_editor().is_null());
 }
 
 #[unsafe(no_mangle)]

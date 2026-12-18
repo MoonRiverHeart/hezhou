@@ -1,7 +1,7 @@
 pub type EntityId = u64;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Entity {
     pub id: EntityId,
     pub generation: u32,
@@ -18,11 +18,5 @@ impl Entity {
 
     pub fn equals(&self, other: &Self) -> bool {
         self.id == other.id && self.generation == other.generation
-    }
-}
-
-impl PartialEq for Entity {
-    fn eq(&self, other: &Self) -> bool {
-        self.equals(other)
     }
 }

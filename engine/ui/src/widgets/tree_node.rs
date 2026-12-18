@@ -2,9 +2,13 @@ use crate::canvas::*;
 use crate::event::*;
 use crate::layout::*;
 use crate::style::*;
+use crate::thunk::{queue_callback, PendingCallback};
 use crate::types::*;
 use crate::widget::*;
-use crate::thunk::{queue_callback, PendingCallback};
+
+use super::tree_view::Model;
+use crate::luma::{self, ScaledCanvas};
+use luma_ui::tree::{TreeAction, TreeRow, INDENT, ROW_HEIGHT};
 
 pub struct TreeNode {
     id: WidgetId,
@@ -16,43 +20,57 @@ pub struct TreeNode {
     flags: WidgetFlags,
     text: String,
     depth: usize,
-    is_expanded: bool,
-    has_children: bool,
-    is_selected: bool,
+    pub(crate) model: Model,
     node_height: f32,
     indent_width: f32,
     user_data: u64,
     content_scale: f32,
-    hover_color: Color,
-    selected_color: Color,
-    text_color: Color,
-    icon_color: Color,
     font_size: f32,
 }
 
 impl TreeNode {
     pub fn new(text: &str) -> Self {
+        let model = Model::default();
+        let id = WidgetId::new();
+        model.write().insert(id, None);
+        Self::in_model(id, text, model)
+    }
+
+    pub(crate) fn bind(&mut self, model: Model) {
+        let branch = self.has_children();
+        let expanded = self.is_expanded();
+        let selected = self.is_selected();
+        self.model = model;
+        let mut tree = self.model.write();
+        self.depth = tree.depth(self.id).unwrap_or(0);
+        if branch {
+            tree.set_branch(self.id, true);
+        }
+        if expanded {
+            tree.set_expanded(self.id, true);
+        }
+        if selected {
+            tree.set_marked(self.id, true);
+        }
+    }
+
+    pub(crate) fn in_model(id: WidgetId, text: &str, model: Model) -> Self {
+        let depth = model.read().depth(id).unwrap_or(0);
         Self {
-            id: WidgetId::new(),
+            id,
             parent_id: WidgetId::invalid(),
             children: Vec::new(),
-            layout: Layout::new(0.0, 0.0, 100.0, 24.0),
+            layout: Layout::new(0.0, 0.0, 100.0, ROW_HEIGHT),
             style: Style::new().with_background(Color::transparent()),
             state: WidgetState::Normal,
             flags: WidgetFlags::default(),
             text: text.to_string(),
-            depth: 0,
-            is_expanded: false,
-            has_children: false,
-            is_selected: false,
-            node_height: 24.0,
-            indent_width: 20.0,
+            depth,
+            model,
+            node_height: ROW_HEIGHT,
+            indent_width: INDENT,
             user_data: 0,
             content_scale: 1.0,
-            hover_color: crate::theme::colors().hover,
-            selected_color: crate::theme::colors().selection_bg,
-            text_color: crate::theme::colors().text_primary,
-            icon_color: crate::theme::colors().text_secondary,
             font_size: 14.0,
         }
     }
@@ -62,8 +80,8 @@ impl TreeNode {
         self
     }
 
-    pub fn with_has_children(mut self, has_children: bool) -> Self {
-        self.has_children = has_children;
+    pub fn with_has_children(self, has_children: bool) -> Self {
+        self.model.write().set_branch(self.id, has_children);
         self
     }
 
@@ -73,10 +91,7 @@ impl TreeNode {
     }
 
     pub fn with_content_scale(mut self, scale: f32) -> Self {
-        self.content_scale = scale;
-        self.node_height = 24.0 * scale;
-        self.indent_width = 20.0 * scale;
-        self.font_size = 14.0 * scale;
+        self.set_content_scale(scale);
         self
     }
 
@@ -99,30 +114,31 @@ impl TreeNode {
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
-        self.is_expanded = expanded;
+        self.model.write().set_expanded(self.id, expanded);
+        self.flags.dirty_layout = true;
         self.flags.dirty_render = true;
     }
 
     pub fn is_expanded(&self) -> bool {
-        self.is_expanded
+        self.model.read().is_expanded(self.id)
     }
 
     pub fn set_has_children(&mut self, has_children: bool) {
-        self.has_children = has_children;
+        self.model.write().set_branch(self.id, has_children);
         self.flags.dirty_render = true;
     }
 
     pub fn has_children(&self) -> bool {
-        self.has_children
+        self.model.read().is_branch(self.id)
     }
 
     pub fn set_selected(&mut self, selected: bool) {
-        self.is_selected = selected;
+        self.model.write().set_marked(self.id, selected);
         self.flags.dirty_render = true;
     }
 
     pub fn is_selected(&self) -> bool {
-        self.is_selected
+        self.model.read().is_marked(self.id)
     }
 
     pub fn set_user_data(&mut self, user_data: u64) {
@@ -154,57 +170,58 @@ impl TreeNode {
     }
 
     pub fn set_content_scale(&mut self, scale: f32) {
+        let scale = scale.max(0.01);
+        if self.content_scale == scale {
+            return;
+        }
         self.content_scale = scale;
-        self.node_height = 24.0 * scale;
-        self.indent_width = 20.0 * scale;
+        self.node_height = ROW_HEIGHT * scale;
+        self.indent_width = INDENT * scale;
         self.font_size = 14.0 * scale;
         self.layout.height = self.node_height;
         self.flags.dirty_layout = true;
         self.flags.dirty_render = true;
     }
 
+    fn row(&self) -> TreeRow<WidgetId> {
+        self.model
+            .read()
+            .row(self.id, luma::bounds(&self.layout, self.content_scale))
+    }
+
+    fn activate(&mut self, disclosure: bool) {
+        let action = self.model.write().activate(self.id, disclosure);
+        let callback = match action {
+            Some(TreeAction::Toggled(id, _)) => {
+                self.flags.dirty_layout = true;
+                PendingCallback::TreeNodeToggle { widget_id: id.id }
+            }
+            Some(TreeAction::Selected(id)) => PendingCallback::TreeNodeSelect {
+                widget_id: id.id,
+                user_data: self.user_data,
+            },
+            None => return,
+        };
+        self.flags.dirty_render = true;
+        queue_callback(callback);
+    }
+
     pub fn toggle(&mut self) {
-        if self.has_children {
-            self.is_expanded = !self.is_expanded;
-            self.flags.dirty_render = true;
-            queue_callback(PendingCallback::TreeNodeToggle { widget_id: self.id.id });
+        if self.has_children() {
+            self.activate(true);
         }
     }
 
     pub fn select(&mut self) {
-        self.is_selected = true;
-        self.flags.dirty_render = true;
-        queue_callback(PendingCallback::TreeNodeSelect { widget_id: self.id.id, user_data: self.user_data });
+        self.activate(false);
     }
 
-    
     pub fn right_click(&mut self, x: f32, y: f32) {
-        queue_callback(PendingCallback::TreeNodeRightClick { widget_id: self.id.id, x, y });
-    }
-
-    fn draw_expand_icon(&self, canvas: &mut Canvas, x: f32, y: f32, size: f32) {
-        let icon_style = Style::new().with_background(self.icon_color);
-        
-        if self.is_expanded {
-            // [-] 折叠图标: 水平线
-            let line_y = y + size / 2.0;
-            canvas.draw_rect(
-                Rect::new(x, line_y - 1.0, size, 2.0),
-                &icon_style,
-            );
-        } else {
-            // [+] 展开图标: 水平线 + 垂直线
-            let center_x = x + size / 2.0;
-            let center_y = y + size / 2.0;
-            canvas.draw_rect(
-                Rect::new(x, center_y - 1.0, size, 2.0),
-                &icon_style,
-            );
-            canvas.draw_rect(
-                Rect::new(center_x - 1.0, y, 2.0, size),
-                &icon_style,
-            );
-        }
+        queue_callback(PendingCallback::TreeNodeRightClick {
+            widget_id: self.id.id,
+            x,
+            y,
+        });
     }
 }
 
@@ -291,68 +308,28 @@ impl Widget for TreeNode {
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
-        let width = self.layout.width;
-        let height = self.layout.height;
-        // Layout x already accounts for depth indent, so draw at local origin
-        let icon_size = self.indent_width * 0.6;
-
-        // 绘制背景: pressed=蓝, selected=淡底色+左侧指示条, hover=淡蓝, normal=透明
-        // The user expects: click highlight disappears on release, 
-        // only a subtle selection indicator remains (not full background fill).
-        let bg_color = if self.state == WidgetState::Pressed {
-            Color::new(0.15, 0.35, 0.55, 1.0)  // 蓝色(按下时, 仅在press期间显示)
-        } else if self.state == WidgetState::Hovered {
-            self.hover_color  // 淡蓝(悬浮)
-        } else {
-            Color::transparent()  // 正常: 无背景
-        };
-
-        if bg_color.a > 0.0 {
-            let bg_style = Style::new().with_background(bg_color);
-            canvas.draw_rect(Rect::new(0.0, 0.0, width, height), &bg_style);
+        let mut painter = ScaledCanvas::new(canvas, self.content_scale);
+        let label = self.row().paint(
+            &mut painter,
+            luma::theme(),
+            self.state == WidgetState::Hovered,
+            self.state == WidgetState::Pressed,
+        );
+        if label.w <= 0. {
+            return;
         }
-
-        // 选中指示: 左侧2px竖线 + 底色极淡(区别于pressed/hover)
-        if self.is_selected && self.state != WidgetState::Pressed {
-            let indicator_color = Color::new(0.3, 0.6, 0.9, 1.0);
-            canvas.draw_rect(
-                Rect::new(0.0, 0.0, 2.0 * self.content_scale, height),
-                &Style::new().with_background(indicator_color),
-            );
-            // 极淡底色表示选中状态(比hover更淡)
-            let selected_bg = Color::new(0.18, 0.22, 0.28, 0.5);
-            canvas.draw_rect(
-                Rect::new(2.0 * self.content_scale, 0.0, width - 2.0 * self.content_scale, height),
-                &Style::new().with_background(selected_bg),
-            );
-        }
-
-        // 绘制展开/折叠图标
-        if self.has_children {
-            let icon_x = (self.indent_width - icon_size) / 2.0;
-            let icon_y = (height - icon_size) / 2.0;
-            self.draw_expand_icon(canvas, icon_x, icon_y, icon_size);
-        }
-
-        // 绘制文本
-        let text_x = self.indent_width + 4.0 * self.content_scale;
-        let text_style = TextStyle::new()
+        let style = TextStyle::new()
             .with_size(self.font_size)
-            .with_color(self.text_color)
+            .with_color(crate::theme::colors().text_primary)
             .with_alignment(TextAlignment {
                 horizontal: HorizontalAlignment::Left,
                 vertical: VerticalAlignment::Center,
             });
-
-        canvas.draw_text(
-            Rect::new(text_x, 0.0, width - text_x, height),
-            &self.text,
-            &text_style,
-        );
+        painter.text(label, &self.text, &style);
     }
 
     fn measure(&self, font_atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {
-        let (text_width, text_height) = font_atlas.measure_text(0, &self.text, self.font_size);
+        let (text_width, _) = font_atlas.measure_text(0, &self.text, self.font_size);
 
         let indent = self.depth as f32 * self.indent_width;
         let width = indent + self.indent_width + text_width + 8.0 * self.content_scale;
@@ -362,64 +339,28 @@ impl Widget for TreeNode {
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {
-        match event.event_type {
-            EventType::TouchBegin => {
-                match &event.data {
-                    EventData::Touch(touch) => {
-                        // Layout x already accounts for depth indent, so touch coordinates
-                        // are relative to the node's own origin (no double-indent)
-                        
-                        // 点击展开图标区域
-                        if touch.x >= 0.0 && touch.x < self.indent_width && self.has_children {
-                            self.set_state(WidgetState::Pressed);
-                            self.toggle();
-                            return EventResult::Handled;
-                        }
-                        
-                        // 点击文本区域
-                        if touch.x >= self.indent_width {
-                            self.set_state(WidgetState::Pressed);
-                            self.select();
-                            return EventResult::Handled;
-                        }
-                    }
-                    _ => {}
+        match (&event.event_type, &event.data) {
+            (EventType::TouchBegin, EventData::Touch(touch)) => {
+                let row = self.row();
+                let point = [touch.x / self.content_scale, touch.y / self.content_scale];
+                if !row.rect.contains(point) {
+                    return EventResult::Ignored;
                 }
+                self.set_state(WidgetState::Pressed);
+                self.activate(row.disclosure().contains(point));
             }
-
-            EventType::RightClick => {
-                match &event.data {
-                    EventData::Mouse(mouse) => {
-                        self.right_click(mouse.x, mouse.y);
-                        return EventResult::Handled;
-                    }
-                    _ => {}
-                }
+            (EventType::RightClick, EventData::Mouse(mouse)) => self.right_click(mouse.x, mouse.y),
+            (EventType::TouchEnd, _) if self.state == WidgetState::Pressed => {
+                self.set_state(WidgetState::Hovered);
             }
-
-            EventType::TouchEnd => {
-                if self.state == WidgetState::Pressed {
-                    self.set_state(WidgetState::Hovered);
-                    return EventResult::Handled;
-                }
+            (EventType::MouseEnter, _) if self.state != WidgetState::Pressed => {
+                self.set_state(WidgetState::Hovered);
             }
-
-            EventType::MouseEnter => {
-                if self.state != WidgetState::Pressed {
-                    self.set_state(WidgetState::Hovered);
-                }
-                return EventResult::Handled;
-            }
-
-EventType::MouseLeave => {
+            (EventType::MouseLeave | EventType::TouchCancel, _) => {
                 self.set_state(WidgetState::Normal);
-                self.flags.dirty_render = true;
-                return EventResult::Handled;
             }
-
-            _ => {}
+            _ => return EventResult::Ignored,
         }
-
-        EventResult::Ignored
+        EventResult::Handled
     }
 }

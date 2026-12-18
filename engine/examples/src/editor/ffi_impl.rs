@@ -21,15 +21,13 @@ pub extern "C" fn on_hot_reload_complete_placeholder() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn register_hot_reload_complete_callback(callback: OnHotReloadCompleteFn) {
-    unsafe {
-        super::HOT_RELOAD_COMPLETE_CALLBACK = Some(callback);
-    }
+    super::HOT_RELOAD_COMPLETE_CALLBACK.set(Some(callback));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn set_game_preview_extent(width: u32, height: u32) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             if let Err(e) = (*renderer_ptr).set_game_preview_extent(width, height) {
                 dfx_error!("Demo", "Failed to set game preview extent: {}", e);
             } else {
@@ -42,7 +40,7 @@ pub extern "C" fn set_game_preview_extent(width: u32, height: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn set_camera_params(yaw: f32, pitch: f32, x: f32, y: f32, z: f32) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).set_camera_params(yaw, pitch, x, y, z);
         }
     }
@@ -51,7 +49,7 @@ pub extern "C" fn set_camera_params(yaw: f32, pitch: f32, x: f32, y: f32, z: f32
 #[unsafe(no_mangle)]
 pub extern "C" fn set_renderer_game_state(state: i32) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).set_game_state(state);
         }
     }
@@ -60,7 +58,7 @@ pub extern "C" fn set_renderer_game_state(state: i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn get_renderer_game_state() -> i32 {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).get_game_state()
         } else {
             0
@@ -73,7 +71,7 @@ pub extern "C" fn set_entity_transform(px: f32, py: f32, pz: f32,
                                         rx: f32, ry: f32, rz: f32, rw: f32,
                                         sx: f32, sy: f32, sz: f32) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).set_entity_transform(px, py, pz, rx, ry, rz, rw, sx, sy, sz);
         }
     }
@@ -82,7 +80,7 @@ pub extern "C" fn set_entity_transform(px: f32, py: f32, pz: f32,
 #[unsafe(no_mangle)]
 pub extern "C" fn set_entity_angle(angle: f32) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).set_entity_angle(angle);
         }
     }
@@ -91,7 +89,7 @@ pub extern "C" fn set_entity_angle(angle: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn get_entity_angle() -> f32 {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).get_entity_angle()
         } else {
             0.0
@@ -102,7 +100,7 @@ pub extern "C" fn get_entity_angle() -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn set_selected_entity(entity_id: u64, selected: bool) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).set_selected_entity(entity_id, selected);
         }
     }
@@ -115,7 +113,7 @@ pub extern "C" fn capture_screenshot_to_file(path_ptr: *const i8) -> i32 {
             return -1;
         }
         let path = std::ffi::CStr::from_ptr(path_ptr).to_string_lossy().into_owned();
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             match (*renderer_ptr).capture_screenshot(&path) {
                 Ok(_) => 0,
                 Err(_) => -2,
@@ -163,7 +161,7 @@ pub extern "C" fn switch_pipeline(
             return -1;
         }
         let name_str = std::ffi::CStr::from_ptr(pipeline_name).to_string_lossy().into_owned();
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             if (*renderer_ptr).switch_pipeline(&name_str) {
                 0  // 成功
             } else {
@@ -182,7 +180,7 @@ pub extern "C" fn get_active_pipeline_name(
     buffer_size: usize,
 ) -> usize {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             let renderer = &mut *renderer_ptr;
             if let Some(registry) = renderer.pipeline_registry() {
                 let name = registry.active_pipeline_name();
@@ -205,7 +203,7 @@ pub extern "C" fn get_active_pipeline_name(
 #[unsafe(no_mangle)]
 pub extern "C" fn set_gizmo_3d(visible: i32, x: f32, y: f32, z: f32) {
     unsafe {
-        if let Some(renderer_ptr) = super::RENDERER {
+        if let Some(renderer_ptr) = super::RENDERER.get() {
             (*renderer_ptr).set_gizmo_3d(visible != 0, x, y, z);
         }
     }
@@ -222,7 +220,7 @@ pub extern "C" fn set_gizmo_3d(visible: i32, x: f32, y: f32, z: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn renderer_set_quality_preset(preset: i32) -> i32 {
     unsafe {
-        let Some(renderer_ptr) = super::RENDERER else {
+        let Some(renderer_ptr) = super::RENDERER.get() else {
             dfx_warn!("Renderer", "画质切换失败: renderer 未初始化 (preset={})", preset);
             return -1;
         };
@@ -255,7 +253,7 @@ pub extern "C" fn renderer_set_quality_preset(preset: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn renderer_pbr_active() -> i32 {
     unsafe {
-        match super::RENDERER {
+        match super::RENDERER.get() {
             Some(renderer_ptr) => i32::from((*renderer_ptr).pbr_forward_active()),
             None => 0,
         }
@@ -271,7 +269,7 @@ pub extern "C" fn renderer_get_pbr_summary(
     buffer_size: usize,
 ) -> usize {
     let summary = unsafe {
-        match super::RENDERER {
+        match super::RENDERER.get() {
             None => "Renderer 未初始化".to_string(),
             Some(renderer_ptr) => {
                 let renderer = &*renderer_ptr;

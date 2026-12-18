@@ -2,16 +2,13 @@ use crate::canvas::*;
 use crate::event::*;
 use crate::layout::*;
 use crate::style::*;
+use crate::thunk::{queue_callback, PendingCallback};
 use crate::types::*;
 use crate::widget::*;
-use crate::thunk::{queue_callback, PendingCallback};
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SplitOrientation {
-    Horizontal = 0, // left/right
-    Vertical = 1,   // top/bottom
-}
+use crate::luma::{self, ScaledCanvas};
+pub use luma_ui::dock::Axis as SplitOrientation;
+use luma_ui::dock::{Drag, Split};
 
 pub struct SplitView {
     id: WidgetId,
@@ -21,16 +18,7 @@ pub struct SplitView {
     style: Style,
     state: WidgetState,
     flags: crate::widget::WidgetFlags,
-    pub split_ratio: f32,
-    pub min_ratio: f32,
-    pub max_ratio: f32,
-    pub divider_thickness: f32,
-    pub orientation: SplitOrientation,
-    dragging: bool,
-    drag_start_x: f32,
-    drag_start_y: f32,
-    drag_start_ratio: f32,
-    divider_hovered: bool,
+    split: Split,
     on_ratio_change: Option<Box<dyn FnMut(f32) + Send + Sync>>,
     pub content_scale: f32,
 }
@@ -42,45 +30,37 @@ impl SplitView {
             parent_id: WidgetId::invalid(),
             children: Vec::new(),
             layout: Layout::new(0.0, 0.0, width, height),
-            style: Style::new()
-                .with_background(Color::new(0.18, 0.18, 0.22, 1.0)),
+            style: Style::new().with_background(Color::new(0.18, 0.18, 0.22, 1.0)),
             state: WidgetState::Normal,
             flags: crate::widget::WidgetFlags::default(),
-            split_ratio: 0.5,
-            min_ratio: 0.1,
-            max_ratio: 0.9,
-            divider_thickness: 4.0,
-            orientation,
-            dragging: false,
-            drag_start_x: 0.0,
-            drag_start_y: 0.0,
-            drag_start_ratio: 0.0,
-            divider_hovered: false,
+            split: Split::new(orientation, 0.5),
             on_ratio_change: None,
             content_scale: 1.0,
         }
     }
 
-    pub fn set_split_ratio(&mut self, ratio: f32) {
-        self.split_ratio = ratio.clamp(self.min_ratio, self.max_ratio);
+    fn invalidate(&mut self) {
         self.flags.dirty_render = true;
         self.flags.dirty_layout = true;
     }
 
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        self.split.set_ratio(ratio);
+        self.invalidate();
+    }
+
     pub fn get_split_ratio(&self) -> f32 {
-        self.split_ratio
+        self.split.split_ratio
     }
 
     pub fn set_min_ratio(&mut self, min: f32) {
-        self.min_ratio = min;
-        self.split_ratio = self.split_ratio.clamp(self.min_ratio, self.max_ratio);
-        self.flags.dirty_render = true;
+        self.split.set_limits(min, self.split.max_ratio);
+        self.invalidate();
     }
 
     pub fn set_max_ratio(&mut self, max: f32) {
-        self.max_ratio = max;
-        self.split_ratio = self.split_ratio.clamp(self.min_ratio, self.max_ratio);
-        self.flags.dirty_render = true;
+        self.split.set_limits(self.split.min_ratio, max);
+        self.invalidate();
     }
 
     pub fn set_on_ratio_change(&mut self, callback: Box<dyn FnMut(f32) + Send + Sync>) {
@@ -88,235 +68,169 @@ impl SplitView {
     }
 
     pub fn set_content_scale(&mut self, scale: f32) {
-        self.content_scale = scale;
-        self.flags.dirty_render = true;
-    }
-
-    fn divider_position(&self) -> f32 {
-        let scale = self.content_scale;
-        let thickness = self.divider_thickness * scale;
-        match self.orientation {
-            SplitOrientation::Horizontal => {
-                self.layout.width * self.split_ratio - thickness / 2.0
-            }
-            SplitOrientation::Vertical => {
-                self.layout.height * self.split_ratio - thickness / 2.0
-            }
+        if scale.is_finite() && scale > 0. {
+            self.content_scale = scale;
+            self.invalidate();
         }
     }
 
-    fn is_in_divider_area(&self, x: f32, y: f32) -> bool {
-        let scale = self.content_scale;
-        let padding = 4.0 * scale;
-        let thickness = self.divider_thickness * scale;
-        match self.orientation {
-            SplitOrientation::Horizontal => {
-                let div_x = self.divider_position();
-                x >= div_x - padding && x <= div_x + thickness + padding
-            }
-            SplitOrientation::Vertical => {
-                let div_y = self.divider_position();
-                y >= div_y - padding && y <= div_y + thickness + padding
-            }
-        }
-    }
-
-    fn compute_ratio_from_position(&self, x: f32, y: f32) -> f32 {
-        match self.orientation {
-            SplitOrientation::Horizontal => {
-                if self.layout.width <= 0.0 {
-                    return self.split_ratio;
-                }
-                (x / self.layout.width).clamp(self.min_ratio, self.max_ratio)
-            }
-            SplitOrientation::Vertical => {
-                if self.layout.height <= 0.0 {
-                    return self.split_ratio;
-                }
-                (y / self.layout.height).clamp(self.min_ratio, self.max_ratio)
-            }
-        }
+    pub(crate) fn panes(&self) -> [Layout; 2] {
+        let s = self.content_scale;
+        let panes = self.split.layout(luma::bounds(&self.layout, s));
+        [panes.first, panes.second].map(|r| Layout::new(r.x * s, r.y * s, r.w * s, r.h * s))
     }
 }
 
 impl Widget for SplitView {
-    fn id(&self) -> WidgetId { self.id }
-    fn parent(&self) -> Option<WidgetId> {
-        if self.parent_id.is_valid() { Some(self.parent_id) } else { None }
+    fn id(&self) -> WidgetId {
+        self.id
     }
-    fn set_parent(&mut self, parent: WidgetId) { self.parent_id = parent; }
-    fn children(&self) -> &[WidgetId] { &self.children }
-    fn add_child(&mut self, child: WidgetId) { self.children.push(child); }
-    fn remove_child(&mut self, child: WidgetId) { self.children.retain(|c| *c != child); }
-    fn layout(&self) -> &Layout { &self.layout }
+    fn parent(&self) -> Option<WidgetId> {
+        if self.parent_id.is_valid() {
+            Some(self.parent_id)
+        } else {
+            None
+        }
+    }
+    fn set_parent(&mut self, parent: WidgetId) {
+        self.parent_id = parent;
+    }
+    fn children(&self) -> &[WidgetId] {
+        &self.children
+    }
+    fn add_child(&mut self, child: WidgetId) {
+        self.children.push(child);
+    }
+    fn remove_child(&mut self, child: WidgetId) {
+        self.children.retain(|c| *c != child);
+    }
+    fn layout(&self) -> &Layout {
+        &self.layout
+    }
     fn set_layout(&mut self, layout: Layout) {
         self.layout = layout;
         self.flags.dirty_layout = true;
         self.flags.dirty_render = true;
     }
-    fn style(&self) -> &Style { &self.style }
+    fn style(&self) -> &Style {
+        &self.style
+    }
     fn set_style(&mut self, style: Style) {
         self.style = style;
         self.flags.dirty_style = true;
         self.flags.dirty_render = true;
     }
-    fn state(&self) -> WidgetState { self.state }
+    fn state(&self) -> WidgetState {
+        self.state
+    }
     fn set_state(&mut self, state: WidgetState) {
+        if state == WidgetState::Disabled {
+            self.split
+                .handle(luma::bounds(&self.layout, self.content_scale), Drag::Cancel);
+        }
         self.state = state;
         self.flags.dirty_render = true;
     }
-    fn widget_type(&self) -> &'static str { "SplitView" }
-    fn as_any(&self) -> &dyn std::any::Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-    fn flags(&self) -> WidgetFlags { self.flags }
-    fn set_flags(&mut self, flags: WidgetFlags) { self.flags = flags; }
+    fn widget_type(&self) -> &'static str {
+        "SplitView"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn flags(&self) -> WidgetFlags {
+        self.flags
+    }
+    fn set_flags(&mut self, flags: WidgetFlags) {
+        self.flags = flags;
+    }
 
     fn measure(&self, _font_atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {
         (self.layout.width, self.layout.height)
     }
 
     fn hit_test(&self, point: Point) -> bool {
-        let bounds = Rect::new(0.0, 0.0, self.layout.width, self.layout.height);
-        if !bounds.contains(&point) {
-            return false;
-        }
-        self.is_in_divider_area(point.x, point.y)
+        let s = self.content_scale;
+        self.split
+            .hit_area(luma::bounds(&self.layout, s))
+            .contains([point.x / s, point.y / s])
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
-        let width = self.layout.width;
-        let height = self.layout.height;
-        let scale = self.content_scale;
-        let thickness = self.divider_thickness * scale;
-
-        // Background
+        let area = luma::bounds(&self.layout, self.content_scale);
         canvas.draw_rect(
-            Rect::new(0.0, 0.0, width, height),
-            &Style::new().with_background(Color::new(0.18, 0.18, 0.22, 1.0)),
+            Rect::new(0., 0., self.layout.width, self.layout.height),
+            &self.style,
         );
-
-        // Divider bar
-        let divider_color = if self.dragging {
-            Color::new(0.5, 0.5, 0.55, 1.0)
-        } else if self.divider_hovered {
-            Color::new(0.5, 0.5, 0.55, 1.0)
-        } else {
-            Color::new(0.35, 0.35, 0.4, 1.0)
-        };
-
-        match self.orientation {
-            SplitOrientation::Horizontal => {
-                let div_x = self.divider_position();
-                canvas.draw_rect(
-                    Rect::new(div_x, 0.0, thickness, height),
-                    &Style::new().with_background(divider_color),
-                );
-            }
-            SplitOrientation::Vertical => {
-                let div_y = self.divider_position();
-                canvas.draw_rect(
-                    Rect::new(0.0, div_y, width, thickness),
-                    &Style::new().with_background(divider_color),
-                );
-            }
-        }
+        self.split.paint(
+            &mut ScaledCanvas::new(canvas, self.content_scale),
+            area,
+            luma::theme(),
+            self.state == WidgetState::Hovered,
+        );
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {
-        match event.event_type {
-            EventType::TouchBegin => {
-                if self.state == WidgetState::Disabled {
-                    return EventResult::Ignored;
-                }
-                if let EventData::Touch(touch) = &event.data {
-                    if self.is_in_divider_area(touch.x, touch.y) {
-                        self.dragging = true;
-                        self.drag_start_x = touch.x;
-                        self.drag_start_y = touch.y;
-                        self.drag_start_ratio = self.split_ratio;
-                        self.set_state(WidgetState::Pressed);
-                        return EventResult::Handled;
-                    }
-                }
-                EventResult::Ignored
-            }
-
-            EventType::TouchMove => {
-                if self.dragging {
-                    if let EventData::Touch(touch) = &event.data {
-                        let new_ratio = self.compute_ratio_from_position(touch.x, touch.y);
-                        if new_ratio != self.split_ratio {
-                            self.split_ratio = new_ratio;
-                            self.flags.dirty_render = true;
-                            self.flags.dirty_layout = true;
-                            let widget_id = self.id.id;
-                            let ratio = self.split_ratio;
-                            queue_callback(PendingCallback::SplitViewRatioChange { widget_id, ratio });
-                            if let Some(callback) = &mut self.on_ratio_change {
-                                callback(self.split_ratio);
-                            }
-                        }
-                        return EventResult::Handled;
-                    }
-                }
-                EventResult::Ignored
-            }
-
-            EventType::TouchEnd => {
-                if self.dragging {
-                    self.dragging = false;
-                    self.set_state(WidgetState::Normal);
-                    return EventResult::Handled;
-                }
-                EventResult::Ignored
-            }
-
-            EventType::MouseWheel => {
-                if let EventData::Wheel(wheel) = &event.data {
-                    if event.target != self.id || !self.is_in_divider_area(wheel.x, wheel.y) {
-                        return EventResult::Ignored;
-                    }
-                    let delta = -wheel.delta_y * 0.02;
-                    let new_ratio = (self.split_ratio + delta).clamp(self.min_ratio, self.max_ratio);
-                    if new_ratio != self.split_ratio {
-                        self.split_ratio = new_ratio;
-                        self.flags.dirty_render = true;
-                        self.flags.dirty_layout = true;
-                        let widget_id = self.id.id;
-                        let ratio = self.split_ratio;
-                        queue_callback(PendingCallback::SplitViewRatioChange { widget_id, ratio });
-                        if let Some(callback) = &mut self.on_ratio_change {
-                            callback(self.split_ratio);
-                        }
-                    }
-                    return EventResult::Handled;
-                }
-                EventResult::Ignored
-            }
-
-            EventType::MouseEnter => {
-                if let EventData::Touch(touch) = &event.data {
-                    if self.is_in_divider_area(touch.x, touch.y) {
-                        self.divider_hovered = true;
-                        if self.state != WidgetState::Disabled && !self.dragging {
-                            self.set_state(WidgetState::Hovered);
-                        }
-                        return EventResult::Handled;
-                    }
-                }
-                EventResult::Ignored
-            }
-
-            EventType::MouseLeave => {
-                self.divider_hovered = false;
-                if self.state == WidgetState::Hovered {
-                    self.set_state(WidgetState::Normal);
-                    return EventResult::Handled;
-                }
-                EventResult::Ignored
-            }
-
-            _ => EventResult::Ignored,
+        if self.state == WidgetState::Disabled
+            || (event.target.is_valid() && event.target != self.id)
+        {
+            return EventResult::Ignored;
         }
+        let s = self.content_scale;
+        let area = luma::bounds(&self.layout, s);
+        let old = self.get_split_ratio();
+        let handled = match (event.event_type, &event.data) {
+            (EventType::TouchBegin, EventData::Touch(p)) => {
+                self.split.handle(area, Drag::Press([p.x / s, p.y / s]))
+            }
+            (EventType::TouchMove, EventData::Touch(p)) => {
+                self.split.handle(area, Drag::Move([p.x / s, p.y / s]))
+            }
+            (EventType::TouchEnd, EventData::Touch(p)) => {
+                self.split.handle(area, Drag::Release([p.x / s, p.y / s]))
+            }
+            (EventType::TouchCancel, _) => self.split.handle(area, Drag::Cancel),
+            (EventType::MouseWheel, EventData::Wheel(p)) if self.hit_test(Point::new(p.x, p.y)) => {
+                self.split.scroll(p.delta_y);
+                true
+            }
+            (EventType::MouseMove | EventType::MouseEnter, EventData::Mouse(p))
+                if !self.split.dragging() =>
+            {
+                self.set_state(if self.hit_test(Point::new(p.x, p.y)) {
+                    WidgetState::Hovered
+                } else {
+                    WidgetState::Normal
+                });
+                return EventResult::Handled;
+            }
+            (EventType::MouseLeave, _) if !self.split.dragging() => {
+                self.set_state(WidgetState::Normal);
+                return EventResult::Handled;
+            }
+            _ => false,
+        };
+        if !handled {
+            return EventResult::Ignored;
+        }
+        self.set_state(if self.split.dragging() {
+            WidgetState::Pressed
+        } else {
+            WidgetState::Normal
+        });
+        let ratio = self.get_split_ratio();
+        if ratio != old {
+            self.invalidate();
+            queue_callback(PendingCallback::SplitViewRatioChange {
+                widget_id: self.id.id,
+                ratio,
+            });
+            if let Some(callback) = &mut self.on_ratio_change {
+                callback(ratio);
+            }
+        }
+        EventResult::Handled
     }
 }

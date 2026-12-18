@@ -205,7 +205,7 @@ impl ThirdPersonCamera {
         anchor: Vec3,
         collision: &dyn CameraCollisionQuery,
     ) -> CameraOutput {
-        let dt = dt.clamp(0.0, 0.1);
+        let dt = crate::math::valid_delta(dt).min(0.1);
         let target_anchor = anchor + Vec3::UP * self.config.height_offset;
         if !self.initialized {
             self.follow_anchor = target_anchor;
@@ -261,7 +261,7 @@ impl ThirdPersonCamera {
             self.yaw
         };
         let desired_pitch = (-to_point.y).atan2(horizontal.magnitude());
-        let max_step = turn_speed.max(0.0) * dt.clamp(0.0, 0.1);
+        let max_step = turn_speed.max(0.0) * crate::math::valid_delta(dt).min(0.1);
         let before = self.yaw;
         self.yaw = wrap_angle(rotate_towards_angle(self.yaw, desired_yaw, max_step));
         self.pitch = rotate_towards_angle(

@@ -614,3 +614,18 @@ fn adapter_samples_pose_with_transition_and_events() {
         ActionId::new(3)
     );
 }
+
+#[test]
+fn remaining_time_tracks_playback_speed_and_ignores_invalid_frame_deltas() {
+    let mut adapter = AnimationActionAdapter::new();
+    let id = ActionId::new(42);
+    adapter.set_action_clip_with_speed(id, attack_clip(42, 1.0), 2.0);
+    assert!(adapter.request_one_shot(ActionState::Attack(id)));
+    adapter.update(f32::INFINITY);
+    assert_eq!(adapter.state_remaining(), Some(0.5));
+    adapter.update(0.125);
+    assert_eq!(adapter.state_remaining(), Some(0.375));
+    adapter.set_action_clip_with_speed(id, attack_clip(42, 1.0), 0.0);
+    assert!(adapter.request_one_shot(ActionState::Attack(id)));
+    assert_eq!(adapter.state_remaining(), None);
+}

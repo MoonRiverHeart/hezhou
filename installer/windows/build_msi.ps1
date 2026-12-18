@@ -42,6 +42,7 @@ Copy-Item (Join-Path $Engine "target\release\hezhou_launcher.exe") $Stage
 $scriptsStage = Join-Path $Stage "scripts"
 New-Item -ItemType Directory -Force $scriptsStage | Out-Null
 Copy-Item (Join-Path $Engine "scripts\*.cs") $scriptsStage
+Copy-Item (Join-Path $Engine "scripts\editor-sources.rsp") $scriptsStage
 $editorDll = Join-Path $Engine "scripts\bin\Mono\EditorScript.dll"
 if (Test-Path $editorDll) {
     New-Item -ItemType Directory -Force (Join-Path $scriptsStage "bin\Mono") | Out-Null

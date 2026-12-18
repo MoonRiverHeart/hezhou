@@ -1,35 +1,26 @@
 use crate::event::*;
 use parking_lot::Mutex;
+use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 pub struct EventBus {
     listeners: HashMap<EventType, Vec<(i32, EventCallback)>>,
-    pending: Arc<Mutex<Vec<Event>>>,
+    pending: Mutex<Vec<Event>>,
 }
 
 impl EventBus {
     pub fn new() -> Self {
         Self {
             listeners: HashMap::new(),
-            pending: Arc::new(Mutex::new(Vec::new())),
+            pending: Mutex::new(Vec::new()),
         }
     }
 
     pub fn subscribe(&mut self, event_type: EventType, callback: EventCallback, priority: i32) {
-        if !self.listeners.contains_key(&event_type) {
-            self.listeners.insert(event_type, Vec::new());
-        }
-
-        self.listeners
-            .get_mut(&event_type)
-            .unwrap()
-            .push((priority, callback));
-
-        self.listeners
-            .get_mut(&event_type)
-            .unwrap()
-            .sort_by_key(|(p, _)| -p);
+        let listeners = self.listeners.entry(event_type).or_default();
+        listeners.push((priority, callback));
+        // 逆序比较保留同优先级注册顺序，也允许最小 i32 优先级。
+        listeners.sort_by_key(|(priority, _)| Reverse(*priority));
     }
 
     pub fn unsubscribe(&mut self, event_type: EventType) {
@@ -41,7 +32,7 @@ impl EventBus {
     }
 
     pub fn dispatch(&mut self) {
-        let events: Vec<Event> = self.pending.lock().drain(..).collect();
+        let events = std::mem::take(self.pending.get_mut());
 
         for event in events {
             self.dispatch_event(&event);

@@ -20,6 +20,7 @@
 //! ## 每帧顺序（固定 60Hz，与 integration README 一致）
 //!
 //! ```text
+//! adapter.advance_with(frame_dt, ...) 每个固定步依次执行
 //! input -> motor.step(fixed_dt, &input, &adapter.character_query_for(player))
 //!       -> adapter.sync_character_transform(player, output.position)
 //!       -> combo.press(...) / combo.update(fixed_dt, &graph)
@@ -27,8 +28,8 @@
 //!       -> DamageEvent::from_contact -> resolve_damage
 //!       -> 动画：combat.action_state() / locomotion_state -> ActionAnimator -> ActionAdapter.update
 //!       -> camera.update(..., &adapter.camera_query_for(player)) + LockOn
-//!       -> adapter.advance(frame_dt)  // 只推进动态刚体，不积分角色
 //!       -> audio.update(fixed_dt)
+//!       -> 回调结束后由适配器推进动态刚体
 //! ```
 //!
 //! ## 输出
@@ -373,11 +374,11 @@ pub fn run_demo(options: &DemoOptions) -> Result<DemoReport, String> {
     let asset = run_asset_capability(&work_dir)?;
     let player = run_player_capability(&work_dir)?;
 
-    let fixed_dt = 1.0 / FIXED_HZ as f32;
     let steps = options.steps.max(1);
 
     // ---- 物理世界（integration 的 PhysicsCombatAdapter）-------------------
-    let mut physics = PhysicsCombatAdapter::new();
+    let mut physics = PhysicsCombatAdapter::with_fps(FIXED_HZ as f32);
+    let fixed_dt = physics.timestep().step();
     physics.spawn_static_box_with_layers(
         Vec3::new(0.0, -0.5, 0.0),
         Vec3::new(60.0, 1.0, 60.0),
@@ -503,7 +504,8 @@ pub fn run_demo(options: &DemoOptions) -> Result<DemoReport, String> {
     let mut damage_total = 0.0f32;
     let mut enemy_killed = false;
 
-    for step in 0..steps {
+    let mut step = 0;
+    let mut simulate = |physics: &mut PhysicsCombatAdapter, fixed_dt: f32| {
         // 1) input：前 15 步向前走，之后停下（演示 locomotion）。
         let mut input = if step < 15 {
             MotorInput::with_direction(Vec3::FORWARD)
@@ -636,10 +638,7 @@ pub fn run_demo(options: &DemoOptions) -> Result<DemoReport, String> {
         }
         animation_states.insert(anim.current_state().name().to_string());
 
-        // 7) physics 固定步（只推进动态刚体；角色位置由 motor 同步）。
-        physics.advance(fixed_dt);
-
-        // 8) 音频逻辑时间推进（无声后端）。
+        // 7) 音频逻辑时间推进（无声后端）。
         let _ = audio_engine.update(fixed_dt);
         if step == 60 && !audio_paused {
             bgm.pause();
@@ -649,6 +648,10 @@ pub fn run_demo(options: &DemoOptions) -> Result<DemoReport, String> {
             bgm.resume();
             audio_resumed = true;
         }
+        step += 1;
+    };
+    for _ in 0..steps {
+        physics.advance_with(fixed_dt, &mut simulate);
     }
 
     let final_prop_y = from_core_vec3(

@@ -77,7 +77,7 @@ fn main() {
     println!("\n[3] 设置 UI 控件...");
     renderer.setup_ui();
 
-    let button_id = renderer.get_button_id();
+    let button_id = hezhou_ui::ffi::ui_get_primary_button_id();
     println!("    Button ID: {}", button_id);
 
     println!("\n[4] 初始化 Mono JIT...");

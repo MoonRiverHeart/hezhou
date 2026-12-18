@@ -40,13 +40,13 @@ impl AnimationClip {
         let t = if self.duration > 0.0 {
             if self.looping { time.rem_euclid(self.duration) } else { time.min(self.duration) }
         } else { 0.0 };
-        let mut a = &self.keys[0];
-        let mut b = &self.keys[self.keys.len() - 1];
-        for i in 0..self.keys.len() {
-            if self.keys[i].time <= t { a = &self.keys[i]; }
-            if self.keys[i].time >= t { b = &self.keys[i]; break; }
+        // 创建剪辑时关键帧已排序，采样只需查找当前区间。
+        let next = self.keys.partition_point(|frame| frame.time < t);
+        if next == 0 || next == self.keys.len() {
+            return Some(self.keys[next.saturating_sub(1)].to_transform());
         }
-        if a.time >= b.time { return Some(a.to_transform()); }
+        let (a, b) = (&self.keys[next - 1], &self.keys[next]);
+        if t == b.time || a.time >= b.time { return Some(b.to_transform()); }
         let k = ((t - a.time) / (b.time - a.time)).clamp(0.0, 1.0);
         let mut out = LocalTransform::new();
         out.position = Vec3::new(
@@ -95,20 +95,13 @@ pub struct AnimationSystem;
 impl crate::ecs::System for AnimationSystem {
     fn name(&self) -> &'static str { "AnimationSystem" }
     fn update(&mut self, world: &mut crate::ecs::World, dt: f32) {
-        let entities: Vec<crate::ecs::Entity> = world.all_entities()
-            .into_iter()
-            .filter(|e| world.get_component::<AnimationPlayer>(*e).is_some()
-                && world.get_component::<LocalTransform>(*e).is_some())
-            .collect();
-        for entity in entities {
-            let Some(mut player) = world.get_component::<AnimationPlayer>(entity) else { continue };
-            if !player.playing { continue; }
+        world.for_each_pair_mut::<AnimationPlayer, LocalTransform>(|_, player, transform| {
+            if !player.playing { return; }
             player.time += dt * player.speed;
-            if let Some(transform) = player.clip.sample(player.time) {
-                world.add_component(entity, transform);
+            if let Some(sample) = player.clip.sample(player.time) {
+                *transform = sample;
             }
-            world.add_component(entity, player);
-        }
+        });
     }
     fn priority(&self) -> i32 { 50 }
 }

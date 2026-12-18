@@ -224,6 +224,30 @@ namespace Hezhou
             func(width, height);
         }
 
+        // 轨道相机和第一人称相机都走这个入口，命中测试读取送给渲染器的同一帧参数。
+        internal struct PreviewCamera
+        {
+            internal float Yaw, Pitch, X, Y, Z;
+
+            internal bool Project(float[] viewport, float x, float y, float z, out float sx, out float sy)
+            {
+                sx = sy = 0f;
+                float cy = (float)Math.Cos(Yaw), syaw = (float)Math.Sin(Yaw);
+                float cp = (float)Math.Cos(Pitch), sp = (float)Math.Sin(Pitch);
+                x -= X; y -= Y; z -= Z;
+                // 与 rotation.vert 一致，前方的裁剪空间 w 为 -view.z。
+                float forward = syaw * x - cy * z;
+                float depth = cp * forward - sp * y;
+                if (depth <= 0.1f || depth >= 100f) return false;
+                float scale = viewport[3] * 0.5f / ((float)Math.Tan(Math.PI / 6.0) * depth);
+                sx = viewport[0] + viewport[2] * 0.5f + (cy * x + syaw * z) * scale;
+                sy = viewport[1] + viewport[3] * 0.5f - (sp * forward + cp * y) * scale;
+                return true;
+            }
+        }
+
+        internal static PreviewCamera CurrentCamera { get; private set; }
+
         public static void SetCameraParams(float yaw, float pitch, float x, float y, float z)
         {
             if (_ffi.ui_set_camera_params == IntPtr.Zero)
@@ -233,6 +257,7 @@ namespace Hezhou
             }
             var func = Marshal.GetDelegateForFunctionPointer<SetCameraParamsDelegate>(_ffi.ui_set_camera_params);
             func(yaw, pitch, x, y, z);
+            CurrentCamera = new PreviewCamera { Yaw = yaw, Pitch = pitch, X = x, Y = y, Z = z };
         }
 
         public static bool IsPreviewWindowSelected(ulong widgetId)

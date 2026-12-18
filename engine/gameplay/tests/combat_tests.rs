@@ -302,3 +302,24 @@ fn damage_event_from_contact_uses_contact_normal() {
     );
     assert!((event.hit_point - Vec3::new(0.0, 1.0, -0.5)).magnitude() < 1e-4);
 }
+
+#[test]
+fn phase_boundaries_preserve_remaining_time_and_ignore_nonfinite_deltas() {
+    let mut dodge = Dodge::default();
+    assert!(dodge.try_start(Vec3::FORWARD));
+    dodge.update(f32::INFINITY);
+    assert_eq!(dodge.elapsed(), 0.0);
+    dodge.update(0.75);
+    assert!((dodge.cooldown_remaining() - 0.25).abs() < 1e-5);
+    dodge.update(0.26);
+    assert_eq!(dodge.phase(), DodgePhase::Ready);
+
+    let mut block = Block::default();
+    block.begin_guard();
+    assert!(block.absorb(1000.0).broken);
+    block.update(f32::NAN);
+    assert!(block.is_guard_broken());
+    block.update(block.config().guard_break_stun + 0.25);
+    let expected = block.config().guard_max * 0.5 + block.config().guard_regen_per_second * 0.25;
+    assert!((block.guard() - expected).abs() < 1e-5);
+}

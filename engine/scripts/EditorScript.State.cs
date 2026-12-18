@@ -73,15 +73,15 @@ namespace Hezhou
         private static ulong _hierarchyDragSource = 0;
         private static ulong _hierarchyDragTarget = 0;
         private static bool _hierarchyDragActive = false;
-        private static System.Collections.Generic.List<ulong> _entityDisplayOrder = new System.Collections.Generic.List<ulong>();
         private static bool _propertiesDirty = false;
         private static ulong _lastPropertiesEntityId = 0;
         private static int _lastScriptBindingCount = -1;
 
         // === Property Panel State ===
         private static List<PropertyDescriptor> _propertyDescriptors = new List<PropertyDescriptor>();
-        private static Dictionary<ulong, PropertyChangeCallback> _propertyCallbacks = new Dictionary<ulong, PropertyChangeCallback>();
-        private static Dictionary<ulong, UI.InputFieldChangeCallbackDelegate> _propertyInputFieldCallbacks = new Dictionary<ulong, UI.InputFieldChangeCallbackDelegate>();
+        // 静态委托在整个托管域内存活，重建属性面板无需逐个分配捕获变量的闭包。
+        private static readonly UI.InputFieldChangeCallbackDelegate _propertyInput = OnInspectorInput;
+        private static readonly UI.CheckboxChangeCallbackDelegate _propertyCheck = OnInspectorCheck;
 
         // === Script Management State ===
         private static List<string> _availableScripts = new List<string>();
@@ -93,9 +93,9 @@ namespace Hezhou
         private static Dictionary<string, Type> _scriptTypeRegistry = new Dictionary<string, Type>();
         
         // === Script Property Widget State (per-binding, per-property) ===
-        private static Dictionary<ulong, UI.InputFieldChangeCallbackDelegate> _scriptPropertyInputCallbacks = new Dictionary<ulong, UI.InputFieldChangeCallbackDelegate>();
-        private static Dictionary<ulong, UI.SliderChangeCallbackDelegate> _scriptPropertySliderCallbacks = new Dictionary<ulong, UI.SliderChangeCallbackDelegate>();
-        // Maps slider/input widgetId → (entityId, bindingIndex, propertyName) for callback routing
+        private static readonly UI.InputFieldChangeCallbackDelegate _scriptInput = OnScriptPropertyInputChange;
+        private static readonly UI.InputFieldChangeCallbackDelegate _scriptConfigInput = OnScriptPropertyConfigInputChange;
+        private static readonly UI.SliderChangeCallbackDelegate _scriptSlider = OnScriptPropertySliderChange;
         private static Dictionary<ulong, ScriptPropertyInfo> _scriptPropertyInfoMap = new Dictionary<ulong, ScriptPropertyInfo>();
         // Maps min/max/initial input widgetId → mainWidgetId (slider or input) for callback routing
         private static Dictionary<ulong, ulong> _scriptMinMaxInitialToMainWidgetMap = new Dictionary<ulong, ulong>();
@@ -132,8 +132,15 @@ namespace Hezhou
         private static ulong _scriptsNodeId;
         private static ulong _entitiesNodeId;
         private static Dictionary<ulong, ulong> _entityNodeMap = new Dictionary<ulong, ulong>();
-        private static HashSet<string> _expandedNodeNames = new HashSet<string>();
-        private static Dictionary<ulong, string> _nodeIdToName = new Dictionary<ulong, string>();
+        private static HashSet<string> _expandedNodeNames = new HashSet<string> { "Assets", "Scenes", "Entities" };
+        private static HashSet<ulong> _expandedEntityIds = new HashSet<ulong>();
+        private static Dictionary<ulong, string> _projectScriptNodes = new Dictionary<ulong, string>();
+        private static Dictionary<ulong, string> _assetScriptNodes = new Dictionary<ulong, string>();
+        private static ulong _assetScriptTreeId;
+        private static ulong _assetScriptRootId;
+        private static ulong _assetSceneTreeId;
+        private static ulong _assetSceneRootId;
+        private static Dictionary<ulong, ulong> _sceneEntityNodes = new Dictionary<ulong, ulong>();
 
         // === Popup Menu Callbacks ===
         private static UI.PopupMenuClickCallbackDelegate _fileMenuClickCallback;
@@ -354,11 +361,6 @@ namespace Hezhou
         // === Dock / Layout State ===
         private static ulong _rightMaxButtonId;
         private static UI.WidgetCallbackDelegate _rightMaxClickCallback;
-        private static bool _rightPanelMaximized;
-        private static float _rightPanelRestoreRatio = 0.72f;
-        private static float _dockOuterRatio = 0.72f;
-        private static float _dockLeftCenterRatio = 0.70f;
-        private static float _dockInnerRatio = 0.38f;
         private static ulong _dockPropTab = 0;
         private static ulong _dockAssetTab = 0;
         private static UI.WidgetCallbackDelegate _consoleRefreshCallback;
@@ -391,7 +393,6 @@ namespace Hezhou
         private static ulong _directoryTreeViewId;
         private static ulong _directoryRootNodeId;
         private static ulong _directoryBackNodeId;
-        private static ulong _lastSelectedNodeId = 0;
 
         // === Working Directory Dialog State ===
         private static bool _workingDirectorySet = false;
@@ -468,9 +469,6 @@ namespace Hezhou
         private static UI.DropdownSelectCallbackDelegate _pipelineDropdownSelectCallback;
 
         // === SplitView Ratio Change Callbacks (static fields to prevent GC) ===
-        private static UI.SplitViewRatioChangeCallbackDelegate _outerSplitViewRatioCallback;
-        private static UI.SplitViewRatioChangeCallbackDelegate _leftCenterSplitViewRatioCallback;
-        private static UI.SplitViewRatioChangeCallbackDelegate _innerHorizontalSplitViewRatioCallback;
         private static UI.SplitViewRatioChangeCallbackDelegate _scriptEditorSplitViewRatioCallback;
 
         // === Tree Toggle Callback ===
@@ -488,20 +486,17 @@ namespace Hezhou
         // === Bug2 fix: Restore期间阻止onChange回调写回.cs ===
         private static bool _isRestoringPropertyValues = false;
 
-        // === Property Descriptor (Model Type) ===
+        // 前六项与 ECS 反射类型及 UI.InspectorRow 的 ABI 一致。
+        private enum PropertyKind : uint { Float, Float3, String, Bool, Int, Enum, Slider }
+
         private struct PropertyDescriptor
         {
             public string Name;
-            public uint Type;       // 0=Float, 1=Float3, 2=String, 3=Bool, 4=Int, 5=Enum
-            public string Category;
+            public PropertyKind Kind;
             public bool ReadOnly;
-            public ulong LabelId;
             public ulong[] WidgetIds;
         }
 
-        // === Property Change Callback Delegate (Model Type) ===
-        public delegate void PropertyChangeCallback(ulong widgetId, string text);
-        
         // === Script Property Info (for callback routing) ===
         private struct ScriptPropertyInfo
         {

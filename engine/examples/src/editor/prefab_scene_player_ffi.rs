@@ -63,7 +63,7 @@ fn manager_ref() -> Option<&'static SceneManager> {
 }
 
 fn editor_scene_mut() -> Option<&'static mut Scene> {
-    unsafe { super::SCENE.map(|ptr| &mut *ptr) }
+    unsafe { super::scene_ffi_impl::current().map(|ptr| &mut *ptr) }
 }
 
 fn read_c_string(ptr: *const c_char) -> Option<String> {

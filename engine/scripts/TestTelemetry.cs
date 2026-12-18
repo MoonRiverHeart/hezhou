@@ -193,6 +193,20 @@ namespace Hezhou
             return false;
         }
 
+        // 意图测试会写入一条带调用位置的探测错误，只豁免本次探测，保留此前的真实错误。
+        internal static bool RemoveExpectedError(string module, string message)
+        {
+            lock (_lock)
+            {
+                int index = _entries.FindLastIndex(e =>
+                    e.Level == "Error" && e.Module == module && e.Message == message);
+                if (index < 0) return false;
+                _entries.RemoveAt(index);
+                _errorCount--;
+                return true;
+            }
+        }
+
         public static void RecordError(string module, string message)
         {
             Record(LogLevel.Error, module, message);

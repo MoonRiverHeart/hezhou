@@ -12,6 +12,7 @@ pub enum PendingCallback {
     DropdownSelect { widget_id: u64, index: usize },
     TabSelect { widget_id: u64, index: usize },
     TabClose { widget_id: u64, index: usize },
+    TabDragEnd { widget_id: u64, index: usize, x: f32, y: f32, title: String },
     ButtonClick { widget_id: u64 },
     InputFieldChange { widget_id: u64, text: String },
     DialogResult { dialog_id: u64, result: i32 },
@@ -63,6 +64,9 @@ pub fn flush_pending_callbacks() {
             }
             PendingCallback::InputFieldChange { widget_id, text } => {
                 trigger_input_field_change_callback(widget_id, &text);
+            }
+            PendingCallback::TabDragEnd { widget_id, index, x, y, title } => {
+                trigger_tab_drag_end(widget_id, index, x, y, &title);
             }
             PendingCallback::TabClose { widget_id, index } => {
                 trigger_tab_close_callback(widget_id, index);

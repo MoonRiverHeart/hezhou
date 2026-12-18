@@ -5,8 +5,8 @@ use serde::{Serialize, Deserialize};
 use chrono::{DateTime, Utc};
 use crate::math::{Vec3, Quaternion};
 use crate::ecs::{
-    BoundsComponent, DirectionalLightComponent, Entity, GameState, LocalTransform, PbrMaterial,
-    RenderableComponent, Scene,
+    DirectionalLightComponent, Entity, EntityBundle, GameState, LocalTransform, PbrMaterial,
+    RenderableComponent, Scene, ScriptBinding,
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -105,6 +105,46 @@ pub struct ProjectEntity {
 
 fn default_visible() -> bool {
     true
+}
+
+impl From<&ProjectEntity> for EntityBundle {
+    fn from(source: &ProjectEntity) -> Self {
+        let [x, y, z] = source.transform.position;
+        let [rx, ry, rz] = source.transform.rotation;
+        let [sx, sy, sz] = source.transform.scale;
+        let renderable = match source.mesh_type.as_str() {
+            "DirectionalLight" | "None" | "" => None,
+            mesh => Some(RenderableComponent {
+                visible: source.visible,
+                material_path: source.material.clone(),
+                pbr_material: source.pbr_material.clone(),
+                ..RenderableComponent::new(Project::mesh_type_to_path(mesh))
+            }),
+        };
+        // 兼容旧工程仅以 mesh_type 表示灯光的写法，允许同一实体同时带灯光与网格。
+        let light = source.light.as_ref().map(|light| {
+            let [dx, dy, dz] = light.direction;
+            let [r, g, b] = light.color;
+            DirectionalLightComponent::new(Vec3::new(dx, dy, dz), Vec3::new(r, g, b), light.intensity)
+        }).or_else(|| (source.mesh_type == "DirectionalLight").then(DirectionalLightComponent::default));
+
+        Self {
+            name: Some(source.name.clone()),
+            transform: LocalTransform {
+                position: Vec3::new(x, y, z),
+                rotation: Quaternion::from_euler_degrees(rx, ry, rz),
+                scale: Vec3::new(sx, sy, sz),
+            },
+            renderable,
+            light,
+            scripts: source.scripts.iter().map(|script| ScriptBinding {
+                script_path: script.script_path.clone(),
+                class_name: script.class_name.clone(),
+                enabled: script.enabled,
+                ..ScriptBinding::default()
+            }).collect(),
+        }
+    }
 }
 
 impl Default for ProjectEntity {
@@ -361,111 +401,29 @@ impl Project {
     }
     
     pub fn sync_to_scene(&self, scene: &mut Scene) {
-        // 加载是“替换”而不是“追加”：先清空旧场景，避免重复实体。
         scene.clear();
 
-        // 父子关系需要两阶段：先创建所有实体并建立“工程 ID → 新 Entity”映射，
-        // 再设置 parent，避免父实体尚未创建或 ID 变化导致丢层级。
-        let mut entity_map: Vec<(u64, Entity)> = Vec::new();
-
-        for project_entity in &self.file.entities {
-            // 保留工程中的实体 ID，撤销/重做和脚本绑定才能继续引用同一实体。
-            let entity = scene
-                .create_entity_with_id(project_entity.id)
-                .unwrap_or_else(|| scene.create_entity());
-
-            match project_entity.mesh_type.as_str() {
-                "DirectionalLight" => {
-                    scene
-                        .world
-                        .add_component(entity, DirectionalLightComponent::default());
-                }
-                "None" | "" => {}
-                mesh_type => {
-                    scene.world.add_component(
-                        entity,
-                        RenderableComponent::new(Self::mesh_type_to_path(mesh_type)),
-                    );
-                    scene.world.add_component(entity, BoundsComponent::cube(2.0));
-                }
+        // 先恢复所有合法 ID，再为零或重复 ID 分配新实体，避免抢占后续合法 ID。
+        // 记录每一行对应的实体；有歧义的父级引用只解析到第一次出现的合法 ID。
+        let mut entities = Vec::with_capacity(self.file.entities.len());
+        let mut by_id = HashMap::with_capacity(self.file.entities.len());
+        for source in &self.file.entities {
+            let entity = scene.spawn_with_id(source.id, source.into());
+            if let Some(entity) = entity {
+                by_id.insert(source.id, entity);
             }
-            
-            if let Some(material) = &project_entity.material {
-                scene.set_renderable_material(entity, Some(material.clone()));
-            }
-            if let Some(pbr_material) = &project_entity.pbr_material {
-                scene.set_entity_pbr_material(entity, Some(pbr_material.clone()));
-            }
-
-            let mut transform = LocalTransform::new();
-            transform.position = Vec3::new(
-                project_entity.transform.position[0],
-                project_entity.transform.position[1],
-                project_entity.transform.position[2],
-            );
-            transform.rotation = Quaternion::from_euler_degrees(
-                project_entity.transform.rotation[0],
-                project_entity.transform.rotation[1],
-                project_entity.transform.rotation[2],
-            );
-            transform.scale = Vec3::new(
-                project_entity.transform.scale[0],
-                project_entity.transform.scale[1],
-                project_entity.transform.scale[2],
-            );
-            scene.world.add_component(entity, transform);
-            
-            scene.set_entity_name(entity, project_entity.name.clone());
-
-            if let Some(light) = &project_entity.light {
-                scene.set_light_direction(
-                    entity,
-                    Vec3::new(light.direction[0], light.direction[1], light.direction[2]),
-                );
-                scene.set_light_color(
-                    entity,
-                    Vec3::new(light.color[0], light.color[1], light.color[2]),
-                );
-                scene.set_light_intensity(entity, light.intensity);
-            }
-
-            if !project_entity.visible {
-                scene.set_renderable_visible(entity, false);
-            }
-            
-            for script_binding in &project_entity.scripts {
-                scene.attach_script_binding(
-                    entity,
-                    script_binding.script_path.clone(),
-                    script_binding.class_name.clone(),
-                );
-                scene.set_script_binding_enabled(entity, scene.get_script_binding_count(entity) - 1, script_binding.enabled);
-            }
-
-            entity_map.push((project_entity.id, entity));
+            entities.push(entity);
         }
 
-        // 第二阶段：按工程 ID 映射恢复父子层级。
-        for project_entity in &self.file.entities {
-            if let Some(parent_project_id) = project_entity.parent_id {
-                if let Some((_, entity)) = entity_map
-                    .iter()
-                    .find(|(project_id, _)| *project_id == project_entity.id)
-                {
-                    if let Some((_, parent)) = entity_map
-                        .iter()
-                        .find(|(project_id, _)| *project_id == parent_project_id)
-                    {
-                        scene.set_parent(*entity, Some(*parent));
-                    }
-                }
+        for (source, entity) in self.file.entities.iter().zip(entities) {
+            let entity = entity.unwrap_or_else(|| scene.spawn(source.into()));
+            if let Some(parent) = source.parent_id.and_then(|id| by_id.get(&id)) {
+                scene.world.set_parent(entity, Some(*parent));
             }
         }
-
-        // 工程加载后回到编辑模式，避免直接以运行态启动脚本。
-        scene.state = GameState::Editing;
+        scene.sync_world_changes();
     }
-    
+
     /// 将当前场景序列化为完整快照（含层级、组件、脚本绑定），用于撤销/重做。
     pub fn snapshot_to_json(scene: &Scene) -> Result<String, ProjectError> {
         let mut snapshot = Project::new("__scene_snapshot__".to_string(), PathBuf::from("."));
@@ -473,7 +431,7 @@ impl Project {
         serde_json::to_string(&snapshot.file).map_err(ProjectError::from)
     }
 
-    /// 从快照恢复场景。恢复采用“替换”语义，实体 ID 会重新分配；
+    /// 从快照恢复场景。替换已有实体并保留合法、唯一的实体 ID。
     /// 调用方需要重建 UI 树和脚本实例。
     pub fn restore_from_json(json: &str, scene: &mut Scene) -> Result<(), ProjectError> {
         let file: ProjectFile = serde_json::from_str(json)?;
@@ -486,11 +444,11 @@ impl Project {
     pub fn sync_from_scene(&mut self, scene: &Scene) {
         self.file.entities.clear();
         
-        for entity in scene.get_all_entities() {
+        for entity in scene.world.entities() {
             if let Some(name) = scene.get_entity_name(entity) {
-                let transform = scene.world.get_component::<LocalTransform>(entity);
-                let renderable = scene.world.get_component::<RenderableComponent>(entity);
-                let light = scene.world.get_component::<DirectionalLightComponent>(entity);
+                let transform = scene.world.get_component_ref::<LocalTransform>(entity);
+                let renderable = scene.world.get_component_ref::<RenderableComponent>(entity);
+                let light = scene.world.get_component_ref::<DirectionalLightComponent>(entity);
                 
                 let project_entity = ProjectEntity {
                     id: entity.id,
@@ -504,7 +462,7 @@ impl Project {
                     } else {
                         ProjectEntityTransform::default()
                     },
-                    mesh_type: if let Some(ref r) = renderable {
+                    mesh_type: if let Some(r) = renderable {
                         Self::path_to_mesh_type(&r.mesh_path)
                     } else if light.is_some() {
                         "DirectionalLight".to_string()
@@ -513,15 +471,15 @@ impl Project {
                     },
                     scripts: Self::collect_scripts(scene, entity),
                     components: HashMap::new(),
-                    visible: renderable.as_ref().map(|r| r.visible).unwrap_or(true),
+                    visible: renderable.map(|r| r.visible).unwrap_or(true),
                     light: light.map(|l| ProjectLight {
                         direction: [l.direction.x, l.direction.y, l.direction.z],
                         color: [l.color.x, l.color.y, l.color.z],
                         intensity: l.intensity,
                     }),
                     parent_id: scene.get_parent(entity).map(|p| p.id),
-                    material: renderable.as_ref().and_then(|r| r.material_path.clone()),
-                    pbr_material: renderable.as_ref().and_then(|r| r.pbr_material.clone()),
+                    material: renderable.and_then(|r| r.material_path.clone()),
+                    pbr_material: renderable.and_then(|r| r.pbr_material.clone()),
                 };
                 
                 self.file.entities.push(project_entity);

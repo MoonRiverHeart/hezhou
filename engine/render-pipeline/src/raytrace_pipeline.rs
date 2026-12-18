@@ -18,10 +18,7 @@
 
 use ash::vk;
 use bytemuck::{Pod, Zeroable};
-use hezhou_core::{
-    LocalTransform, RenderableComponent, DirectionalLightComponent,
-    MeshType, Mat4, Vec4,
-};
+use hezhou_core::{MeshType, Vec3};
 use hezhou_geometry::MeshData;
 
 use crate::pipeline::{RenderPipeline, RenderPassOutput};
@@ -253,16 +250,13 @@ impl RayTracePipeline {
         viewport_width: u32,
         viewport_height: u32,
     ) -> Self {
-        // 1. 读取raytrace.comp.spv字节
-        let spirv_bytes = Self::load_spirv();
-        // 2. 创建shader module
+        // 与光栅化管线一样内嵌着色器，切换工作目录不会影响管线创建。
+        let bytes = include_bytes!("../../shaders/raytrace.comp.spv");
+        let spirv = ash::util::read_spv(&mut std::io::Cursor::new(bytes))
+            .expect("光追着色器格式无效");
         let shader_module = unsafe {
             device.create_shader_module(
-                &vk::ShaderModuleCreateInfo {
-                    code_size: spirv_bytes.len(),
-                    p_code: spirv_bytes.as_ptr() as *const u32,
-                    ..Default::default()
-                },
+                &vk::ShaderModuleCreateInfo::default().code(&spirv),
                 None,
             ).expect("RayTracePipeline: 创建shader module失败")
         };
@@ -597,13 +591,6 @@ impl Drop for RayTracePipeline {
 }
 
 impl RayTracePipeline {
-    /// 读取raytrace.comp.spv字节
-    fn load_spirv() -> Vec<u8> {
-        let spirv_path = std::path::Path::new("shaders/raytrace.comp.spv");
-        std::fs::read(spirv_path)
-            .expect("RayTracePipeline: 读取raytrace.comp.spv失败 — 请确保shader已编译")
-    }
-
     /// 创建scene descriptor set layout (set 0)
     fn create_scene_descriptor_set_layout(device: &ash::Device) -> vk::DescriptorSetLayout {
         let bindings = [
@@ -1297,43 +1284,6 @@ let pool_sizes = [
         }
     }
 
-    /// 收集场景中的light数据
-    fn collect_light_data(&self, ctx: &RenderContext) -> LightUboData {
-        if ctx.scene.is_null() {
-            return LightUboData {
-                direction: [-0.5, -1.0, -0.5],
-                _pad0: 0.0,
-                color: [1.0, 1.0, 1.0],
-                intensity: 1.0,
-            };
-        }
-
-        let scene = unsafe { &*ctx.scene };
-        let mut found_light = None;
-        for entity in &scene.root_entities {
-            if let Some(light_comp) = scene.world.get_component::<DirectionalLightComponent>(*entity) {
-                found_light = Some(light_comp);
-                break;
-            }
-        }
-
-        if let Some(light_comp) = found_light {
-            LightUboData {
-                direction: [light_comp.direction.x, light_comp.direction.y, light_comp.direction.z],
-                _pad0: 0.0,
-                color: [light_comp.color.x, light_comp.color.y, light_comp.color.z],
-                intensity: light_comp.intensity,
-            }
-        } else {
-            LightUboData {
-                direction: [-0.5, -1.0, -0.5],
-                _pad0: 0.0,
-                color: [1.0, 1.0, 1.0],
-                intensity: 1.0,
-            }
-        }
-    }
-
     /// 收集场景中的mesh数据并构建BVH
     fn collect_mesh_data(&mut self, ctx: &RenderContext) {
         self.mesh_vertices_flat.clear();
@@ -1349,14 +1299,8 @@ let pool_sizes = [
         }
 
         let scene = unsafe { &*ctx.scene };
-        let mut found_mesh = false;
-
-        for entity in &scene.root_entities {
-            let renderable_opt = scene.world.get_component::<RenderableComponent>(*entity);
-            if renderable_opt.is_none() { continue; }
-            let renderable = renderable_opt.unwrap();
-            if !renderable.visible { continue; }
-
+        for mesh in crate::scene_draw::visible_meshes(scene) {
+            let renderable = mesh.renderable;
             let mesh_type = match renderable.mesh_path.as_str() {
                 "builtin://cube" => MeshType::Cube,
                 "builtin://sphere" => MeshType::Sphere,
@@ -1415,18 +1359,10 @@ let pool_sizes = [
                 }
             };
 
-            let transform_opt = scene.world.get_component::<LocalTransform>(*entity);
-            let transform = transform_opt.unwrap_or_default();
-
-            // 应用world transform: Mat4 * Vec4(x,y,z,1.0)
-            let model_matrix = Mat4::translate(transform.position)
-                * Mat4::from_quaternion(transform.rotation)
-                * Mat4::scale(transform.scale);
-
             let base_vertex_count = self.mesh_vertices_flat.len() / 4;
             for vertex in &mesh_data.vertices {
-                let pos_v4 = Vec4::new(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
-                let transformed = model_matrix * pos_v4;
+                let [x, y, z] = vertex.position;
+                let transformed = mesh.model.transform_point(Vec3::new(x, y, z));
                 self.mesh_vertices_flat.push(transformed.x);
                 self.mesh_vertices_flat.push(transformed.y);
                 self.mesh_vertices_flat.push(transformed.z);
@@ -1442,12 +1378,6 @@ let pool_sizes = [
                 self.mesh_indices.push(*idx + base_vertex_count as u32);
             }
 
-            found_mesh = true;
-        }
-
-        if !found_mesh {
-            // 没有可渲染的entity时不显示任何几何体 — 不使用bunny回退
-            // mesh_vertices_flat/mesh_indices/mesh_colors_flat已在上方clear
         }
 
         // 构建BVH
@@ -1554,88 +1484,85 @@ let pool_sizes = [
         // 方向光没有mesh，NEE需要面积>0的emissive三角形才能采样光源。
         if self.emissive_count == 0 && !ctx.scene.is_null() {
             let scene = unsafe { &*ctx.scene };
-            for entity in &scene.root_entities {
-                if let Some(light_comp) = scene.world.get_component::<hezhou_core::DirectionalLightComponent>(*entity) {
-                    // 在光源方向远处创建一个大面片（模拟太阳）
-                    // direction是光照传播方向（从光源到场景），面片中心取反方向 = -direction * 100（太阳位置）
-                    // 面片面积 = 50.0 * 50.0 = 2500.0（足够大，确保NEE命中率高）
-                    let dir = light_comp.direction;
-                    let dir_len = f32::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
-                    let norm_dir = if dir_len > 1e-6 {
-                        [dir.x / dir_len, dir.y / dir_len, dir.z / dir_len]
-                    } else {
-                        [-0.577, -0.577, -0.577] // fallback方向
-                    };
-                    // 面片中心 = -光照传播方向 * 100（光源所在方向远处）
-                    // 默认direction=(-0.5,-1.0,-0.5)表示光从上方来，太阳位置在上方
-                    let center = [-norm_dir[0] * 100.0, -norm_dir[1] * 100.0, -norm_dir[2] * 100.0];
-                    let area = 2500.0; // 50x50面片
+            if let Some(light_comp) = crate::scene_draw::first_light(scene) {
+                // 在光源方向远处创建一个大面片（模拟太阳）
+                // direction是光照传播方向（从光源到场景），面片中心取反方向 = -direction * 100（太阳位置）
+                // 面片面积 = 50.0 * 50.0 = 2500.0（足够大，确保NEE命中率高）
+                let dir = light_comp.direction;
+                let dir_len = f32::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+                let norm_dir = if dir_len > 1e-6 {
+                    [dir.x / dir_len, dir.y / dir_len, dir.z / dir_len]
+                } else {
+                    [-0.577, -0.577, -0.577] // fallback方向
+                };
+                // 面片中心 = -光照传播方向 * 100（光源所在方向远处）
+                // 默认direction=(-0.5,-1.0,-0.5)表示光从上方来，太阳位置在上方
+                let center = [-norm_dir[0] * 100.0, -norm_dir[1] * 100.0, -norm_dir[2] * 100.0];
+                let area = 2500.0; // 50x50面片
 
-                    // 计算面片的两个垂直轴（垂直于光照方向）
-                    // right = cross(norm_dir, world_up)，up = cross(right, norm_dir)
-                    let world_up = if f32::abs(norm_dir[1]) < 0.99 {
-                        [0.0, 1.0, 0.0]
-                    } else {
-                        [1.0, 0.0, 0.0] // 光照方向接近垂直时用world X
-                    };
-                    let right = [
-                        norm_dir[1] * world_up[2] - norm_dir[2] * world_up[1],
-                        norm_dir[2] * world_up[0] - norm_dir[0] * world_up[2],
-                        norm_dir[0] * world_up[1] - norm_dir[1] * world_up[0],
-                    ];
-                    let right_len = f32::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
-                    let norm_right = if right_len > 1e-6 {
-                        [right[0] / right_len, right[1] / right_len, right[2] / right_len]
-                    } else {
-                        [1.0, 0.0, 0.0]
-                    };
-                    let up = [
-                        norm_right[1] * norm_dir[2] - norm_right[2] * norm_dir[1],
-                        norm_right[2] * norm_dir[0] - norm_right[0] * norm_dir[2],
-                        norm_right[0] * norm_dir[1] - norm_right[1] * norm_dir[0],
-                    ];
+                // 计算面片的两个垂直轴（垂直于光照方向）
+                // right = cross(norm_dir, world_up)，up = cross(right, norm_dir)
+                let world_up = if f32::abs(norm_dir[1]) < 0.99 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [1.0, 0.0, 0.0] // 光照方向接近垂直时用world X
+                };
+                let right = [
+                    norm_dir[1] * world_up[2] - norm_dir[2] * world_up[1],
+                    norm_dir[2] * world_up[0] - norm_dir[0] * world_up[2],
+                    norm_dir[0] * world_up[1] - norm_dir[1] * world_up[0],
+                ];
+                let right_len = f32::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+                let norm_right = if right_len > 1e-6 {
+                    [right[0] / right_len, right[1] / right_len, right[2] / right_len]
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
+                let up = [
+                    norm_right[1] * norm_dir[2] - norm_right[2] * norm_dir[1],
+                    norm_right[2] * norm_dir[0] - norm_right[0] * norm_dir[2],
+                    norm_right[0] * norm_dir[1] - norm_right[1] * norm_dir[0],
+                ];
 
-                    // 面片4个顶点（2个三角形）
-                    let half_size = 25.0; // 面片半边长
-                    let v0 = [center[0] - norm_right[0] * half_size - up[0] * half_size,
-                              center[1] - norm_right[1] * half_size - up[1] * half_size,
-                              center[2] - norm_right[2] * half_size - up[2] * half_size];
-                    let v1 = [center[0] + norm_right[0] * half_size - up[0] * half_size,
-                              center[1] + norm_right[1] * half_size - up[1] * half_size,
-                              center[2] + norm_right[2] * half_size - up[2] * half_size];
-                    let v2 = [center[0] - norm_right[0] * half_size + up[0] * half_size,
-                              center[1] - norm_right[1] * half_size + up[1] * half_size,
-                              center[2] - norm_right[2] * half_size + up[2] * half_size];
-                    let v3 = [center[0] + norm_right[0] * half_size + up[0] * half_size,
-                              center[1] + norm_right[1] * half_size + up[1] * half_size,
-                              center[2] + norm_right[2] * half_size + up[2] * half_size];
+                // 面片4个顶点（2个三角形）
+                let half_size = 25.0; // 面片半边长
+                let v0 = [center[0] - norm_right[0] * half_size - up[0] * half_size,
+                          center[1] - norm_right[1] * half_size - up[1] * half_size,
+                          center[2] - norm_right[2] * half_size - up[2] * half_size];
+                let v1 = [center[0] + norm_right[0] * half_size - up[0] * half_size,
+                          center[1] + norm_right[1] * half_size - up[1] * half_size,
+                          center[2] + norm_right[2] * half_size - up[2] * half_size];
+                let v2 = [center[0] - norm_right[0] * half_size + up[0] * half_size,
+                          center[1] - norm_right[1] * half_size + up[1] * half_size,
+                          center[2] - norm_right[2] * half_size + up[2] * half_size];
+                let v3 = [center[0] + norm_right[0] * half_size + up[0] * half_size,
+                          center[1] + norm_right[1] * half_size + up[1] * half_size,
+                          center[2] + norm_right[2] * half_size + up[2] * half_size];
 
-                    // 面法线 = 光照传播方向norm_dir（面片发光面朝向场景方向）
-                    // norm_dir指向光照传播方向（从太阳到场景），面片发射面朝此方向=朝向场景
-                    let light_normal = [norm_dir[0], norm_dir[1], norm_dir[2]];
-                    // 光源颜色和强度
-                    let light_color = [light_comp.color.x, light_comp.color.y, light_comp.color.z];
-                    let light_intensity = light_comp.intensity;
+                // 面法线 = 光照传播方向norm_dir（面片发光面朝向场景方向）
+                // norm_dir指向光照传播方向（从太阳到场景），面片发射面朝此方向=朝向场景
+                let light_normal = [norm_dir[0], norm_dir[1], norm_dir[2]];
+                // 光源颜色和强度
+                let light_color = [light_comp.color.x, light_comp.color.y, light_comp.color.z];
+                let light_intensity = light_comp.intensity;
 
-                    // Triangle 1: v0, v1, v2
-                    self.emissive_triangles.push(EmissiveTriangle {
-                        v0_area: [v0[0], v0[1], v0[2], area / 2.0],
-                        v1_pad: [v1[0], v1[1], v1[2], 0.0],
-                        v2_pad: [v2[0], v2[1], v2[2], 0.0],
-                        normal_pad: [light_normal[0], light_normal[1], light_normal[2], 0.0],
-                        color_int: [light_color[0], light_color[1], light_color[2], light_intensity],
-                    });
-                    // Triangle 2: v1, v3, v2
-                    self.emissive_triangles.push(EmissiveTriangle {
-                        v0_area: [v1[0], v1[1], v1[2], area / 2.0],
-                        v1_pad: [v3[0], v3[1], v3[2], 0.0],
-                        v2_pad: [v2[0], v2[1], v2[2], 0.0],
-                        normal_pad: [light_normal[0], light_normal[1], light_normal[2], 0.0],
-                        color_int: [light_color[0], light_color[1], light_color[2], light_intensity],
-                    });
-                    self.emissive_count = self.emissive_triangles.len() as u32;
-                    break; // 只处理第一个DirectionalLight
-                }
+                // Triangle 1: v0, v1, v2
+                self.emissive_triangles.push(EmissiveTriangle {
+                    v0_area: [v0[0], v0[1], v0[2], area / 2.0],
+                    v1_pad: [v1[0], v1[1], v1[2], 0.0],
+                    v2_pad: [v2[0], v2[1], v2[2], 0.0],
+                    normal_pad: [light_normal[0], light_normal[1], light_normal[2], 0.0],
+                    color_int: [light_color[0], light_color[1], light_color[2], light_intensity],
+                });
+                // Triangle 2: v1, v3, v2
+                self.emissive_triangles.push(EmissiveTriangle {
+                    v0_area: [v1[0], v1[1], v1[2], area / 2.0],
+                    v1_pad: [v3[0], v3[1], v3[2], 0.0],
+                    v2_pad: [v2[0], v2[1], v2[2], 0.0],
+                    normal_pad: [light_normal[0], light_normal[1], light_normal[2], 0.0],
+                    color_int: [light_color[0], light_color[1], light_color[2], light_intensity],
+                });
+                self.emissive_count = self.emissive_triangles.len() as u32;
             }
         }
     }
@@ -1688,7 +1615,7 @@ impl RenderPipeline for RayTracePipeline {
         }
 
         // 2. 收集light数据
-        let light_data = self.collect_light_data(ctx);
+        let light_data: LightUboData = crate::scene_draw::scene_light(unsafe { ctx.scene.as_ref() }).into();
 
         // 3. 计算各buffer所需大小
         let bvh_required = self.bvh_data.nodes_byte_size().max(4);
@@ -1916,7 +1843,7 @@ impl RenderPipeline for RayTracePipeline {
                 camera_pitch: ctx.camera.pitch,
                 emissive_count: self.emissive_count as f32,
                 viewport_size: [width as f32, height as f32],
-                fov: ctx.camera.fov,
+                fov: ctx.camera.fov.to_degrees(),
                 frame_index: self.frame_index as f32,
             };
             self.device.cmd_push_constants(

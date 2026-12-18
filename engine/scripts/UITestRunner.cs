@@ -12,34 +12,18 @@ namespace Hezhou
         VisualCheck = 4
     }
 
-    public class TestStep
-    {
-        public int StepNumber;
-        public ulong WidgetId;
-        public string WidgetType;
-        public float ClickX;
-        public float ClickY;
-        public string ScreenshotPath;
-        public bool Success;
-        public string ErrorMessage;
-        public float[] Layout;
-        public string WidgetPath;
-    }
-
     public static partial class UITestRunner
     {
         // === Test State ===
         private static bool _running = false;
         private static bool _completed = false;
         private static TestMode _mode;
-        private static List<TestStep> _steps = new List<TestStep>();
+        private static TestResults _steps = new TestResults();
         private static List<ulong> _widgetIds = new List<ulong>();
         private static int _currentStepIndex = 0;
         private static int _targetSteps = 100;
         private static float _targetDuration = 30f;
         private static float _elapsedTime = 0f;
-        private static int _passedCount = 0;
-        private static int _failedCount = 0;
 
         // === Click Interval ===
         private static float _clickInterval = 0.5f; // seconds between clicks
@@ -201,27 +185,26 @@ namespace Hezhou
             StartTest(TestMode.StressTest, 99999, maxDurationSeconds, clickInterval);
         }
 
-        private static void StartTest(TestMode mode, int maxSteps, float maxDurationSeconds, float clickInterval)
+        private static void ResetRun(TestMode mode)
         {
             _mode = mode;
+            _steps = new TestResults();
+            _elapsedTime = 0f;
+            _completed = false;
+            if (_autoMode) BeginAutoTestMetrics();
+        }
+
+        private static void StartTest(TestMode mode, int maxSteps, float maxDurationSeconds, float clickInterval)
+        {
+            ResetRun(mode);
             _targetSteps = maxSteps;
             _targetDuration = maxDurationSeconds;
             _clickInterval = clickInterval;
             _intervalTimer = 0f;
             _lastFrameDelta = 0f;
-            _steps = new List<TestStep>();
             _widgetIds = new List<ulong>();
             _currentStepIndex = 0;
-            _elapsedTime = 0f;
-            _passedCount = 0;
-            _failedCount = 0;
             _random = CreateRandom();
-            _completed = false;
-
-            if (_autoMode)
-            {
-                BeginAutoTestMetrics();
-            }
 
             // Collect all widget IDs via tree traversal
             CollectWidgetIds();
@@ -229,6 +212,7 @@ namespace Hezhou
             if (_widgetIds.Count == 0)
             {
                 Log.Error("UITest", "No widgets found in UI tree");
+                if (_autoMode) CompleteTest();
                 return;
             }
 
@@ -260,7 +244,7 @@ namespace Hezhou
             // 自动测试模式：等待首帧布局完成后启动，避免 UI 树尚未生成。
             if (_autoStartPending)
             {
-                UpdateAutoStart(deltaTime);
+                UpdateAutoStart();
                 return;
             }
 
@@ -269,7 +253,8 @@ namespace Hezhou
             if (_mode == TestMode.VisualCheck)
             {
                 CollectFrameMetrics(deltaTime);
-                UpdateVisualCheck();
+                _elapsedTime += deltaTime / 1000f;
+                if (VisualTestRunner.Update()) CompleteTest();
                 return;
             }
 
@@ -297,7 +282,6 @@ namespace Hezhou
                 timeoutStep.Layout = null;
                 timeoutStep.WidgetPath = "";
                 _steps.Add(timeoutStep);
-                _failedCount++;
 
                 // Try to capture screenshot of frozen state
                 try
@@ -452,7 +436,6 @@ namespace Hezhou
                 {
                     step.Success = true;
                     step.ErrorMessage = "Skipped (zero-size widget)";
-                    _passedCount++;
                     _steps.Add(step);
                     return;
                 }
@@ -464,9 +447,8 @@ namespace Hezhou
                 // Simulate click
                 UI.SimulateClickAt(step.ClickX, step.ClickY);
 
-                // 点击已成功完成；先置位，截图策略才能据此只做定期采样。
+                // 操作与截图完成后统一计入结果。
                 step.Success = true;
-                _passedCount++;
 
                 // 自动模式下只定期截图 + 失败截图，避免压力测试产生海量 PNG。
                 bool shouldCapture = !_autoMode
@@ -488,13 +470,8 @@ namespace Hezhou
             }
             catch (Exception ex)
             {
-                if (step.Success && _passedCount > 0)
-                {
-                    _passedCount--;
-                }
                 step.Success = false;
                 step.ErrorMessage = ex.Message;
-                _failedCount++;
                 TestTelemetry.RecordError("UITest", "Step " + step.StepNumber + " " + step.WidgetType + ": " + ex.Message);
 
                 // Attempt error screenshot
@@ -552,36 +529,24 @@ namespace Hezhou
             return result;
         }
 
-        // === Intent Test Support ===
-
-        /// <summary>
-        /// 记录一条“意图级”测试步骤。IntentTestRunner 用它复用自动测试报告/退出机制。
-        /// </summary>
+        // 兼容已有脚本直接提交意图测试结果的入口。
         public static void RecordIntentStep(string intentName, bool success, string detail)
         {
-            TestStep step = new TestStep();
-            step.StepNumber = _steps.Count + 1;
-            step.WidgetId = 0;
-            step.WidgetType = "Intent";
-            step.WidgetPath = intentName;
-            step.Success = success;
-            step.ErrorMessage = detail ?? "";
-            step.ScreenshotPath = "";
-            step.ClickX = 0;
-            step.ClickY = 0;
-            _steps.Add(step);
+            RecordCase(new TestStep {
+                WidgetType = "Intent", WidgetPath = intentName,
+                Success = success, ErrorMessage = detail ?? ""
+            });
+        }
 
-            if (success)
-            {
-                _passedCount++;
-                Log.Info("IntentTest", "PASS " + intentName + " - " + detail);
-            }
+        internal static void RecordCase(TestStep step)
+        {
+            _steps.Add(step);
+            string module = step.WidgetType == "Visual" ? "VisualCheck" : "IntentTest";
+            string message = step.WidgetPath + " - " + step.ErrorMessage;
+            if (step.Success)
+                Log.Info(module, "PASS " + message);
             else
-            {
-                _failedCount++;
-                TestTelemetry.RecordError("IntentTest", intentName + ": " + detail);
-                Log.Error("IntentTest", "FAIL " + intentName + " - " + detail);
-            }
+                Log.Error(module, "FAIL " + message);
         }
 
         // === Test Completion ===
@@ -592,7 +557,7 @@ namespace Hezhou
             _completed = true;
 
             string modeStr = ModeToString(_mode);
-            Log.Info("UITest", "Test completed: mode=" + modeStr + " steps=" + _steps.Count + " passed=" + _passedCount + " failed=" + _failedCount + " time=" + _elapsedTime.ToString("F1") + "s");
+            Log.Info("UITest", "Test completed: mode=" + modeStr + " steps=" + _steps.Count + " passed=" + _steps.Passed + " failed=" + _steps.Failed + " time=" + _elapsedTime.ToString("F1") + "s");
 
             if (_autoMode)
             {
@@ -633,9 +598,9 @@ namespace Hezhou
 
             // === Summary Section ===
             string modeStr = ModeToString(_mode);
-            float passRate = _steps.Count > 0 ? (_passedCount * 100f / _steps.Count) : 0f;
+            float passRate = _steps.Count > 0 ? (_steps.Passed * 100f / _steps.Count) : 0f;
 
-            string summaryLine1 = "Mode: " + modeStr + "  |  Total Steps: " + _steps.Count + "  |  Passed: " + _passedCount + "  |  Failed: " + _failedCount;
+            string summaryLine1 = "Mode: " + modeStr + "  |  Total Steps: " + _steps.Count + "  |  Passed: " + _steps.Passed + "  |  Failed: " + _steps.Failed;
             string summaryLine2 = "Pass Rate: " + passRate.ToString("F1") + "%  |  Duration: " + _elapsedTime.ToString("F1") + "s  |  Interval: " + _clickInterval.ToString("F2") + "s  |  Widgets: " + _widgetIds.Count;
 
             ulong summaryPanel = UI.CreatePanel(_reportPanelId, 15f * cs, 55f * cs, sw - 30f * cs, 70f * cs, 0.12f, 0.12f, 0.15f, 1.0f);

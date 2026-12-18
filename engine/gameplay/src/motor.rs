@@ -218,7 +218,7 @@ impl CharacterMotor {
         input: &MotorInput,
         query: &dyn CharacterCollisionQuery,
     ) -> MotorOutput {
-        let dt = dt.clamp(0.0, 0.1);
+        let dt = crate::math::valid_delta(dt).min(0.1);
         let was_grounded = self.grounded;
         let slope_cos = self.config.slope_cos();
         let mut just_jumped = false;

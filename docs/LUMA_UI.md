@@ -1,70 +1,53 @@
-# 在 Hezhou 中共用 Luma UI
+# Hezhou 与 Luma UI
 
-Hezhou 继续管理工程、场景、实体、脚本、Dock 和游戏预览。编辑器沿用 C# 的
-`UI.Create*` API 和 Rust 的 `WidgetTree`。Luma UI 负责可在不同宿主复用的
-控件绘制和交互计算，不创建第二个窗口。
+Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/361cdef7dd8256232031d7f323f9497661a84670/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
 
-## 源码布局
+## 依赖和版本
 
-这份源码使用同级路径依赖。一起解压两个目录，保留目录名。配套 Luma UI
-提交为 `887f262350cfeb746a5e42727a5e0e435a42efd3`，包含新增的
-`luma_ui::controls`，旧版 0.1.3 不包含此接口。
-
-```text
-workspace/
-  hezhou/engine/Cargo.toml
-  luma-ui/Cargo.toml
-```
-
-[工作区依赖](../engine/Cargo.toml) 关闭了 Luma 默认的 desktop 功能。
-[hezhou-ui](../engine/ui/Cargo.toml) 从工作区继承依赖，其他引擎模块无需直接
-依赖 Luma。两边可以独立构建和运行测试。如果只检出 Hezhou，需先将配套
-Luma 源码放到同级目录。将两个提交发布到远端后，也可以把工作区的路径依赖
-改为指向该提交的 Git 依赖，保留 `default-features = false`。
-
-## 控件分工
-
-| 控件 | Luma 复用范围 | Hezhou 保留的行为 |
-| --- | --- | --- |
-| Button | 常态、悬停和按下的颜色选择 | 主次按钮、透明度、自定义背景、文本和点击回调 |
-| Checkbox | 方框、勾线和标签区域 | 状态、文字排版和变更回调 |
-| Slider | 轨道、圆形滑块、拖动位置映射 | 取值范围、步长、拖动捕获、滚轮和变更回调 |
-| InputField | 焦点、悬停和常态边框及底色 | 字体、选区、光标、编辑及输入回调 |
-| ScrollView | 滚动条轨道、抓取位置、拖动换算和绘制 | 子控件排列、裁剪、事件路由和偏移回调 |
-
-[适配层](../engine/ui/src/luma.rs) 把 Hezhou 语义色转换为 Luma 的 sRGB 颜色。
-控件用局部逻辑坐标计算，`ScaledCanvas` 把圆角矩形和线段写入 Hezhou
-Canvas，父级偏移由 WidgetTree 添加。文字继续使用 Hezhou 的字体图集。
-Vulkan 优先使用 UNORM 交换链，窗口截图按实际图像格式处理红蓝通道。
-场景预览仍使用原来的离屏纹理。
-
-扩展控件时，共用的几何、绘制和交互计算放入 Luma 的 `src/controls.rs`，
-避免在两套画布中分别维护。Hezhou 特有的布局、焦点、脚本状态与命令保留在
-`engine/ui` 和 `engine/scripts`。C# 变更通知通过待处理队列在树锁释放后触发。
-
-## 验证
-
-遵循 [平台依赖说明](PLATFORM_SUPPORT_1_0.md) 安装 Rust、Mono、Vulkan 和
-窗口系统依赖。从上述 workspace 目录执行以下命令。
+[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [361cdef](https://github.com/MoonRiverHeart/luma-ui/commit/361cdef7dd8256232031d7f323f9497661a84670)，关闭 `desktop` 默认功能。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
 
 ```sh
-cd luma-ui
-cargo test --locked --no-default-features
-cd ../hezhou/engine
-cargo test -p hezhou-ui -p hezhou-rhi-vulkan
-python3 scripts/check_ffi_contract.py
-cargo build -p hezhou-dfx
-cargo build --features mono --bin mono_editor_demo
+cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.path="../../luma-ui"' test -p hezhou-ui
 ```
 
-按仓库的 [Mono 构建脚本](../engine/scripts/build_mono.ps1) 用 mcs 编译
-`scripts/bin/Mono/EditorScript.dll`。运行开发版时，在可执行文件旁放置
-`fonts/HarmonyOS_Sans_SC.ttf`，并确保系统能加载 hezhou_dfx 动态库。
-安装包仍通过原有启动器打开。
+新增通用接口时，先在 Luma 中实现、测试并提交到对应仓库，再修改 Hezhou 的 `rev`，验证使用 Git 版本时也能通过。工作区内只有 `hezhou-ui` 直接依赖 Luma。
 
-- 编辑器中按 Ctrl+Shift+P，滚动到底部后搜索「纹理页停靠」。匹配项应出现在
-  列表顶部。清空输入后应恢复所有命令。Esc 关闭面板。
-- 在命令面板中选择「控件画廊」，切换深浅主题，检查输入框、滑块和复选框。
-- 滚动资产列表时相机应保持不动。拖动滑块移出控件后松开，移动鼠标不应再改值。
-- 通过 `scripts/run_autotest.ps1 -Mode intent` 和 `-Mode visual` 运行完整编辑器检查。
-  视觉脚本自动校验截图数量、格式和尺寸，颜色和布局需要查看截图确认。
+## 两个宿主如何组合控件
+
+| 模块 | Luma UI | Hezhou |
+| --- | --- | --- |
+| `controls` | 基础控件绘制、滑块轨道和滚动条 | 语义主题、文字、焦点、输入法和脚本通知 |
+| `tree` | 层级、展开、标记、范围选择、视口行和命中 | 将节点键映射到实体、脚本路径及用户数据，同步项目树和场景页 |
+| `dock`、`workspace` | 分栏、拖动捕获、折叠状态、标签重排与转移、浮窗边界 | 声明工作区，保存布局，迁移控件子树，调整预览 |
+| `inspector` | 字段类型、输入校验、只读行为、分量与行布局 | 将实体反射、脚本属性和材质映射为属性行，应用多选及撤销 |
+| `grid` | 行列几何、可见范围、滚动后指针命中 | 图标、纹理缩略图、模型和材质操作 |
+
+[ScaledCanvas](../engine/ui/src/luma.rs) 将 Luma 逻辑坐标写入 Hezhou 的 Canvas，控件树统一处理父级偏移和嵌套裁剪。复杂控件沿用稳定的控件 ID。跨面板转移纹理页会改变原页面的父节点，保留其子树、文本和回调。收起面板时只改变可见比例，展开比例单独持久化。编辑数字时，减号等中间输入仍显示在控件内，只有可解析的值才进入修改和撤销路径。
+
+## 引擎和渲染
+
+- [组件池](../engine/core/src/ecs/storage.rs) 以 Rust 类型区分存储，数字类型编号继续用于外部契约。系统可通过 `query`、`query_mut` 和 `query_pair` 借用组件。系统在一帧内请求的增删会在下一帧生效。
+- [EntityBundle](../engine/core/src/ecs/bundle.rs) 是新建实体、恢复工程和实例化预制体的共同装配入口。父子世界矩阵由场景计算，渲染、拾取和操作轴使用同一变换。角色与刚体在相同的物理固定步中更新。
+- [FrameLoop](../engine/core/src/frame.rs) 按输入、更新、渲染准备、绘制和绘制后处理调度[编辑器](../engine/examples/src/editor/session.rs)与 [Player](../engine/player/src/window_host.rs)。每帧只取一次时间，仿真步长上限为 250 毫秒，性能与测试保留实际间隔。重载、关闭和渲染错误会结束当前帧。
+- [UiRenderPlan](../engine/ui/src/render_plan.rs) 先解析裁剪，再按层、纹理和裁剪区组织绘制批次。每个顶点为 8 个 f32，兼容既有着色器。Vulkan 读取绘制计划，并按图集版本增量上传修改区域。光栅化和光追共用[场景提取](../engine/render-pipeline/src/scene_draw.rs)，编辑器与 Player 也共用材质同步。
+- [编辑器会话](../engine/examples/src/editor/session.rs) 拥有 Mono 执行器、接口表、窗口和句柄。场景和托管回调只能在注册它们的线程访问。控件回调经待处理队列在树锁释放后调用。编译失败会保留旧程序集。
+
+## 构建和验证
+
+按[平台依赖说明](PLATFORM_SUPPORT_1_0.md)安装 Rust、Mono、Vulkan 和窗口系统依赖。使用 Python 3.10 或更高版本。在 `hezhou/engine` 执行以下命令。
+
+```sh
+python3 scripts/verify.py contract
+python3 scripts/verify.py rust
+python3 scripts/verify.py intent visual
+python3 scripts/verify.py gpu
+python3 scripts/verify.py luma --luma ../../luma-ui
+```
+
+不传套件名时运行接口与 Rust 测试，`all` 会加入 Luma 自身测试、Vulkan、Player 窗口和编辑器场景。只有运行 `luma` 或 `all` 需要 Luma 源码目录。图形测试需要显示环境和 Vulkan 设备，Linux 可用 Xvfb 和 Mesa Lavapipe。可通过 `--cargo-config` 指定 Cargo 配置，`--mcs` 指定 Mono 编译器。每次运行在 `test-results/run-*` 创建独立目录，包含日志与 `results.json`。编辑器用例在独立工程副本里运行，保护开发中的场景和布局。
+
+托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 343 个字段扩展为 348 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性和关键操作前后的变化，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
+
+## 兼容性
+
+C# 控件入口及旧工程文件格式保留。Rust 侧 `SplitView` 的比例、边界等状态现在由 Luma 的 `Split` 持有，外部代码请使用 `get_split_ratio`、`set_split_ratio`、`set_min_ratio`、`set_max_ratio`。构造 `RenderContext` 的完整结构体字面量时，须指定 `fallback_model` 或使用默认值。Windows Player 的 Vulkan 退出回收继续沿用原策略，需在实体设备上复测。编辑器保留 C# 宿主和 Hezhou 控件树，菜单、对话框、代码编辑器等仍有引擎专用实现。

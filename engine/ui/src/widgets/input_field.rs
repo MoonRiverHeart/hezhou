@@ -27,6 +27,7 @@ pub struct InputField {
     is_focused: bool,
     on_change: Option<Box<dyn FnMut(&str) + Send + Sync>>,
     content_scale: f32,
+    pub(crate) inspector_editor: Option<luma_ui::inspector::Editor>,
     flags: crate::widget::WidgetFlags,
 }
 
@@ -51,6 +52,7 @@ impl InputField {
             is_focused: false,
             on_change: None,
             content_scale: 1.0,
+            inspector_editor: None,
             flags: crate::widget::WidgetFlags::default(),
         }
     }
@@ -68,9 +70,9 @@ impl InputField {
     
     pub fn select_all(&mut self) {
         self.selection_start = 0;
-        self.selection_end = self.text.len();
+        self.selection_end = self.text.chars().count();
         self.has_selection = true;
-        self.cursor_position = self.text.len();
+        self.cursor_position = self.selection_end;
         self.flags.dirty_render = true;
     }
     
@@ -82,7 +84,7 @@ impl InputField {
         if self.has_selection && !self.text.is_empty() {
             let start = self.selection_start.min(self.selection_end);
             let end = self.selection_start.max(self.selection_end);
-            if start < end && end <= self.text.len() {
+            if start < end && end <= self.text.chars().count() {
                 let start_byte = self.text.char_indices().nth(start).map(|(i, _)| i).unwrap_or(0);
                 let end_byte = self.text.char_indices().nth(end).map(|(i, _)| i).unwrap_or(self.text.len());
                 Some(&self.text[start_byte..end_byte])
@@ -111,7 +113,8 @@ impl InputField {
     
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
-        self.cursor_position = self.text.len();
+        self.cursor_position = self.text.chars().count();
+        self.clear_selection();
         self.rebuild_all_text();
         self.flags.dirty_render = true;
     }
@@ -182,7 +185,15 @@ impl InputField {
             .unwrap_or(self.text.len())
     }
     
+    fn accepts_draft(&self) -> bool {
+        self.inspector_editor.is_none_or(|editor| editor.accepts(&self.text))
+    }
+
     fn trigger_on_change(&mut self) {
+        // “-” 等中间输入保留在控件中，不生成属性写入或撤销记录。
+        if !self.accepts_draft() {
+            return;
+        }
         crate::thunk::queue_callback(crate::thunk::PendingCallback::InputFieldChange {
             widget_id: self.id.id,
             text: self.text.clone(),
@@ -301,6 +312,10 @@ impl Widget for InputField {
         palette.surface = luma::rgb(self.style.background_color);
         palette.border = luma::rgb(self.style.border_color);
         palette.accent = luma::rgb(t.input_focus);
+        if !self.accepts_draft() {
+            palette.border = luma::rgb(t.danger);
+            palette.accent = palette.border;
+        }
         controls::input_frame(
             &mut ScaledCanvas::new(canvas, self.content_scale),
             luma::bounds(&self.layout, self.content_scale),
@@ -310,6 +325,16 @@ impl Widget for InputField {
         );
 
         let font_size = 14.0 * self.content_scale;
+        let caret = if self.is_focused {
+            let before = &self.text[..self.cursor_byte_position()];
+            canvas.get_font_atlas().map_or(0.0, |atlas| atlas.measure_text(0, before, font_size).0)
+        } else {
+            0.0
+        };
+        // 窄分量框中随输入向左滚动，光标始终落在可见区域。
+        let offset = (caret - (self.layout.width - 16.0).max(0.0)).max(0.0);
+        let left = 8.0 - offset;
+        canvas.set_clip_rect(Rect::new(0.0, 0.0, self.layout.width, self.layout.height));
         
         if self.has_selection && !self.text.is_empty() {
             let start = self.selection_start.min(self.selection_end);
@@ -323,7 +348,7 @@ impl Widget for InputField {
                 let (end_x, _) = font_atlas.measure_text(0, &chars_selected, font_size);
                 
                 let selection_rect = Rect::new(
-                    8.0 + start_x,
+                    left + start_x,
                     6.0,
                     end_x - start_x,
                     self.layout.height - 12.0
@@ -354,33 +379,18 @@ impl Widget for InputField {
                 vertical: VerticalAlignment::Center,
             });
         
-        let text_rect = Rect::new(8.0, 0.0, self.layout.width - 16.0, self.layout.height);
+        let text_rect = Rect::new(left, 0.0, (self.layout.width - 16.0 + offset).max(0.0), self.layout.height);
         canvas.draw_text(text_rect, display_text, &text_style);
         
         if self.is_focused {
-            if let Some(font_atlas) = canvas.get_font_atlas() {
-                let text_width = if self.text.is_empty() {
-                    0.0
-                } else {
-                    let chars_before_cursor: String = self.text.chars()
-                        .take(self.cursor_position)
-                        .collect();
-                    let (w, _) = font_atlas.measure_text(0, &chars_before_cursor, font_size);
-                    w
-                };
-                
-                let cursor_x = 8.0 + text_width;
-                let cursor_y1 = 6.0;
-                let cursor_y2 = self.layout.height - 6.0;
-                
-                canvas.draw_line(
-                    Point::new(cursor_x, cursor_y1),
-                    Point::new(cursor_x, cursor_y2),
-                    t.text_primary,
-                    1.0
-                );
-            }
+            canvas.draw_line(
+                Point::new(left + caret, 6.0),
+                Point::new(left + caret, self.layout.height - 6.0),
+                t.text_primary,
+                1.0,
+            );
         }
+        canvas.clear_clip();
     }
     
     fn on_event(&mut self, event: &Event) -> EventResult {
@@ -446,8 +456,6 @@ impl Widget for InputField {
                             if self.has_selection {
                                 self.delete_selection();
                             } else if self.cursor_position < self.text.chars().count() {
-                                // Move cursor forward then delete (same as delete_char but forward)
-                                self.cursor_position += 1;
                                 let byte_pos = self.cursor_byte_position();
                                 self.text.remove(byte_pos);
                                 self.rebuild_all_text();

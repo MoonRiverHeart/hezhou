@@ -105,6 +105,10 @@ fn test_ffi_unregister_callback() {
     let result = scripting_trigger_sync(manager_ptr, trigger_name.as_ptr(), arg);
     assert!(result.is_ok());
 
+    // 同一个回调返回 null 时仍然属于成功，注销后才应报告查找失败。
+    let null_result = scripting_trigger_sync(manager_ptr, trigger_name.as_ptr(), ScriptValue::null());
+    assert!(null_result.is_ok());
+
     scripting_unregister_callback(manager_ptr, name.as_ptr());
 
     let result2 = scripting_trigger_sync(manager_ptr, trigger_name.as_ptr(), arg);
@@ -112,6 +116,7 @@ fn test_ffi_unregister_callback() {
         result2.is_err(),
         "Callback should not exist after unregister"
     );
+    assert_eq!(result2.get_error_message(), Some("Callback not found: temp"));
 
     scripting_shutdown(manager_ptr);
 }

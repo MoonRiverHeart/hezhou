@@ -82,10 +82,9 @@ pub extern "C" fn scripting_trigger_sync(
         let arc = &*manager;
         let mgr = arc.lock();
 
-        match mgr.trigger_sync(&name_str, arg) {
-            Ok(result) => result,
-            Err(_) => ScriptValue::null(),
-        }
+        // 回调可以成功返回 null。注册表错误必须保留错误标志和缺失的回调名。
+        mgr.trigger_sync(&name_str, arg)
+            .unwrap_or_else(|error| ScriptValue::err(&error.to_string()))
     }
 }
 

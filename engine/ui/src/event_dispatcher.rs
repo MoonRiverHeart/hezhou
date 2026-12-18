@@ -36,7 +36,7 @@ impl EventDispatcher {
     }
 
     pub fn dispatch_event(&mut self, event: &mut Event) {
-        // 拖动滑块或滚动条时，指针移出控件后仍向最初按下的目标发送移动和释放。
+        // 捕获拖动后，指针移出控件仍向最初按下的目标发送移动和释放。
         if let Some((pointer, id)) = self.drag_capture {
             if matches!(&event.data, EventData::Touch(touch) if touch.pointer_id == pointer)
                 && matches!(
@@ -175,11 +175,13 @@ impl EventDispatcher {
             return;
         }
 
-        // 滑块和滚动条优先于祖先的分隔条，避免一次按下启动两个拖动。
+        // 只捕获目标控件实际接收的按下事件，例如 TreeView 的滚动条和 TabWidget 的标签。
         let drag_target = event.event_type == EventType::TouchBegin
             && tree
                 .get_widget(event.target)
-                .is_some_and(|widget| matches!(widget.widget_type(), "ScrollView" | "Slider"));
+                .is_some_and(|widget| matches!(widget.widget_type(),
+                    "ScrollView" | "Slider" | "SplitView" | "TabWidget" | "TreeView"
+                ));
         drop(tree);
         if drag_target {
             if let EventData::Touch(touch) = &event.data {
@@ -390,8 +392,15 @@ impl EventDispatcher {
                 }
             }
         }
-        tree.get_widget_mut(id)
-            .map_or(EventResult::Ignored, |widget| widget.on_event(&local))
+        let Some(widget) = tree.get_widget_mut(id) else { return EventResult::Ignored };
+        let result = widget.on_event(&local);
+        // 拖拽和脚本移动页面后，对外提供相同的子控件顺序。
+        if matches!(event.event_type, EventType::TouchMove | EventType::TouchEnd)
+            && widget.widget_type() == "TabWidget" && result != EventResult::Ignored
+        {
+            tree.sync_tab_order(id);
+        }
+        result
     }
 
     fn dispatch_capturing(&self, path: &[WidgetId], event: &mut Event) {
