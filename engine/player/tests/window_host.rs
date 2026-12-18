@@ -714,3 +714,64 @@ fn packaged_linux_player_has_origin_relative_mono_runpath() {
             && line.contains("$ORIGIN/runtime/mono/lib:$ORIGIN/runtime")
     }), "missing relative Mono search path: {dynamic}");
 }
+
+#[ignore = "requires a window system and Vulkan"]
+#[test]
+fn voxel_template_replays_inventory_edits_save_reload_and_movement_in_player() {
+    use hezhou_player::config::{QualityTier, WindowConfig};
+    use hezhou_player::manifest::ManifestAsset;
+
+    let temp = TempDir::new("voxel-player");
+    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../templates/voxel-sandbox");
+    let config = PlayerBuildConfig::new("Strata", "1.0.0", "scenes/main.scene", host())
+        .with_executable_name("strata")
+        .with_window(WindowConfig::new("Strata").with_size(640, 360))
+        .with_quality(QualityTier::Low)
+        .with_required_font(None::<String>);
+    let input = PlayerBuildInput {
+        config,
+        cook: CookManifest::new(vec![ManifestAsset::new("scenes/main.scene", "scene")]),
+        scripts: Vec::new(),
+        runtime: RuntimePayload::empty(),
+        cooked: None,
+    };
+    let output = PlayerBuilder::new(input)
+        .build(
+            host(),
+            &BuildSources::new(PLAYER_BIN, template.join("assets")),
+            &temp.join("Game with spaces"),
+        )
+        .unwrap();
+    let replay = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voxel-replay.json");
+    let user_data = temp.join("userdata");
+    let logs = temp.join("logs");
+    let result = run_window_host_with_env(
+        &output.output_dir,
+        "strata",
+        "45",
+        &logs,
+        &[
+            ("HEZHOU_VOXEL_REPLAY", replay.to_str().unwrap()),
+            ("XDG_DATA_HOME", user_data.to_str().unwrap()),
+            ("LOCALAPPDATA", user_data.to_str().unwrap()),
+        ],
+    );
+    let log = std::fs::read_to_string(logs.join("player.log")).unwrap_or_default();
+    assert!(result.status.success(), "{log}\n{}", String::from_utf8_lossy(&result.stderr));
+    let frames: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|line| line.split_once("voxel {"))
+        .map(|(_, json)| serde_json::from_str(&format!("{{{json}")).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 45);
+    assert_eq!(frames[3]["outcome"]["mine"], true);
+    assert_eq!(frames[4]["outcome"]["place"], true);
+    assert_eq!(frames[6]["target"], serde_json::json!([0, 7, -4]));
+    assert_eq!(frames[7]["action"], "save");
+    assert_eq!(frames[8]["inventory"][8], 3);
+    assert_eq!(frames[9]["action"], "load");
+    assert_eq!(frames[9]["inventory"], frames[7]["inventory"]);
+    assert_eq!(frames[10]["outcome"]["jump"], true);
+    assert_ne!(frames[44]["position"], frames[0]["position"]);
+    assert_ne!(frames[44]["yaw"], frames[0]["yaw"]);
+}

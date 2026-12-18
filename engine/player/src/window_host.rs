@@ -5,6 +5,7 @@
 mod mono;
 mod runtime;
 mod startup;
+mod voxel;
 
 use crate::host::{HostError, HostOutcome, PlayerHost, PlayerHostContext};
 use crate::logging::LogLevel;
@@ -102,28 +103,51 @@ impl WindowPlayerHost {
         renderer: &mut UIVulkanRenderer,
     ) -> Result<HostOutcome, HostError> {
         // runtime 在脚本之前创建并保持在原位，脚本退出后才释放其引用的运行时数据。
+        let mut sandbox = voxel::Session::start(context, renderer, self.frame_limit)?;
+        let limit = sandbox.as_ref().map_or(self.frame_limit, |s| s.frame_limit);
         let mut runtime = runtime::Runtime::new(context, renderer);
         #[cfg(feature = "mono-host")]
         let mut scripts = mono::Scripts::load(context, &mut runtime);
 
         let started = Instant::now();
-        let result = drive(self.frame_limit, FRAME_INTERVAL, |stage, frame| {
+        let result = drive(limit, FRAME_INTERVAL, |stage, frame| {
             let dt = frame.delta.as_secs_f32();
             match stage {
                 Stage::Input => {
-                    renderer.process_events();
+                    let events = renderer.process_player_input();
                     if renderer.should_close() {
                         return Ok(Control::Exit);
+                    }
+                    if let Some(session) = &mut sandbox {
+                        let player = context
+                            .start_scene
+                            .voxel()
+                            .ok_or_else(|| HostError::new("体素场景已卸载"))?;
+                        session.sample(&events, renderer, player.avatar.selected, dt);
                     }
                     runtime.sample_input(renderer);
                 }
                 Stage::Update => {
                     #[cfg(feature = "mono-host")]
                     scripts.update(context, frame.index, dt);
+                    if let Some(session) = &mut sandbox {
+                        let world = context
+                            .start_scene
+                            .voxel_mut()
+                            .ok_or_else(|| HostError::new("体素场景已卸载"))?;
+                        session.update(world, context.log, frame.index, dt)?;
+                    }
                     runtime.update(context.start_scene, dt);
                 }
                 Stage::Prepare => {
                     runtime.prepare(context, renderer, frame.index);
+                    if let Some(session) = &mut sandbox {
+                        let world = context
+                            .start_scene
+                            .voxel()
+                            .ok_or_else(|| HostError::new("体素场景已卸载"))?;
+                        session.prepare(renderer, world);
+                    }
                     renderer.sync_scene_materials(context.start_scene);
                 }
                 Stage::Draw => {
@@ -135,6 +159,9 @@ impl WindowPlayerHost {
                     }
                 }
                 Stage::AfterDraw => {
+                    if let Some(session) = &sandbox {
+                        session.after_draw(renderer, frame.index)?;
+                    }
                     if frame.index == 1 {
                         context.log.host_log(
                             LogLevel::Info,
@@ -152,7 +179,7 @@ impl WindowPlayerHost {
                             &format!(
                                 "窗口渲染进度：{}/{} 帧，{:.1} ms",
                                 frame.index,
-                                self.frame_limit,
+                                limit,
                                 frame.elapsed.as_secs_f64() * 1000.0
                             ),
                         );
@@ -167,7 +194,10 @@ impl WindowPlayerHost {
         scripts.shutdown(context);
         runtime.finish(context.log);
         let frames = result?;
-        let reason = if self.frame_limit != 0 && frames == u64::from(self.frame_limit) {
+        if let Some(session) = &sandbox {
+            session.finish(frames)?;
+        }
+        let reason = if limit != 0 && frames == u64::from(limit) {
             "达到固定帧数"
         } else {
             "窗口被用户关闭"

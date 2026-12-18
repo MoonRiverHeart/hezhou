@@ -29,6 +29,16 @@ use serde::Deserialize;
 
 use super::build_settings::{self, BuildSettings};
 
+#[cfg(feature = "mcp")]
+pub(super) fn take_export_summary() {
+    LAST_EXPORT_SUMMARY.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+#[cfg(feature = "mcp")]
+pub(super) fn latest_export_summary() -> Option<String> {
+    LAST_EXPORT_SUMMARY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 static LAST_EXPORT_SUMMARY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub(crate) fn startup_init() {
@@ -403,6 +413,24 @@ fn prepare_build_input(
     if paths.runtime_dir.is_dir() {
         input.runtime = RuntimePayload::from_dir(&paths.runtime_dir)
             .map_err(|error| format!("读取运行时目录 {} 失败：{error}", paths.runtime_dir.display()))?;
+    }
+    // A voxel HUD needs the same Luma font when the Player is moved away
+    // from the editor. Do not duplicate it for headless/ordinary projects.
+    let scene = paths.project_root.join("assets").join(&paths.start_scene);
+    let needs_font = std::fs::read(scene).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|doc| doc["voxel"].is_object());
+    let key = "fonts/HarmonyOS_Sans_SC.ttf";
+    if needs_font && !input.runtime.files.iter().any(|file| file.relative_path == key) {
+        let installed = editor_directory()?.join(key);
+        let font = if installed.is_file() { installed } else { PathBuf::from(key) };
+        let size_bytes = font.metadata().map_err(|error| format!("缺少体素界面字体 {key} {error}"))?.len();
+        input.runtime.files.push(hezhou_player::RuntimeFileSource {
+            relative_path: key.into(),
+            source: font,
+            size_bytes,
+        });
+        input.runtime.files.sort_by(|a,b| a.relative_path.cmp(&b.relative_path));
     }
     Ok(input)
 }

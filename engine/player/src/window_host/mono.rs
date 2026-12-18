@@ -4,7 +4,7 @@ use crate::{
     csharp_context::PlayerCSharpContext,
     host::PlayerHostContext,
     logging::LogLevel,
-    mono_host::{find_player_game_script, PlayerGameScript},
+    mono_host::{find_script_entry, PlayerGameScript},
 };
 
 pub(super) struct Scripts {
@@ -28,7 +28,7 @@ impl Scripts {
             std::env::set_var("HEZHOU_PLAYER_DEMO", "third_person");
         }
         match initialize(context, &scripts.bridge) {
-            Ok(game) => scripts.game = Some(game),
+            Ok(game) => scripts.game = game,
             Err(error) => context.log.host_log(
                 LogLevel::Warn,
                 &format!("mono-host：{error}，继续纯 Rust 渲染"),
@@ -80,10 +80,19 @@ impl Drop for Scripts {
 fn initialize(
     context: &mut PlayerHostContext<'_>,
     bridge: &PlayerCSharpContext,
-) -> Result<PlayerGameScript, String> {
-    let (name, path) = find_player_game_script(context.manifest, context.root)
+) -> Result<Option<PlayerGameScript>, String> {
+    // The built-in EditorScript demo creates test cubes and a controller.
+    // Keep explicitly supplied game scripts active in sandbox packages.
+    let voxel = context.start_scene.voxel().is_some();
+    let Some((name, path)) = find_script_entry(context.manifest, context.root, voxel)
         .map_err(|error| format!("解析脚本路径失败：{error}"))?
-        .ok_or_else(|| "manifest.scripts 没有 .dll，跳过 C# 入口".to_owned())?;
+    else {
+        if voxel {
+            context.log.host_log(LogLevel::Info, "体素世界使用原生角色，跳过内置脚本示例");
+            return Ok(None);
+        }
+        return Err("manifest.scripts 没有 .dll，跳过 C# 入口".to_owned());
+    };
     if !path.is_file() {
         return Err(format!("脚本 DLL 不存在 {}", path.display()));
     }
@@ -115,5 +124,5 @@ fn initialize(
         "mono-host：Hezhou.PlayerGame.Initialize(context={pointer:#x}) 成功（assembly {}）；C# Initialize 后 Scene 实体 {}",
         script.assembly(),context.start_scene.get_all_entities().len()
     ));
-    Ok(script)
+    Ok(Some(script))
 }

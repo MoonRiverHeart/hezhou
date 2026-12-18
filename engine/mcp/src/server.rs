@@ -19,6 +19,27 @@ use schemars::JsonSchema;
 use std::sync::Arc;
 
 use crate::bridge::{EngineBridge, SchemaU64, SchemaU32, SchemaF32, SchemaUsize};
+// Automation entry points live on the same router as scene and asset tools.
+use crate::bridge::ProjectInfo;
+use crate::voxel::*;
+use crate::workspace::{self, BuildStatus, CreateProject, NoArgs, OpenProject, ProjectAction, TemplateProject};
+use serde::Serialize;
+
+#[derive(Serialize, JsonSchema)]
+pub struct EditorStatus {
+    workspace: String,
+    capabilities: Vec<String>,
+    build: BuildStatus,
+}
+
+fn action_error(error: anyhow::Error) -> ErrorData {
+    ErrorData::invalid_params(
+        error.to_string(),
+        Some(serde_json::json!({"inspect":"editor_status"})),
+    )
+}
+
+
 
 // ============================================================
 // Tool参数定义 — JSON Schema自动生成
@@ -61,10 +82,13 @@ pub struct SetGameStateRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectSaveRequest {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CaptureScreenshotRequest {
+    /// A fresh .png filename in the workspace root.
     pub path: String,
 }
 
@@ -140,7 +164,10 @@ pub struct HezhouMcpServer {
 
 impl HezhouMcpServer {
     pub fn new(bridge: Arc<dyn EngineBridge>) -> Self {
-        let capabilities = bridge.available_capabilities();
+        let mut capabilities = bridge.available_capabilities();
+        if workspace::templates_enabled() && capabilities.iter().any(|s| s == "project_open") {
+            capabilities.push("project_from_template".to_string());
+        }
         Self { bridge, capabilities }
     }
 
@@ -153,6 +180,89 @@ impl HezhouMcpServer {
 /// server_handler flag 自动生成 ServerHandler impl
 #[tool_router(server_handler)]
 impl HezhouMcpServer {
+    #[tool(description = "查询当前控制路径可用工具、工作区根目录和构建状态。工作区由 HEZHOU_MCP_WORKSPACE 指定，默认是编辑器当前目录下的 .hezhou-mcp。")]
+    async fn editor_status(&self, _params: Parameters<NoArgs>) -> Result<Json<EditorStatus>, ErrorData> {
+        Ok(Json(EditorStatus {
+            workspace: workspace::root().map_err(action_error)?.to_string_lossy().into_owned(),
+            capabilities: self.capabilities.clone(),
+            build: workspace::build_status(),
+        }))
+    }
+
+    #[tool(description = "将当前编辑场景在 MCP 工作区下保存成新工程。同名目录存在时拒绝覆盖。")]
+    async fn project_create(&self, Parameters(req): Parameters<CreateProject>) -> Result<Json<ProjectInfo>, ErrorData> {
+        self.bridge.project_action(ProjectAction::Create(req.name)).map(Json).map_err(action_error)
+    }
+
+    #[tool(description = "从编辑器模板在工作区创建并打开新工程。模板有 empty-3d、third-person、action-sandbox 和 voxel-sandbox。先保存当前场景，明确传入 discard_changes=true。")]
+    async fn project_from_template(&self, Parameters(req): Parameters<TemplateProject>) -> Result<Json<ProjectInfo>, ErrorData> {
+        if !req.discard_changes {
+            return Err(ErrorData::invalid_params("Opening a template replaces the current scene. Save first or set discard_changes=true.", None));
+        }
+        self.bridge.project_action(ProjectAction::Template { name: req.name, template_id: req.template_id }).map(Json).map_err(action_error)
+    }
+
+    #[tool(description = "打开 MCP 工作区中的已有工程目录。会替换当前场景，先保存需要保留的修改，明确传入 discard_changes=true。")]
+    async fn project_open(&self, Parameters(req): Parameters<OpenProject>) -> Result<Json<ProjectInfo>, ErrorData> {
+        if !req.discard_changes {
+            return Err(ErrorData::invalid_params("Opening replaces the current scene. Save first or set discard_changes=true.", None));
+        }
+        self.bridge.project_action(ProjectAction::Open(req.name)).map(Json).map_err(action_error)
+    }
+
+    #[tool(description = "向编辑器提交当前工作区工程的 Player 构建。先 project_save，再调用此工具。用 project_build_status 查询结果。")]
+    async fn project_build(&self, _params: Parameters<NoArgs>) -> Result<Json<BuildStatus>, ErrorData> {
+        self.bridge.project_action(ProjectAction::Build).map_err(action_error)?;
+        Ok(Json(workspace::build_status()))
+    }
+
+    #[tool(description = "查看最近一次请求的构建阶段和结果摘要。只有 succeeded 表示构建成功。")]
+    async fn project_build_status(&self, _params: Parameters<NoArgs>) -> Result<Json<BuildStatus>, ErrorData> {
+        Ok(Json(workspace::build_status()))
+    }
+
+    #[tool(description = "向当前场景添加唯一的体素世界。已存在时拒绝覆盖，先用 voxel_inspect 检查。")]
+    async fn voxel_create(&self, Parameters(req): Parameters<VoxelCreate>) -> Result<Json<VoxelResult>, ErrorData> {
+        crate::voxel::execute(self.bridge.as_ref(), "create", req)
+    }
+
+    #[tool(description = "查看体素世界版本、调色板、角色和准星目标。可传 cells 或 origin 和 size 查询最多 4096 格。Y 轴向上。")]
+    async fn voxel_inspect(&self, Parameters(req): Parameters<VoxelInspect>) -> Result<Json<VoxelResult>, ErrorData> {
+        crate::voxel::execute(self.bridge.as_ref(), "inspect", req)
+    }
+
+    #[tool(description = "从世界坐标沿指定方向拾取体素和相邻放置格。")]
+    async fn voxel_raycast(&self, Parameters(req): Parameters<VoxelRaycast>) -> Result<Json<VoxelResult>, ErrorData> {
+        crate::voxel::execute(self.bridge.as_ref(), "raycast", req)
+    }
+
+    #[tool(description = "在编辑模式原子写入 1 至 4096 个方块。先传 dry_run=true 预检，再用同一 expected_revision 提交。冲突后重新读取。")]
+    async fn voxel_edit(&self, Parameters(req): Parameters<VoxelEdit>) -> Result<Json<VoxelResult>, ErrorData> {
+        crate::voxel::execute(self.bridge.as_ref(), "edit", req)
+    }
+
+    #[tool(description = "整批撤销或重做体素编辑，传上一次返回的 revision。")]
+    async fn voxel_history(&self, Parameters(req): Parameters<VoxelHistory>) -> Result<Json<VoxelResult>, ErrorData> {
+        let op = match req.action { HistoryAction::Undo => "undo", HistoryAction::Redo => "redo" };
+        crate::voxel::execute(self.bridge.as_ref(), op, serde_json::json!({"expected_revision":req.expected_revision}))
+    }
+
+    #[tool(description = "begin 建立试玩检查点。step 每次以 60 Hz 模拟 1 至 600 步。reset 恢复创作场景和物品。每次使用最近返回的 revision。")]
+    async fn voxel_play(&self, Parameters(req): Parameters<VoxelPlay>) -> Result<Json<VoxelResult>, ErrorData> {
+        let op = match req.action {
+            PlayAction::Begin => "begin",
+            PlayAction::Step => "step",
+            PlayAction::Reset => "reset",
+        };
+        if op != "step" && (req.input.is_some() || req.ticks.is_some()) {
+            return Err(ErrorData::invalid_params("input and ticks only apply to step", None));
+        }
+        let mut command = serde_json::json!({"expected_revision":req.expected_revision});
+        if let Some(input) = req.input { command["input"] = serde_json::json!(input); }
+        if let Some(ticks) = req.ticks { command["ticks"] = serde_json::json!(ticks); }
+        crate::voxel::execute(self.bridge.as_ref(), op, command)
+    }
+
     // ============================================================
     // 读取类tool — [Both]
     // ============================================================
@@ -264,13 +374,12 @@ impl HezhouMcpServer {
         Ok(format!("Game state set to {}", name))
     }
 
-    #[tool(description = "保存当前项目到文件")]
+    #[tool(description = "同步当前场景并保存已打开的工作区工程。试玩时请先 reset。")]
     async fn project_save(
         &self,
         _params: Parameters<ProjectSaveRequest>,
     ) -> Result<String, ErrorData> {
-        self.bridge.project_save()
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        self.bridge.project_save().map_err(action_error)?;
         Ok("Project saved successfully".to_string())
     }
 
@@ -278,7 +387,7 @@ impl HezhouMcpServer {
     // 截图/视觉反馈 — [RustOnly]
     // ============================================================
 
-    #[tool(description = "截取当前编辑器画面并保存到指定路径")]
+    #[tool(description = "截取编辑器画面并保存到工作区根目录的新 PNG 文件。请传文件名，不能覆盖已有文件。")]
     async fn capture_screenshot(
         &self,
         Parameters(CaptureScreenshotRequest { path }): Parameters<CaptureScreenshotRequest>,
@@ -288,12 +397,13 @@ impl HezhouMcpServer {
                 "capture_screenshot requires renderer access".to_string(), None
             ));
         }
-        let result = self.bridge.capture_screenshot(&path)
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let root = workspace::root().map_err(action_error)?;
+        let result = workspace::screenshot(&root, &path, |name| self.bridge.capture_screenshot(name))
+            .map_err(action_error)?;
         Ok(format!("Screenshot saved to {}", result))
     }
 
-    #[tool(description = "设置编辑器相机参数(视角、距离、目标点)")]
+    #[tool(description = "编辑模式下设置环绕相机。yaw 和 pitch 单位为弧度，pitch 为正时向下看。距离为 0.3 至 80。")]
     async fn set_camera(
         &self,
         Parameters(SetCameraRequest { yaw, pitch, distance, target }): Parameters<SetCameraRequest>,
@@ -391,7 +501,7 @@ impl HezhouMcpServer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rust-bridge"))]
 mod tests {
     use super::*;
     use crate::rust_bridge::RustBridge;
@@ -408,6 +518,11 @@ mod tests {
         }
         
         eprintln!("\nTotal tools registered: {}", tools.len());
-        assert_eq!(tools.len(), 18, "应该注册18个tool");
+        assert_eq!(tools.len(), 30);
+        for expected in ["voxel_create", "voxel_inspect", "voxel_raycast", "voxel_edit",
+            "voxel_play", "voxel_history", "project_create", "project_open", "project_save",
+            "project_build", "project_build_status", "editor_status", "capture_screenshot", "project_from_template"] {
+            assert!(tools.iter().any(|tool| tool.name == expected), "Missing {expected}");
+        }
     }
 }

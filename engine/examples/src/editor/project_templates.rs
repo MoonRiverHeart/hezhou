@@ -204,7 +204,7 @@ fn collect_files_recursive(
 }
 
 /// 从模板创建工程目录；返回创建的目录路径。
-fn create_project_from_template(
+pub(super) fn create_project_from_template(
     template_id: &str,
     dest: &str,
     project_name: &str,
@@ -398,6 +398,7 @@ mod tests {
         let ids: Vec<&str> = templates.iter().map(|template| template.id.as_str()).collect();
         assert!(ids.contains(&"empty-3d"), "ids={ids:?}");
         assert!(ids.contains(&"action-sandbox"), "ids={ids:?}");
+        assert!(ids.contains(&"voxel-sandbox"), "ids={ids:?}");
         for template in &templates {
             assert!(!template.name.is_empty());
             assert!(!template.files.is_empty(), "{} 应有文件白名单", template.id);
@@ -449,6 +450,27 @@ mod tests {
         let scene = std::fs::read_to_string(target.join("assets").join(settings.start_scene)).unwrap();
         let scene: serde_json::Value = serde_json::from_str(&scene).unwrap();
         assert_eq!(scene["name"], format!("{name} Scene"));
+        std::fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn voxel_sandbox_is_the_same_world_in_editor_and_player() {
+        let target = unique_target("voxel");
+        create_project_from_template("voxel-sandbox", target.to_str().unwrap(), "层岩谷").unwrap();
+        let settings = super::super::build_settings::load_or_default(&target);
+        assert_eq!(settings.product_name, "层岩谷");
+        assert!(!settings.third_person_demo);
+        let read = |path: PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let project = read(target.join("project.json"));
+        let scene = read(target.join("assets").join(settings.start_scene));
+        assert_eq!(scene["voxel"], project["voxel"]);
+        assert_eq!(scene["voxel"]["world"]["seed"], 117);
+        assert_eq!(scene["entities"].as_array().unwrap().len(), 1);
+        assert_eq!(scene["entities"][0]["mesh_type"], "DirectionalLight");
+        let loaded = hezhou_core::Project::load(target.clone()).unwrap();
+        assert_eq!(loaded.get_name(), "层岩谷");
         std::fs::remove_dir_all(target).unwrap();
     }
 

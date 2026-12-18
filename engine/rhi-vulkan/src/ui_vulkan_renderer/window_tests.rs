@@ -261,3 +261,78 @@ fn camera_and_joints_use_the_submitted_frame_snapshot() -> Result<(), String> {
     let _ = std::fs::remove_file(path);
     Ok(())
 }
+
+#[test]
+#[ignore = "需要窗口和 Vulkan 设备，可在 Xvfb 和 Lavapipe 下运行"]
+fn voxel_chunk_seam_updates_both_frames_and_removes_old_world() -> Result<(), String> {
+    use hezhou_voxel::{Sandbox, AIR, BRICK, LEAF};
+
+    let mut scene = Scene::new();
+    let mut terrain = Sandbox::new(87);
+    // The red cell hides the green face in the adjacent chunk. Only the
+    // outward surface should be visible when the camera looks down the Z axis.
+    let cell = [3, 28, 0];
+    assert!(terrain.world.set(cell, BRICK));
+    assert!(terrain.world.set([3, 28, -1], LEAF));
+    // Keep the front chunk in the frustum when its center cell is removed.
+    assert!(terrain.world.set([4, 28, 0], BRICK));
+    let chunk_count = terrain.world.chunks().len();
+    scene.set_voxel(Some(terrain));
+    let mut renderer = UIVulkanRenderer::for_player(320, 240, "Hezhou voxel test")?;
+    renderer.set_scene(&mut scene);
+    renderer.set_camera_params(0., 0., 3.5, 28.5, 3.5);
+    renderer.set_skybox([0., 0., 1.], [0., 0., 1.]);
+    renderer.set_scene_view_mode(1);
+    let path = std::env::temp_dir().join(format!("hezhou-voxel-{}.png", std::process::id()));
+    let center = |renderer: &mut UIVulkanRenderer| -> Result<[u8; 3], String> {
+        renderer.capture_screenshot(path.to_str().unwrap())?;
+        let image = image::open(&path).map_err(|e| e.to_string())?.into_rgb8();
+        Ok(image.get_pixel(image.width() / 2, image.height() / 2).0)
+    };
+    // The default legacy settings must still show a voxel world.
+    assert!(renderer.draw_prepared_frame(0.)?);
+    assert_eq!(renderer.voxel_render_stats().remeshed_chunks, chunk_count);
+    let first = center(&mut renderer)?;
+    assert!(
+        first[0] > first[1] && first[0] > first[2],
+        "砖块不可见 {first:?}"
+    );
+    assert!(renderer.draw_prepared_frame(0.)?);
+    assert!(renderer.draw_prepared_frame(0.)?);
+    assert_eq!(renderer.voxel_render_stats().remeshed_chunks, 0);
+    assert_eq!(renderer.voxel_render_stats().uploaded_chunks, 0);
+
+    assert!(scene.voxel_mut().unwrap().world.set(cell, AIR));
+    assert!(renderer.draw_prepared_frame(0.)?);
+    assert_eq!(renderer.voxel_render_stats().remeshed_chunks, 2);
+    assert_eq!(renderer.voxel_render_stats().uploaded_chunks, 2);
+    let behind = center(&mut renderer)?;
+    assert!(
+        behind[1] > behind[0] && behind[1] > behind[2],
+        "相邻块未更新 {behind:?}"
+    );
+    for i in 0..9 {
+        let block = if i % 2 == 0 { BRICK } else { AIR };
+        assert!(scene.voxel_mut().unwrap().world.set(cell, block));
+        assert!(renderer.draw_prepared_frame(0.)?);
+    }
+    assert_eq!(center(&mut renderer)?, first);
+    // Running mode uses the same PBR mesh with world lighting and shadows.
+    renderer.set_game_state(1);
+    renderer.set_render_quality_preset_u32(1);
+    assert!(renderer.draw_prepared_frame(0.)?);
+    assert_eq!(renderer.voxels.target, Some(cell));
+    assert!(renderer.voxel_render_stats().visible_quads > 0);
+    assert!(renderer.voxel_render_stats().visible_chunks <= chunk_count);
+    scene.set_voxel(None);
+    assert!(renderer.draw_prepared_frame(0.)?);
+    assert_eq!(renderer.voxel_render_stats().visible_chunks, 0);
+    let sky = center(&mut renderer)?;
+    assert!(
+        sky[2] > sky[0] && sky[2] > sky[1],
+        "场景切换残留体素 {sky:?}"
+    );
+    renderer.cleanup();
+    let _ = std::fs::remove_file(path);
+    Ok(())
+}

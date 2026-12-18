@@ -26,6 +26,7 @@ fn vec3_to_schema(v: Vec3) -> [SchemaF32; 3] {
 /// 独立运行时通过new_empty()创建(只有stub能力)，
 /// 编辑器内嵌时从引擎运行时获取raw pointer。
 pub struct RustBridge {
+    owner: std::thread::ThreadId,
     scene: *mut Scene,
     asset_library: *mut AssetLibrary,
     project: *mut Project,
@@ -40,9 +41,17 @@ unsafe impl Send for RustBridge {}
 unsafe impl Sync for RustBridge {}
 
 impl RustBridge {
+    fn ensure_owner(&self) -> Result<()> {
+        if self.owner != std::thread::current().id() {
+            bail!("Editor access must run on the owner thread")
+        }
+        Ok(())
+    }
+
     /// 创建空RustBridge (独立MCP server模式，只有stub能力)
     pub fn new_empty() -> Self {
         Self {
+            owner: std::thread::current().id(),
             scene: std::ptr::null_mut(),
             asset_library: std::ptr::null_mut(),
             project: std::ptr::null_mut(),
@@ -62,6 +71,7 @@ impl RustBridge {
         renderer_available: bool,
     ) -> Self {
         Self {
+            owner: std::thread::current().id(),
             scene,
             asset_library,
             project,
@@ -70,6 +80,7 @@ impl RustBridge {
     }
 
     fn scene_ref(&self) -> Result<&Scene> {
+        self.ensure_owner()?;
         if self.scene.is_null() {
             bail!("Scene not available");
         }
@@ -77,6 +88,7 @@ impl RustBridge {
     }
 
     fn scene_mut(&self) -> Result<&mut Scene> {
+        self.ensure_owner()?;
         if self.scene.is_null() {
             bail!("Scene not available");
         }
@@ -84,24 +96,11 @@ impl RustBridge {
     }
 
     fn al_ref(&self) -> Result<&AssetLibrary> {
+        self.ensure_owner()?;
         if self.asset_library.is_null() {
             bail!("AssetLibrary not available");
         }
         Ok(unsafe { &*self.asset_library })
-    }
-
-    fn project_ref(&self) -> Result<&Project> {
-        if self.project.is_null() {
-            bail!("Project not available");
-        }
-        Ok(unsafe { &*self.project })
-    }
-
-    fn project_mut(&self) -> Result<&mut Project> {
-        if self.project.is_null() {
-            bail!("Project not available");
-        }
-        Ok(unsafe { &mut *self.project })
     }
 }
 
@@ -176,13 +175,22 @@ impl EngineBridge for RustBridge {
         })
     }
 
+    fn voxel_command(&self, command: serde_json::Value) -> Result<serde_json::Value> {
+        crate::voxel::dispatch(self.scene_mut()?, command)
+    }
+
+    fn project_action(&self, action: crate::ProjectAction) -> Result<ProjectInfo> {
+        self.ensure_owner()?;
+        crate::workspace::check_switch(&action)?;
+        let root = crate::workspace::root()?;
+        crate::workspace::apply(&root, self.scene_mut()?, unsafe { self.project.as_mut() }, action)
+    }
+
     fn get_project_info(&self) -> Result<ProjectInfo> {
-        let project = self.project_ref()?;
-        Ok(ProjectInfo {
-            name: project.get_name().to_string(),
-            path: project.get_path().to_string_lossy().to_string(),
-            is_loaded: project.is_loaded(),
-            entity_count: SchemaUsize(project.get_entity_count()),
+        self.ensure_owner()?;
+        if self.project.is_null() { self.scene_ref()?; }
+        crate::workspace::with_project(unsafe { self.project.as_mut() }, |project| {
+            Ok(crate::workspace::info(project))
         })
     }
 
@@ -226,21 +234,29 @@ impl EngineBridge for RustBridge {
     // ============================================================
 
     fn set_entity_position(&self, entity_id: u64, position: [f32; 3]) -> Result<()> {
+        self.get_entity_info(entity_id)?;
         let scene = self.scene_mut()?;
+        crate::workspace::require_editing(scene)?;
         let entity = Entity::new(entity_id);
         scene.set_entity_position(entity, Vec3::new(position[0], position[1], position[2]));
+        crate::workspace::refresh_scene();
         Ok(())
     }
 
     fn set_entity_scale(&self, entity_id: u64, scale: [f32; 3]) -> Result<()> {
+        self.get_entity_info(entity_id)?;
         let scene = self.scene_mut()?;
+        crate::workspace::require_editing(scene)?;
         let entity = Entity::new(entity_id);
         scene.set_entity_scale(entity, Vec3::new(scale[0], scale[1], scale[2]));
+        crate::workspace::refresh_scene();
         Ok(())
     }
 
     fn rotate_entity(&self, entity_id: u64, angle_degrees: f32) -> Result<()> {
+        self.get_entity_info(entity_id)?;
         let scene = self.scene_mut()?;
+        crate::workspace::require_editing(scene)?;
         let entity = Entity::new(entity_id);
         // 修改rotation quaternion: 在当前Y轴旋转基础上叠加angle_degrees
         if let Some(mut transform) = scene.world.get_component::<hezhou_core::ecs::LocalTransform>(entity) {
@@ -252,11 +268,13 @@ impl EngineBridge for RustBridge {
             );
             scene.world.add_component(entity, transform);
         }
+        crate::workspace::refresh_scene();
         Ok(())
     }
 
     fn set_game_state(&self, state: u32) -> Result<()> {
         let scene = self.scene_mut()?;
+        crate::workspace::require_plain_scene(scene)?;
         let game_state = match state {
             0 => GameState::Editing,
             1 => GameState::Running,
@@ -268,9 +286,7 @@ impl EngineBridge for RustBridge {
     }
 
     fn project_save(&self) -> Result<()> {
-        let project = self.project_mut()?;
-        project.save().map_err(|e| anyhow::anyhow!("Project save error: {}", e))?;
-        Ok(())
+        self.project_action(crate::ProjectAction::Save).map(|_| ())
     }
 
     // ============================================================
@@ -322,13 +338,17 @@ impl EngineBridge for RustBridge {
     fn available_capabilities(&self) -> Vec<String> {
         let mut caps: Vec<String> = vec![
             "get_scene_tree", "list_entities", "get_entity_info",
-            "get_project_info", "list_asset_categories", "list_assets",
+            "get_project_info", "editor_status", "project_open", "project_create",
+            "project_build", "project_build_status", "voxel_create", "voxel_edit",
+            "voxel_inspect", "voxel_history", "voxel_play", "voxel_raycast",
             "set_entity_position", "set_entity_scale", "rotate_entity",
             "set_game_state", "project_save",
         ].into_iter().map(String::from).collect();
-        if self.renderer_available {
-            caps.push("capture_screenshot".to_string());
-            caps.push("set_camera".to_string());
+        if !self.asset_library.is_null() {
+            caps.extend(["list_asset_categories".to_string(), "list_assets".to_string()]);
+        }
+        if self.scene.is_null() {
+            caps.retain(|name| name == "editor_status");
         }
         caps
     }

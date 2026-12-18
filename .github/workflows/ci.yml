@@ -462,9 +462,30 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: engine
         run: |
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb xauth glslc libasound2-dev
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb xauth xdotool glslc libasound2-dev
           xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --release -p hezhou-player --features mono-host --test window_host -- --include-ignored --test-threads=1
           xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --release -p hezhou-rhi-vulkan --lib ui_vulkan_renderer::window_tests -- --ignored --test-threads=1
+
+      - name: Exercise the editor over MCP and replay the exported voxel game
+        if: runner.os == 'Linux'
+        working-directory: engine
+        run: |
+          cargo build --release -p hezhou-examples --bin mono_editor_demo --features mono,mcp
+          cargo build --release -p hezhou-player --bin hezhou-player --features mono-host
+          xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/voxel_loop.py --check-shortcuts --bin-dir target/release --out "$RUNNER_TEMP/voxel-check"
+
+      - name: Retain voxel diagnostics
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxel-diagnostics
+          path: |
+            ${{ runner.temp }}/voxel-check/*/*.log
+            ${{ runner.temp }}/voxel-check/*/*.json*
+            ${{ runner.temp }}/voxel-check/*/workspace/*.png
+            ${{ runner.temp }}/voxel-check/*/captures/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   package-player:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

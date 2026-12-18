@@ -13,8 +13,43 @@ use anyhow::{Result, bail};
 use std::ffi::{c_void, c_char, CString};
 use std::sync::Arc;
 
+// Each accepted editor mutation contributes its pre-image to Ctrl+Z.
+// Drain on the owning thread after the scene borrow and transport poll end.
+thread_local! {
+    static HISTORY: std::cell::RefCell<std::collections::VecDeque<String>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+pub fn take_editor_undo() -> Option<String> {
+    HISTORY.with_borrow_mut(|queue| queue.pop_front())
+}
+
+fn enqueue_snapshot(snapshot: String) {
+    HISTORY.with_borrow_mut(|queue| {
+        if queue.len() == 64 { queue.pop_front(); }
+        queue.push_back(snapshot);
+    });
+}
+
+// Managed fields live on instances, not in the scene JSON. Capture them
+// while the old entity still exists and only publish the entry on success.
+static DELETE_HISTORY: std::sync::OnceLock<fn(bool) -> bool> = std::sync::OnceLock::new();
+
+/// The hook runs on the owner thread without borrowing the native scene.
+/// false prepares a new history entry, true commits the prepared entry.
+pub fn set_delete_history_hook(hook: fn(bool) -> bool) {
+    let _ = DELETE_HISTORY.set(hook);
+}
+
+fn snapshot(scene: &hezhou_core::Scene) -> Result<String> {
+    let project = hezhou_core::get_project().lock()
+        .map_err(|_| anyhow::anyhow!("Project state unavailable"))?;
+    project.editing_snapshot(scene).map_err(|e| anyhow::anyhow!("Snapshot failed: {e}"))
+}
+
 /// FfiBridge — 持有FfiContext引用 + scene_ptr
 pub struct FfiBridge {
+    owner: std::thread::ThreadId,
     ctx: Arc<hezhou_scripting::FfiContext>,
     scene_ptr: *mut c_void,
 }
@@ -24,13 +59,38 @@ unsafe impl Send for FfiBridge {}
 unsafe impl Sync for FfiBridge {}
 
 impl FfiBridge {
+    fn ensure_owner(&self) -> Result<()> {
+        if self.owner != std::thread::current().id() {
+            bail!("Editor access must run on the owner thread")
+        }
+        Ok(())
+    }
+
+    fn with_scene<T>(&self, action: impl FnOnce(&mut hezhou_core::Scene) -> Result<T>) -> Result<T> {
+        self.ensure_owner()?;
+        // The FFI and Rust paths are supplied with the same live Scene on
+        // the engine thread. Never hold a reference across a callback or await.
+        let scene = unsafe { self.scene_ptr.cast::<hezhou_core::Scene>().as_mut() }
+            .ok_or_else(|| anyhow::anyhow!("Editor scene unavailable"))?;
+        action(scene)
+    }
+
+    fn require_entity(&self, id: u64) -> Result<()> {
+        self.with_scene(|scene| {
+            if !scene.world.entity_exists(hezhou_core::ecs::Entity::new(id)) {
+                bail!("Entity {id} not found");
+            }
+            Ok(())
+        })
+    }
+
     /// 从FfiContext创建FfiBridge
     /// # Safety: scene_ptr必须指向有效Scene，生命周期内不被释放
     pub unsafe fn from_ffi_context(
         ctx: Arc<hezhou_scripting::FfiContext>,
         scene_ptr: *mut c_void,
     ) -> Self {
-        Self { ctx, scene_ptr }
+        Self { owner: std::thread::current().id(), ctx, scene_ptr }
     }
 }
 
@@ -85,7 +145,33 @@ fn screenshot_uses_editor_return_codes() {
 }
 
 impl EngineBridge for FfiBridge {
+    fn voxel_command(&self, command: serde_json::Value) -> Result<serde_json::Value> {
+        self.with_scene(|scene| {
+            let record = matches!(command["op"].as_str(), Some("create" | "edit" | "undo" | "redo"))
+                && command["dry_run"] != true;
+            let before = record.then(|| snapshot(scene)).transpose()?;
+            let state = crate::voxel::dispatch(scene, command)?;
+            if let Some(before) = before.filter(|_| state["changed"] != 0) {
+                enqueue_snapshot(before);
+            }
+            Ok(state)
+        })
+    }
+
+    fn project_action(&self, action: crate::ProjectAction) -> Result<ProjectInfo> {
+        self.ensure_owner()?;
+        crate::workspace::check_switch(&action)?;
+        let root = crate::workspace::root()?;
+        let switch = !matches!(action, crate::ProjectAction::Build | crate::ProjectAction::Save);
+        let result = self.with_scene(|scene| crate::workspace::apply(&root, scene, None, action))?;
+        if switch {
+            HISTORY.with_borrow_mut(|queue| queue.clear());
+        }
+        Ok(result)
+    }
+
     fn get_scene_tree(&self) -> Result<Vec<SceneTreeNode>> {
+        self.ensure_owner()?;
         let scene = self.scene_ptr;
         let count = (self.ctx.scene_root_entity_count)(scene);
         let roots = (0..count).map(|index| (self.ctx.scene_get_root_entity_id_at)(scene, index));
@@ -98,6 +184,7 @@ impl EngineBridge for FfiBridge {
     }
 
     fn list_entities(&self) -> Result<Vec<EntityInfo>> {
+        self.ensure_owner()?;
         let scene = self.scene_ptr;
         let count = (self.ctx.scene_get_entity_count)(scene) as usize;
         let mut result = Vec::new();
@@ -109,6 +196,7 @@ impl EngineBridge for FfiBridge {
     }
 
     fn get_entity_info(&self, entity_id: u64) -> Result<EntityInfo> {
+        self.require_entity(entity_id)?;
         let scene = self.scene_ptr;
         let name = read_entity_name(&self.ctx, scene, entity_id);
         let mut x=0.0f32; let mut y=0.0f32; let mut z=0.0f32;
@@ -122,6 +210,7 @@ impl EngineBridge for FfiBridge {
     }
 
     fn get_project_info(&self) -> Result<ProjectInfo> {
+        self.ensure_owner()?;
         Ok(ProjectInfo {
             name: read_bool_c_string(|b,l| (self.ctx.project_get_name)(b,l), 256),
             path: read_bool_c_string(|b,l| (self.ctx.project_get_path)(b,l), 512),
@@ -131,6 +220,7 @@ impl EngineBridge for FfiBridge {
     }
 
     fn list_asset_categories(&self) -> Result<Vec<AssetCategoryInfo>> {
+        self.ensure_owner()?;
         let count = (self.ctx.asset_library_get_category_count)();
         let mut result = Vec::new();
         for i in 0..count {
@@ -144,6 +234,7 @@ impl EngineBridge for FfiBridge {
     }
 
     fn list_assets(&self, category_index: usize) -> Result<Vec<AssetInfo>> {
+        self.ensure_owner()?;
         let count = (self.ctx.asset_library_get_asset_count)(category_index);
         let mut result = Vec::new();
         for j in 0..count {
@@ -158,40 +249,70 @@ impl EngineBridge for FfiBridge {
     }
 
     fn set_entity_position(&self, entity_id: u64, position: [f32; 3]) -> Result<()> {
+        let before = self.with_scene(|scene| {
+            crate::workspace::require_editing(scene)?;
+            snapshot(scene)
+        })?;
+        self.require_entity(entity_id)?;
         (self.ctx.scene_set_entity_position)(self.scene_ptr, entity_id, position[0], position[1], position[2]);
+        enqueue_snapshot(before);
+        crate::workspace::refresh_scene();
         Ok(())
     }
 
     fn set_entity_scale(&self, entity_id: u64, scale: [f32; 3]) -> Result<()> {
+        let before = self.with_scene(|scene| {
+            crate::workspace::require_editing(scene)?;
+            snapshot(scene)
+        })?;
+        self.require_entity(entity_id)?;
         (self.ctx.scene_set_entity_scale)(self.scene_ptr, entity_id, scale[0], scale[1], scale[2]);
+        enqueue_snapshot(before);
+        crate::workspace::refresh_scene();
         Ok(())
     }
 
     fn rotate_entity(&self, entity_id: u64, angle_degrees: f32) -> Result<()> {
+        let before = self.with_scene(|scene| {
+            crate::workspace::require_editing(scene)?;
+            snapshot(scene)
+        })?;
+        self.require_entity(entity_id)?;
         (self.ctx.scene_rotate_entity)(self.scene_ptr, entity_id, angle_degrees);
+        enqueue_snapshot(before);
+        crate::workspace::refresh_scene();
         Ok(())
     }
 
     fn set_game_state(&self, state: u32) -> Result<()> {
+        self.with_scene(|scene| crate::workspace::require_plain_scene(scene))?;
+        if state > 2 { bail!("Invalid game state: {state}"); }
         (self.ctx.scene_set_game_state)(self.scene_ptr, state as i32);
         Ok(())
     }
 
     fn project_save(&self) -> Result<()> {
-        if !(self.ctx.project_save)() { bail!("Project save failed"); }
-        Ok(())
+        self.project_action(crate::ProjectAction::Save).map(|_| ())
     }
 
     fn capture_screenshot(&self, path: &str) -> Result<String> {
+        self.ensure_owner()?;
         save_screenshot(path, self.ctx.capture_screenshot_to_file)
     }
 
-    fn set_camera(&self, _yaw: f32, _pitch: f32, _distance: f32, _target: [f32; 3]) -> Result<()> {
-        bail!("set_camera FFI only supports 5 params — needs FFI expansion for target.z")
+    fn set_camera(&self, yaw: f32, pitch: f32, distance: f32, target: [f32; 3]) -> Result<()> {
+        self.with_scene(|scene| {
+            crate::workspace::queue_camera(scene, [yaw, pitch, distance, target[0], target[1], target[2]])
+        })
     }
 
     fn create_entity(&self, entity_type: &str, name: Option<&str>, position: Option<[f32; 3]>) -> Result<CreateEntityResult> {
+        let before = self.with_scene(|scene| {
+            crate::workspace::require_editing(scene)?;
+            snapshot(scene)
+        })?;
         let scene = self.scene_ptr;
+        let c_name = name.map(CString::new).transpose()?;
         let entity_id = match entity_type {
             "Cube" => (self.ctx.scene_create_cube)(scene),
             "Plane" => (self.ctx.scene_create_plane)(scene),
@@ -200,22 +321,47 @@ impl EngineBridge for FfiBridge {
             "Empty" => (self.ctx.scene_create_entity)(scene),
             _ => bail!("Unknown entity type: {}", entity_type),
         };
-        if let Some(n) = name {
-            let c_name = CString::new(n).map_err(|e| anyhow::anyhow!("Invalid name: {}", e))?;
+        self.require_entity(entity_id)?;
+        if let Some(c_name) = c_name {
             (self.ctx.scene_set_entity_name)(scene, entity_id, c_name.as_ptr());
         }
         if let Some(pos) = position {
             (self.ctx.scene_set_entity_position)(scene, entity_id, pos[0], pos[1], pos[2]);
         }
+        enqueue_snapshot(before);
+        crate::workspace::refresh_scene();
         Ok(CreateEntityResult { entity_id: SchemaU64(entity_id), name: name.map(String::from).unwrap_or_else(|| format!("Entity_{}", entity_id)), entity_type: entity_type.to_string() })
     }
 
     fn remove_entity(&self, entity_id: u64) -> Result<()> {
+        self.require_entity(entity_id)?;
+        self.with_scene(|scene| crate::workspace::require_editing(scene))?;
+        let hook = DELETE_HISTORY.get();
+        if hook.is_some_and(|prepare| !prepare(false)) {
+            bail!("Cannot capture managed undo history, entity kept");
+        }
+        let (before, bindings) = self.with_scene(|scene| {
+            let before = hook.is_none().then(|| snapshot(scene)).transpose()?;
+            let bindings = scene.entity_bindings.get(&entity_id).cloned().unwrap_or_default();
+            Ok((before, bindings))
+        })?;
         (self.ctx.scene_remove_entity)(self.scene_ptr, entity_id);
+        if self.with_scene(|scene| Ok(scene.world.entity_exists(hezhou_core::ecs::Entity::new(entity_id))))? {
+            bail!("Could not remove entity {entity_id}");
+        }
+        // Children are promoted to roots. Only this entity's scripts retire.
+        crate::workspace::retire_bindings(bindings.iter());
+        crate::workspace::refresh_scene();
+        if let Some(before) = before {
+            enqueue_snapshot(before);
+        } else if hook.is_some_and(|commit| !commit(true)) {
+            bail!("Entity {entity_id} removed, but the editor could not commit undo history");
+        }
         Ok(())
     }
 
     fn create_widget(&self, widget_type: &str, parent_id: u64, params: serde_json::Value) -> Result<CreateWidgetResult> {
+        self.ensure_owner()?;
         let wt = self.ctx.widget_tree_ptr;
         // parent_id=0表示挂到根节点
         let pid = if parent_id == 0 { (self.ctx.ui_get_root_id)(wt) } else { parent_id };
@@ -283,7 +429,7 @@ impl EngineBridge for FfiBridge {
         Ok(CreateWidgetResult { widget_id: SchemaU64(widget_id), widget_type: widget_type.to_string() })
     }
 
-    fn run_script(&self, script_content: &str, entity_id: Option<u64>) -> Result<RunScriptResult> {
+    fn run_script(&self, _script_content: &str, _entity_id: Option<u64>) -> Result<RunScriptResult> {
         // TODO: 需要以下新增才能实现:
         // 1. C#侧: EditorScript.ExecuteScript(string code, ulong entityId) — 编译+执行C#代码
         // 2. FfiContext新字段: execute_script: ExecuteScriptFn = extern "C" fn(*const c_char, u64) -> i32
@@ -293,8 +439,14 @@ impl EngineBridge for FfiBridge {
     }
 
     fn create_entity_from_template(&self, template_id: u64) -> Result<CreateEntityResult> {
+        let before = self.with_scene(|scene| {
+            crate::workspace::require_editing(scene)?;
+            snapshot(scene)
+        })?;
         let entity_id = (self.ctx.asset_library_create_entity_from_template)(self.scene_ptr, template_id);
         if entity_id == 0 { bail!("Failed to create entity from template {}", template_id); }
+        enqueue_snapshot(before);
+        crate::workspace::refresh_scene();
         Ok(CreateEntityResult { entity_id: SchemaU64(entity_id), name: read_entity_name(&self.ctx, self.scene_ptr, entity_id), entity_type: "EntityTemplate".to_string() })
     }
 
@@ -303,7 +455,9 @@ impl EngineBridge for FfiBridge {
             "get_scene_tree", "list_entities", "get_entity_info",
             "get_project_info", "list_asset_categories", "list_assets",
             "set_entity_position", "set_entity_scale", "rotate_entity",
-            "set_game_state", "project_save", "capture_screenshot",
+            "set_game_state", "project_save", "capture_screenshot", "set_camera",
+            "editor_status", "project_open", "project_create", "project_build", "project_build_status",
+            "voxel_create", "voxel_edit", "voxel_inspect", "voxel_history", "voxel_play", "voxel_raycast",
             "create_entity", "remove_entity", "create_widget",
             "create_entity_from_template",
         ].into_iter().map(String::from).collect()

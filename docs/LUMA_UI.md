@@ -75,7 +75,7 @@ cargo test --release -p hezhou-rhi-vulkan --lib ui_vulkan_renderer::window_tests
 cargo run --release -p hezhou-ui --example text_profile
 ```
 
-托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 348 个字段扩展为 359 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性、关键操作前后的变化和场景颜色、留白、网格、法线，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
+托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 348 个字段扩展为 360 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性、关键操作前后的变化和场景颜色、留白、网格、法线，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
 
 ## 兼容性
 

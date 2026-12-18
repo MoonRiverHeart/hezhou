@@ -41,7 +41,7 @@ fn run_cli() -> i32 {
                     options.run = true;
                 }
                 None => {
-                    eprintln!("错误：--host 需要一个名称参数（本轮支持 default）");
+                    eprintln!("错误：--host 需要一个名称参数");
                     return 2;
                 }
             },
@@ -79,6 +79,7 @@ fn run_cli() -> i32 {
     }
 
     let failure_root = failure_log_root(&options);
+    let failure_log_dir = options.log_dir.clone();
     match hezhou_player::runtime::run(options) {
         Ok(report) => {
             println!("{}", report.summary());
@@ -87,7 +88,9 @@ fn run_cli() -> i32 {
         Err(error) => {
             eprintln!("Player 启动失败：{error}");
             if let Some(root) = failure_root {
-                if let Some(path) = hezhou_player::runtime::write_failure_log(&root, &error) {
+                if let Some(path) = hezhou_player::runtime::write_failure_log_in(
+                    &root, failure_log_dir.as_deref(), &error,
+                ) {
                     eprintln!("错误日志：{}", path.display());
                 }
             }
@@ -121,7 +124,7 @@ fn print_help() {
            --validate            只做启动检查（含资产索引），不进游戏循环\n\
            --run                 加载资产索引后调用 PlayerHost（本轮默认 host 会明确\n\
                                  报告“等待 game host 接入”并退出 3）\n\
-           --host <name>         选择 PlayerHost（本轮支持 default/headless/null），\n\
+           --host <name>         选择 default/headless/null，启用 window-host 后支持 window，\n\
                                  隐含 --run\n\
          \n\
          选项：\n\
@@ -132,7 +135,7 @@ fn print_help() {
            --help, -h            打印帮助\n\
          \n\
          退出码：0 启动检查/host 运行成功；2 启动检查失败（详见 startup-error.log）；\n\
-                 3 host pending（本轮 game host 尚未接入，资产索引已加载）"
+                 3 host pending（请使用 --host window 启动可视窗口）"
     );
 }
 

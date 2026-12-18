@@ -1125,6 +1125,25 @@ namespace Hezhou
         [return: MarshalAs(UnmanagedType.I1)]
         private delegate bool TabWidgetSelectContentDelegate(IntPtr handle, ulong tab, ulong content);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int VoxelCommandDelegate([MarshalAs(UnmanagedType.LPStr)] string request,
+            [Out] byte[] response, int capacity);
+
+        // 游戏帧和检查器都在主线程回调中调用，复用缓冲区，不持有本机内存。
+        private static VoxelCommandDelegate _voxelCommand;
+        private static readonly byte[] VoxelResponse = new byte[4096];
+        public static bool VoxelCommand(string request, out string response)
+        {
+            response = "";
+            if (_voxelCommand == null || string.IsNullOrEmpty(request)) return false;
+            VoxelResponse[0] = 0;
+            int rc = _voxelCommand(request, VoxelResponse, VoxelResponse.Length);
+            int size = Array.IndexOf(VoxelResponse, (byte)0);
+            if (size <= 0) return false;
+            response = System.Text.Encoding.UTF8.GetString(VoxelResponse, 0, size);
+            return rc == 0;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         public struct FfiContext
         {
@@ -1506,11 +1525,14 @@ namespace Hezhou
             public IntPtr ui_tree_node_set_icon;
             public IntPtr ui_tab_widget_select_content;
             public IntPtr editor_prepare_pbr_texture;
+            public IntPtr voxel_command;
         }
 
         public static void InitFromContext(IntPtr contextPtr)
         {
             _ffi = Marshal.PtrToStructure<FfiContext>(contextPtr);
+            _voxelCommand = _ffi.voxel_command == IntPtr.Zero ? null :
+                Marshal.GetDelegateForFunctionPointer<VoxelCommandDelegate>(_ffi.voxel_command);
             _widgetTree = _ffi.widget_tree_ptr;
             _eventDispatcher = _ffi.event_dispatcher_ptr;
             

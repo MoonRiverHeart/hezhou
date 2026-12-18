@@ -26,6 +26,7 @@ namespace Hezhou
         private static bool _thirdPersonDemo;
 
         private static string _scriptFilePath;
+        private static string _scriptProjectRoot;
         private static string _scriptLoadedText;
         private static string _scriptDiskText;
         private const string NewScriptText =
@@ -90,6 +91,7 @@ namespace HezhouScripts
 
         private static void ResetScriptDocument()
         {
+            _scriptProjectRoot = ProjectRoot;
             _scriptFilePath = null;
             _scriptDiskText = null;
             _scriptLoadedText = null;
@@ -99,10 +101,17 @@ namespace HezhouScripts
             if (_scriptEditorLabel != null) _scriptEditorLabel.Text = "脚本编辑器 · 新脚本";
         }
 
+        private static bool HasUnsavedScript()
+        {
+            return _scriptTextEditId != 0 && _scriptLoadedText != null &&
+                _scriptLoadedText != UI.TextEditGetText(_scriptTextEditId);
+        }
+
+        public static int CanAgentChangeProject() { return HasUnsavedScript() ? 0 : 1; }
+
         private static bool CanLeaveScript()
         {
-            if (_scriptTextEditId == 0 || _scriptLoadedText == null ||
-                _scriptLoadedText == UI.TextEditGetText(_scriptTextEditId)) return true;
+            if (!HasUnsavedScript()) return true;
             _statusItem.Text = "脚本尚未保存。请在脚本编辑器按 Ctrl+S 后再切换";
             return false;
         }
@@ -177,7 +186,7 @@ namespace HezhouScripts
         private static bool CanChangeDocument()
         {
             if (_gameScene == null) return false;
-            if (_gameScene.GetGameState() == GameState.Editing) return true;
+            if (!_agentPreview && _gameScene.GetGameState() == GameState.Editing) return true;
             if (_statusItem != null) _statusItem.Text = "请先停止试玩，再保存或切换场景";
             return false;
         }
@@ -192,10 +201,10 @@ namespace HezhouScripts
         }
 
         // On success the native project and its asset database are already committed.
-        private static void ActivateProject()
+        private static void ActivateProject(bool keepScript = false)
         {
             _currentDirectory = ProjectScripts;
-            ResetScriptDocument();
+            if (!keepScript || _scriptProjectRoot != ProjectRoot) ResetScriptDocument();
             _buildSettingsLoaded = false;
             _thirdPersonDemo = false;
             _lastPlayerExportSummary = "";
@@ -224,12 +233,15 @@ namespace HezhouScripts
             }
         }
 
+        private static ulong _welcomeDialog;
+
         private static void ShowWelcome()
         {
             ulong id = UI.CreateDialog(UI.GetRootId(), "Hezhou  ·  开始创作", 460f, 174f);
+            _welcomeDialog = id;
             UI.DialogSetOnResult(id, _welcomeCallback);
             ulong body = UI.CreateVStack(id, 8f);
-            UI.CreateLabel(body, 420f, 28f, "从模板开始，或打开已有项目。");
+            UI.CreateLabel(body, 420f, 28f, "新建项目可选择体素沙盒等模板，或打开已有项目。");
             UI.CreateLabel(body, 420f, 24f, "也可以先探索示例场景，保存时再创建项目。");
             UI.DialogSetContent(id, body);
             UI.DialogAddButton(id, "新建项目", 1);
@@ -241,6 +253,7 @@ namespace HezhouScripts
         private static void OnWelcome(ulong id, int action)
         {
             UI.DialogHide(id);
+            _welcomeDialog = 0;
             if (action == 1) OnNewProjectClick(0);
             if (action == 2) ShowOpenProjectDialog();
         }

@@ -20,7 +20,11 @@ cargo test -j 1 `
     -p hezhou-core -p hezhou-ui -p hezhou-dfx `
     -p hezhou-audio -p hezhou-asset -p hezhou-gameplay `
     -p hezhou-animation -p hezhou-integration -p hezhou-player `
-    -p hezhou-physics -p hezhou-render-pipeline -p hezhou-rhi-vulkan
+    -p hezhou-physics -p hezhou-render-pipeline -p hezhou-rhi-vulkan -p hezhou-voxel
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Step "Editor MCP transport and voxel tools"
+cargo test -j 1 -p hezhou-mcp --features full
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Step "0.2 capability feature tests"

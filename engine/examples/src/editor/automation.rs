@@ -16,6 +16,26 @@ impl Mode {
                 .position(|v| v == name)
                 .and_then(|i| args.get(i + 1))
         };
+        if flag("--ai") {
+            if !cfg!(feature = "mcp") {
+                return Err("当前编辑器没有启用 mcp 功能".into());
+            }
+            std::env::set_var("HEZHOU_MCP", "1");
+            std::env::set_var("HEZHOU_MCP_TRANSPORT", "http");
+            if flag("--ai-workspace") {
+                let dir = value("--ai-workspace")
+                    .filter(|v| !v.starts_with("--") && !v.is_empty())
+                    .ok_or("请为 --ai-workspace 指定工作目录")?;
+                std::env::set_var("HEZHOU_MCP_WORKSPACE", dir);
+            }
+            if flag("--ai-port") {
+                let port = value("--ai-port")
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or("请指定有效的 --ai-port 端口")?;
+                std::env::set_var("HEZHOU_MCP_PORT", port.to_string());
+            }
+        }
         let auto = std::env::var("HEZHOU_AUTOTEST")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         if flag("--auto-test") || auto {

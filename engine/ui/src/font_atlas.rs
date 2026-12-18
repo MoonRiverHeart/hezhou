@@ -502,6 +502,7 @@ pub fn get_font_atlas() -> &'static parking_lot::Mutex<FontAtlas> {
         let font_name = "fonts/HarmonyOS_Sans_SC.ttf";
         let font_paths = [
             exe_dir.join(font_name),
+            exe_dir.join("runtime").join(font_name),
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(font_name),
         ];
         let Some(font_index) = font_paths.iter().find_map(|path| {

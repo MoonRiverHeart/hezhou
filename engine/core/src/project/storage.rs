@@ -137,6 +137,7 @@ impl Project {
             // has actually saved a newer snapshot in project.json.
             if !legacy || active.modified_at >= self.file.modified_at {
                 self.file.entities = active.entities;
+                self.file.voxel = active.voxel;
                 self.file.current_state = active.current_state;
             }
         }
@@ -269,7 +270,12 @@ fn preserve_extensions(new: &mut Value, old: &Value) {
 
 fn document(mut data: Value, old: Option<&[u8]>, scene: bool) -> Result<Value, ProjectError> {
     if let Some(bytes) = old {
-        let existing: Value = serde_json::from_slice(bytes)?;
+        let mut existing: Value = serde_json::from_slice(bytes)?;
+        // This is an owned scene field, not an extension. Never resurrect a
+        // detached world when preserving metadata from the previous document.
+        if let Some(object) = existing.as_object_mut() {
+            object.remove("voxel");
+        }
         let rows = existing["entities"]
             .as_array()
             .ok_or_else(|| invalid("目标不是场景或工程文档"))?;
@@ -292,6 +298,9 @@ fn document(mut data: Value, old: Option<&[u8]>, scene: bool) -> Result<Value, P
         if scene {
             // Preserve the scene's own title, settings, scripts and assets.
             let mut merged = existing;
+            if let Some(voxel) = data.get_mut("voxel") {
+                merged["voxel"] = voxel.take();
+            }
             for key in ["entities", "current_state", "modified_at"] {
                 preserve_extensions(&mut data[key], &merged[key]);
                 merged[key] = data[key].take();

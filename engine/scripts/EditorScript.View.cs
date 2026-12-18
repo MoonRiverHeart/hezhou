@@ -229,7 +229,7 @@ namespace Hezhou
             ulong newProjectButton = UI.CreateButton(projectAssetTabContent, 180f, 26f, "新建项目（模板）");
             UI.SetOnClick(newProjectButton, _newProjectOpenCallback);
             UI.CreateLabel(projectAssetTabContent, 720f, 22f,
-                "选择空白、动作或第三人称场景模板");
+                "选择空白、动作、第三人称或体素沙盒模板");
 
             // 0.3 Profiler 面板（task-39）：CPU 帧时间 ring buffer/FPS/启动耗时/场景与资产统计
             ulong profilerTabContentIdScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
@@ -380,7 +380,7 @@ namespace Hezhou
             _inspectorPages.Clear();
             _propsTabWidget = new TabWidget(_rightPanel.Id, 0, 40f, 0, mainHeight - 40f);
 
-            ulong geometry = CreateInspectorPage(out _geometryTabContentId);
+            ulong geometry = CreateInspectorPage(out _geometryTabContentId, true);
             ulong transform = CreateInspectorPage(out _positionTabContentId);
             ulong render = CreateInspectorPage(out _renderTabContentId);
             ulong scripts = CreateInspectorPage(out _motionTabContentId);
@@ -536,7 +536,7 @@ namespace Hezhou
             }
         }
 
-        private static ulong CreateInspectorPage(out ulong contentId)
+        private static ulong CreateInspectorPage(out ulong contentId, bool objectPage = false)
         {
             contentId = UI.CreateScrollView(_propsTabWidget.Id, 0, 0, 0, 0);
             ulong empty = UI.InspectorRow(contentId, "未选择实体", (uint)PropertyKind.Empty, false);
@@ -544,6 +544,11 @@ namespace Hezhou
             UI.SetText(UI.WidgetGetChildId(empty, 2), "选中后按 F 聚焦");
             ulong fields = UI.CreateVStack(contentId, 8f);
             _inspectorPages[empty] = fields;
+            if (objectPage)
+            {
+                _voxelPlaceholder = empty;
+                CreateVoxelInspector(contentId);
+            }
             return fields;
         }
 

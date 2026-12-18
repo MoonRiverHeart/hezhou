@@ -1,7 +1,13 @@
 # Hezhou Engine Demo Programs
 
-> 当前仓库版本：**0.4.0 RC**（最近发布版本 **v0.3.0**；1.0 尚未发布）。
+> 引擎版本见 [engine/Cargo.toml](engine/Cargo.toml) 的 `workspace.package.version`。
 > 发布页：<https://github.com/MoonRiverHeart/hezhou/releases>
+
+## 层岩谷与 AI 编辑器
+
+在「新建项目」中选择「层岩谷 · 体素沙盒」。点选地形、编辑方块，按运行进入第一人称试玩。独立游戏支持采集、合成、搭建和存档。
+
+编辑器以 `--ai --ai-port 37631 --ai-workspace <工作区绝对路径>` 启动时，可通过本机 MCP 使用同一场景和构建流程。[体素沙盒与 AI 操作指南](docs/VOXEL_WORKFLOW.md)包含工具调用、故障复现、回归命令和支持范围。
 
 ## 共用 Luma UI
 

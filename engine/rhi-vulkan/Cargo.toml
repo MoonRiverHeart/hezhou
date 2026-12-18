@@ -13,6 +13,7 @@ mono = ["hezhou-scripting/mono"]
 
 [dependencies]
 hezhou-core = { path = "../core" }
+hezhou-voxel = { path = "../voxel" }
 hezhou-geometry = { path = "../geometry" }
 hezhou-rhi = { path = "../rhi" }
 hezhou-ui = { path = "../ui" }

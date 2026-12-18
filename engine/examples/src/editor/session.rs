@@ -4,11 +4,13 @@ use super::{automation::Mode, dfx_init::Diagnostics, *};
 use hezhou_core::frame::{Control, Frame, FrameLoop, Stage};
 use hezhou_ui::{EventDispatcher, WidgetTree};
 use parking_lot::Mutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 struct Session {
     renderer: Box<UIVulkanRenderer>,
-    executor: MonoUIExecutor,
+    executor: Rc<RefCell<MonoUIExecutor>>,
     ffi: Arc<FfiContext>,
     tree: Box<Arc<Mutex<WidgetTree>>>,
     _events: Box<Arc<Mutex<EventDispatcher>>>,
@@ -82,7 +84,7 @@ impl Session {
         RENDERER.set(Some(std::ptr::from_mut(&mut *renderer)));
         let session = Self {
             renderer,
-            executor,
+            executor: Rc::new(RefCell::new(executor)),
             ffi,
             tree,
             _events: events,
@@ -94,7 +96,9 @@ impl Session {
         };
         audio_asset_ffi::startup_init();
         prefab_scene_player_ffi::startup_init();
-        initialize(&session.executor, &session.ffi)?;
+        initialize(&session.executor.borrow(), &session.ffi)?;
+        #[cfg(feature = "mcp")]
+        mcp_init::watch_editor(&session.executor);
         Ok(session)
     }
 
@@ -112,7 +116,7 @@ impl Session {
             }
             Stage::Update => {
                 if HOT_RELOAD_REQUESTED.swap(false, Ordering::AcqRel) {
-                    hot_reload::reload(&mut self.executor, &self.ffi)?;
+                    hot_reload::reload(&mut self.executor.borrow_mut(), &self.ffi)?;
                     return Ok(Control::Skip);
                 }
                 audio_asset_ffi::tick(frame.delta.as_secs_f32());
@@ -132,6 +136,7 @@ impl Session {
                     }
                     if let Some(runtime) = &self.mcp {
                         runtime.block_on(tokio::task::yield_now());
+                        mcp_init::dispatch(&self.executor.borrow());
                     }
                 }
                 if let Some(scene) = scene_ffi_impl::current() {
@@ -181,7 +186,7 @@ impl Drop for Session {
         }
         ui_ffi::ui_clear_widget_tree(&mut *self.tree);
         HOT_RELOAD_COMPLETE_CALLBACK.set(None);
-        self.executor.shutdown();
+        self.executor.borrow_mut().shutdown();
         scene_ffi_impl::close_all();
         RENDERER.set(None);
         audio_asset_ffi::shutdown_all();
@@ -192,13 +197,22 @@ impl Drop for Session {
 
 pub(super) fn run(dfx: Diagnostics, log_path: &str, start: Instant) -> Result<(), String> {
     let mode = Mode::from_args()?;
+    // Only a process explicitly launched for automation watches a stop file.
+    let stop = if std::env::args().any(|s| s == "--ai") {
+        std::env::args()
+            .skip_while(|s| s != "--ai-stop-file")
+            .nth(1)
+            .map(std::path::PathBuf::from)
+    } else {
+        None
+    };
     dfx_trace_begin!("Startup", "editor");
     let session = Session::start(log_path);
     dfx_trace_end!("Startup", "editor");
     let mut session = session?;
     profiler_ffi::set_startup_ms(start.elapsed().as_secs_f64() * 1000.);
     if matches!(mode, Mode::Test(_)) {
-        run_startup_checks(&session.executor)?;
+        run_startup_checks(&session.executor.borrow())?;
     }
     let mut clock = FrameLoop::new(Instant::now());
     let mut last_trace = Instant::now();
@@ -209,7 +223,7 @@ pub(super) fn run(dfx: Diagnostics, log_path: &str, start: Instant) -> Result<()
         let outcome = clock.step(begin, |stage, frame| session.stage(&mode, stage, frame));
         dfx_trace_end!("Frame", "render");
         dfx_init::finish_frame(&dfx, begin);
-        if outcome? == Control::Exit {
+        if outcome? == Control::Exit || stop.as_ref().is_some_and(|path| path.is_file()) {
             return Ok(());
         }
         if last_trace.elapsed() >= Duration::from_secs(10) {

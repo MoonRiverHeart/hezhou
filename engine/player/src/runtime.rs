@@ -422,7 +422,10 @@ pub fn run(options: RuntimeOptions) -> Result<RuntimeReport, RuntimeError> {
             .host
             .clone()
             .unwrap_or_else(|| DEFAULT_HOST_NAME.to_string());
-        let mut host = resolve_host(&host_name).map_err(RuntimeError::Host)?;
+        let mut host = resolve_host(&host_name).map_err(|error| {
+            let _ = logger.error(&error.to_string());
+            RuntimeError::Host(error)
+        })?;
         log_info(&mut logger, &format!("加载 PlayerHost `{}`", host.name()))?;
         let outcome = {
             let mut context = PlayerHostContext {
@@ -435,7 +438,10 @@ pub fn run(options: RuntimeOptions) -> Result<RuntimeReport, RuntimeError> {
                 start_scene_source: &loaded_scene.source,
                 log: &mut logger,
             };
-            host.run(&mut context).map_err(RuntimeError::Host)?
+            host.run(&mut context).map_err(|error| {
+                let _ = logger.error(&format!("PlayerHost `{host_name}` {error}"));
+                RuntimeError::Host(error)
+            })?
         };
         log_info(
             &mut logger,
@@ -587,6 +593,15 @@ fn log_warn(logger: &mut FileLogger, message: &str) -> Result<(), RuntimeError> 
 ///
 /// 优先写包内 `logs/`；安装目录只读时回退系统临时目录。
 pub fn write_failure_log(root: &Path, error: &RuntimeError) -> Option<PathBuf> {
+    write_failure_log_in(root, None, error)
+}
+
+/// Keep command-line replay diagnostics with the caller's other logs.
+pub fn write_failure_log_in(
+    root: &Path,
+    log_dir: Option<&Path>,
+    error: &RuntimeError,
+) -> Option<PathBuf> {
     let line = format!(
         "[{}] hezhou-player 启动失败：{}\n",
         format_timestamp_utc(std::time::SystemTime::now()),
@@ -596,8 +611,8 @@ pub fn write_failure_log(root: &Path, error: &RuntimeError) -> Option<PathBuf> {
         root.join(crate::manifest::LOGS_DIR),
         std::env::temp_dir().join("hezhou-player").join("logs"),
     ];
-    for dir in candidates {
-        if std::fs::create_dir_all(&dir).is_err() {
+    for dir in log_dir.into_iter().chain(candidates.iter().map(PathBuf::as_path)) {
+        if std::fs::create_dir_all(dir).is_err() {
             continue;
         }
         let path = dir.join(STARTUP_ERROR_LOG);

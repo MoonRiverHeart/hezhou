@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [features]
-default = ["mono"]
+default = ["mono", "mcp"]
 mono = ["hezhou-scripting/mono", "hezhou-rhi-vulkan/mono"]
 native-aot = ["hezhou-scripting/native-aot"]
 mcp = ["hezhou-mcp/full", "dep:tokio"]

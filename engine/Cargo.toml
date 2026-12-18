@@ -24,6 +24,7 @@ members = [
     "asset",
     "audio",
     "net",
+    "voxel",
 ]
 
 [workspace.package]

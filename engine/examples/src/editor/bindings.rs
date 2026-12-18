@@ -392,6 +392,7 @@ ui_widget_get_layout: unsafe { std::mem::transmute(ui_ffi::ui_widget_get_layout 
         ui_tree_node_set_icon: ui_ffi::ui_tree_node_set_icon,
         ui_tab_widget_select_content: ui_ffi::ui_tab_widget_select_content,
         editor_prepare_pbr_texture: pbr_sync::editor_prepare_pbr_texture,
+        voxel_command: scene_ffi_impl::voxel_command,
     };
     ffi_ctx
 }

@@ -378,3 +378,19 @@ fn refuses_a_symlink_to_another_release_or_its_manifest() {
     assert_eq!(std::fs::read(user_file).unwrap(), b"keep");
     assert!(other.join("manifest.json").is_file());
 }
+
+#[test]
+fn native_game_preserves_required_empty_package_directories() {
+    let temp = TempDir::new("native-player");
+    let mut input = sample_input(&temp, host());
+    input.runtime = hezhou_player::builder::RuntimePayload::empty();
+    input.scripts.clear();
+    let output = PlayerBuilder::new(input)
+        .build(host(), &sample_build_sources(&temp), &temp.join("dist/player"))
+        .unwrap();
+    let manifest = PlayerManifest::load(&output.manifest_path).unwrap();
+    let layout = hezhou_player::runtime::resolve_layout(&output.output_dir, &manifest).unwrap();
+    for dir in [layout.scripts_dir, layout.runtime_dir] {
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    }
+}

@@ -54,6 +54,19 @@ impl MonoUIExecutor {
         Ok(())
     }
 
+    /// Invoke a no-argument command that reports success or failure as Int32.
+    pub fn call_static_status(
+        &self,
+        namespace: &str,
+        class_name: &str,
+        method_name: &str,
+    ) -> Result<i32, ScriptError> {
+        self.manager
+            .execute(&self.assembly_name, namespace, class_name, method_name, None, 0)?
+            .get_int()
+            .ok_or_else(|| ScriptError::InvokeFailed(format!("{method_name} must return Int32")))
+    }
+
     pub fn call_static_with_ptr(
         &self,
         class_name: &str,

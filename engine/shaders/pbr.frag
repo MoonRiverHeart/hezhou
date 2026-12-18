@@ -131,20 +131,92 @@ float sample_shadow(vec3 world_pos, vec3 normal) {
     return mix(1.0, lit / pcf, clamp(frame.shadow_strength, 0.0, 1.0));
 }
 
-void main() {
-    // === 材质解包 ===
-    vec4 base = texture(albedo_map, inUV);
-    vec3 albedo = pc.base_color.rgb * base.rgb;
-    vec4 mr = texture(metallic_roughness_map, inUV);
-    float metallic = clamp(pc.material_params.x * mr.b, 0.0, 1.0);
-    float roughness = clamp(pc.material_params.y * mr.g, MIN_ROUGHNESS, 1.0);
-    float ao = clamp(pc.material_params.w * texture(ao_map, inUV).r, 0.0, 1.0);
+// The voxel pipeline uses the same camera, shadows, BRDF and post chain.
+// Its vertices store a material id instead of stretched UVs on merged faces.
+layout(constant_id = 0) const bool VOXELS = false;
 
-    // 法线贴图（0.2 使用导数构造 TBN）
+// Integer hash keeps the pattern stationary across chunk edges and edits.
+float fleck(ivec3 p) {
+    uvec3 bits = uvec3(p) * uvec3(1597334677u, 3812015801u, 2798796415u);
+    uint h = bits.x ^ bits.y ^ bits.z;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return float(h >> 24) * (1.0 / 255.0);
+}
+
+vec3 voxel_albedo(int id, vec3 normal, out float highlight) {
+    // Pick the solid side of the plane, including for negative coordinates.
+    ivec3 cell = ivec3(floor(inWorldPos - normal * 0.001));
+    bool cap = abs(normal.y) > 0.5;
+    vec2 face = cap ? inWorldPos.xz :
+        (abs(normal.x) > 0.5 ? inWorldPos.zy : inWorldPos.xy);
+    vec2 uv = fract(face);
+    vec2 edge = min(uv, 1.0 - uv);
+    float border = min(edge.x, edge.y);
+    float footprint = max(max(fwidth(face).x, fwidth(face).y), 0.0001);
+    float detail = 1.0 - smoothstep(0.03, 0.12, footprint);
+    float seam = 1.0 - smoothstep(0.009, 0.009 + footprint, border);
+    float seed = fleck(cell);
+    ivec2 tile = ivec2(floor(uv * 12.0));
+    float grain = fleck(ivec3(tile, int(seed * 53.0)));
+    float mottling = fleck(ivec3(tile / 3, int(seed * 97.0)));
+    vec3 color = vec3(0.41, 0.208, 0.089); // soil
+    if (id == 1) { // meadow sod, ragged roots along vertical faces
+        float roots = fleck(ivec3(tile.x, cell.y, int(seed * 10.0)));
+        if (normal.y > 0.5 || (!cap && uv.y > 0.76 + 0.13 * roots)) {
+            color = mix(vec3(0.116, 0.36, 0.113), vec3(0.303, 0.593, 0.114), seed);
+            color *= 1.0 + detail * (mottling - 0.5) * 0.31;
+        }
+    } else if (id == 3) { // blue slate
+        color = vec3(0.31, 0.365, 0.434) * (0.83 + 0.27 * mottling);
+    } else if (id == 4) { // fluted bark and exposed end grain
+        float streak = fleck(ivec3(tile.x, tile.y / 6, cell.z));
+        float rings = float(max(abs(tile.x - 6), abs(tile.y - 6)) % 3);
+        color = cap ? vec3(0.65, 0.368, 0.137) * (0.86 + 0.14 * rings)
+                    : vec3(0.293, 0.116, 0.048) * (0.63 + 0.75 * streak);
+    } else if (id == 5) { // jade canopy
+        color = mix(vec3(0.024, 0.164, 0.096), vec3(0.123, 0.393, 0.133), seed);
+        color *= 1.0 + detail * (mottling - 0.5) * 0.68;
+    } else if (id == 6) {
+        color = vec3(0.83, 0.665, 0.354);
+    } else if (id == 7) { // honeywood boards
+        color = vec3(0.706, 0.355, 0.117);
+        color *= mix(1.0, 0.64, float(tile.y % 4 == 0) * detail);
+    } else if (id == 8) { // fired brick
+        bool joint = tile.y % 4 == 0 || (tile.x + 3 * (tile.y / 4)) % 6 == 0;
+        color = mix(vec3(0.576, 0.131, 0.065), vec3(0.516, 0.317, 0.216), float(joint) * detail);
+    }
+    color *= (0.925 + 0.15 * seed) * (1.0 + detail * (0.32 * (grain - 0.5) - 0.19 * seam));
+    // Edge remains about two pixels wide when the target is at arm's length.
+    highlight = 0.0;
+    if (pc.base_color.w > 0.5 && all(equal(cell, ivec3(pc.base_color.xyz)))) {
+        highlight = 1.0 - smoothstep(0.018, 0.018 + 1.5 * footprint, border);
+    }
+    return color;
+}
+
+void main() {
     vec3 n_geom = normalize(inNormal);
-    vec3 n_tangent = texture(normal_map, inUV).xyz * 2.0 - 1.0;
-    n_tangent.xy *= pc.material_params.z;
-    vec3 n = normalize(cotangent_frame(n_geom, inWorldPos, inUV) * n_tangent);
+    vec3 n = n_geom;
+    vec3 albedo;
+    vec4 base = vec4(1.0);
+    float metallic = 0.0;
+    float roughness = 0.9;
+    float ao = 1.0;
+    float highlight = 0.0;
+    if (VOXELS) {
+        albedo = voxel_albedo(int(round(inUV.x)), n_geom, highlight);
+    } else {
+        base = texture(albedo_map, inUV);
+        albedo = pc.base_color.rgb * base.rgb;
+        vec4 mr = texture(metallic_roughness_map, inUV);
+        metallic = clamp(pc.material_params.x * mr.b, 0.0, 1.0);
+        roughness = clamp(pc.material_params.y * mr.g, MIN_ROUGHNESS, 1.0);
+        ao = clamp(pc.material_params.w * texture(ao_map, inUV).r, 0.0, 1.0);
+
+        vec3 n_tangent = texture(normal_map, inUV).xyz * 2.0 - 1.0;
+        n_tangent.xy *= pc.material_params.z;
+        n = normalize(cotangent_frame(n_geom, inWorldPos, inUV) * n_tangent);
+    }
 
     // === 方向光直接光照（Cook-Torrance） ===
     vec3 v = normalize(frame.camera_pos.xyz - inWorldPos);
@@ -169,7 +241,7 @@ void main() {
 
     // 透明实体只混合朝向相机的表面。导入网格和内置网格的绕序可能不同，
     // 使用世界法线识别背面，避免封闭网格的前后两面叠加成过高的不透明度。
-    float opacity = pc.base_color.a;
+    float opacity = VOXELS ? 1.0 : pc.base_color.a;
     if (opacity < 1.0) {
         if (dot(n_geom, v) <= 0.0) discard;
         opacity *= base.a;
@@ -177,6 +249,11 @@ void main() {
     // 非预乘颜色。硬件在 HDR 线性空间执行 source-over，随后统一做色调映射。
     vec3 emission = pc.emissive.rgb * pc.emissive.w;
     vec3 result = direct + ambient + emission;
+    if (VOXELS) {
+        float haze = smoothstep(14.0, 60.0, distance(frame.camera_pos.xyz, inWorldPos));
+        result = mix(result, vec3(0.58, 0.77, 0.91), haze * 0.44);
+        result = mix(result, vec3(1.6, 1.2, 0.46), highlight);
+    }
     // 仅编辑态设置非零视图模式。全部视图遵循同一遮挡、透明度和材质采样。
     switch (int(frame.camera_pos.w)) {
         case 1: result = albedo; break;

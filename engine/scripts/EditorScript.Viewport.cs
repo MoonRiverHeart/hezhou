@@ -60,6 +60,10 @@ namespace Hezhou
             // Rust Panel 按左、上边距分配图像区域。Luma 同时决定 FBO、显示及拾取范围。
             _previewWindowId = UI.CreatePreviewWindow(_previewPanel.Id, 10f, 40f, 1f, 1f, 1);
             UI.SetWidgetLayer(_previewWindowId, 0);
+            _voxelMarker = UI.CreateLabel(_previewPanel.Id, 0f, 0f, 16f, 20f, "+");
+            UI.SetWidgetLayer(_voxelMarker, 1);
+            UI.ThemeSetText(_voxelMarker, ThemeRole.TextPrimary);
+            UI.SetWidgetVisible(_voxelMarker, _voxelMarkerVisible = false);
             SetViewportAspect(_aspectMode);
             SetGridVisible(_gridVisible);
             SetSceneViewMode(_shadingMode);
@@ -142,6 +146,20 @@ namespace Hezhou
 
         private static void ResetSceneView()
         {
+            if (_voxelActive)
+            {
+                // 从山谷侧面观察出生点，视线避开前景树冠。
+                _orbitTargetX = 1.35f;
+                _orbitTargetY = 6.5f;
+                _orbitTargetZ = -3.24f;
+                _orbitDistance = 16.26f;
+                _viewMode = 0;
+                _orbitYaw = -0.74f;
+                _orbitPitch = 0.55f;
+                if (_viewButton != 0) UI.SetText(_viewButton, ViewLabels[0]);
+                ApplyOrbitCamera();
+                return;
+            }
             _orbitTargetX = _orbitTargetZ = 0f;
             _orbitTargetY = 0.48f;
             _orbitDistance = 3.35f;
@@ -154,6 +172,24 @@ namespace Hezhou
             _orbitYaw = view == 0 ? -0.64f : view == 2 ? (float)Math.PI / 2f : 0f;
             _orbitPitch = view == 0 ? 0.40f : view == 3 ? (float)Math.PI / 2f : 0f;
             if (_viewButton != 0) UI.SetText(_viewButton, ViewLabels[view]);
+            ApplyOrbitCamera();
+        }
+
+        // MCP 与渲染器的 yaw 正方向相同，轨道相机的方位角则相反。
+        public static void RefreshAfterAgentCamera()
+        {
+            string json;
+            if (!UI.VoxelCommand("{\"op\":\"take_camera\"}", out json)) return;
+            if (_agentPreview || _gameScene == null || _gameScene.GetGameState() != GameState.Editing) return;
+            DismissWelcomeForAgent();
+            _orbitYaw = -PbrJsonFloat(json, "yaw", -_orbitYaw);
+            _orbitPitch = PbrJsonFloat(json, "pitch", _orbitPitch);
+            _orbitDistance = PbrJsonFloat(json, "distance", _orbitDistance);
+            _orbitTargetX = PbrJsonFloat(json, "x", _orbitTargetX);
+            _orbitTargetY = PbrJsonFloat(json, "y", _orbitTargetY);
+            _orbitTargetZ = PbrJsonFloat(json, "z", _orbitTargetZ);
+            _viewMode = 0;
+            if (_viewButton != 0) UI.SetText(_viewButton, ViewLabels[0]);
             ApplyOrbitCamera();
         }
 
@@ -193,6 +229,7 @@ namespace Hezhou
 
         private static void FrameSelection()
         {
+            if (_voxelActive && _selectedEntityId == 0) { FrameVoxel(); return; }
             if (!GizmoEnabled()) return;
             GizmoOrigin(out _orbitTargetX, out _orbitTargetY, out _orbitTargetZ);
             float[] viewport = UI.PreviewBounds(_previewWindowId);

@@ -2,6 +2,44 @@
 
 Hezhou 0.2 **Player 导出构建器 + 最小运行时**（Windows / Linux）。
 
+## 体素世界运行与回放
+
+用编辑器创建「体素沙盒」工程并导出，启动场景中的 `voxel` 会自动启用第一人称模式。构建自定义 Player 时启用 `window-host` 或 `mono-host`，并将 `fonts/HarmonyOS_Sans_SC.ttf` 随运行库放在包内 `runtime/fonts/`。界面使用 Hezhou 的 Luma 文字与控件渲染路径。原生体素角色不需要脚本。启用 Mono 时会跳过内置的 `EditorScript.dll` 示例，按清单顺序加载第一个其他 DLL 作为游戏入口。
+
+| 操作 | 按键 |
+| --- | --- |
+| 行走、疾跑、跳跃 | WASD、Shift、空格 |
+| 转向、采集、放置 | 鼠标移动、左键、右键。键盘可用方向键、Q、E |
+| 选择材料 | 数字 1 到 8 或滚轮 |
+| 合成并选中木板 | C 消耗 1 个原木，得到 4 个木板 |
+| 合成并选中砖块 | B 消耗 2 个岩石和 1 个沙子，得到 3 个砖块 |
+| 显示帮助、返回出生点 | F1、R |
+| 释放鼠标、重新捕获 | Esc。失焦时自动释放，单击也能重新捕获 |
+| 保存、读取 | F5、F9。重新启动后按 F9 继续上次存档 |
+
+存档位于默认用户日志目录的同级目录 `saves/<场景标识>/slot-1.json`。标识由产品名、启动场景路径、初始世界和角色数据计算。保存时先写入同一目录下的临时文件，再替换存档。已有坏档、存档版本不符或角色位置无效时，读取失败会保留当前会话。回放写入独立的 `replay.json`。
+
+### 验证一个导出的游戏
+
+在 `engine/` 目录中使用绝对路径指定导出目录和实际可执行文件。需要可用的 Vulkan 驱动与桌面显示环境。以下示例用 Linux 包运行 45 帧。
+
+```bash
+game=/path/to/exports/strata/linux
+HEZHOU_VOXEL_REPLAY="$PWD/player/tests/fixtures/voxel-replay.json" \
+HEZHOU_VOXEL_CAPTURE_DIR="$PWD/target/voxel-shots" \
+"$game/strata-valley" --run --host window --player-root "$game" --log-dir "$PWD/target/voxel-logs"
+```
+
+[示例回放](tests/fixtures/voxel-replay.json) 假设场景使用模板初始站位、朝向和库存。回放文件是 JSON 数组，每项代表一个步骤。每帧按 1/60 秒推进角色，经过正常的碰撞、采集、放置、合成和存读档路径。
+
+- `frames` 默认为 1。重复帧会重复施加全部 `input`，单次跳跃或采集请单独写一步。总帧数最多 100000。
+- `input` 支持 `forward`、`right`、`yaw_delta`、`pitch_delta`、`sprint`、`jump`、`select`、`mine`、`place`、`craft` 和 `respawn`。旋转量使用弧度，移动轴范围为 -1 到 1。
+- 每步最后一帧可指定 `action` 为 `save` 或 `load`。设置截图目录后，`capture: true` 会记录该帧的窗口图像。
+- `expect` 支持检查 `selected`、`grounded`、`changed`（本帧库存有无变化）、`block`（例如 `[[0,7,-4],7]`）和 `inventory`（例如 `[7,3]`）。断言不符、存读档失败、提前退出或缺少体素世界都会返回非零退出码。
+- 每帧在 `player.log` 写入带 `voxel ` 前缀的 JSON，包含动作结果 `outcome`、角色位置、命中单元和完整库存。失败时核对该帧和上一帧的记录，调整回放后重新运行。
+
+## 功能概览
+
 本 crate 是 `engine/player`，对应 `docs/PROJECT_PLAN.md` §1.5 Player 导出与
 §9 AI 并行工作流中的 Player 工作流。已完成六轮：
 

@@ -13,7 +13,7 @@
 //!
 //! # 限制（本轮）
 //!
-//! - 只加载 manifest.scripts 中**第一个 `.dll`**；
+//! - 加载 manifest.scripts 中第一个 DLL。体素世界跳过内置 EditorScript.dll 示例。
 //! - `Initialize(0)` 的 context 指针本轮固定 0（C# 忽略/预留），FFI context 后续接入；
 //! - 需要目标机器/包内有 Mono（`C:\Program Files\Mono` 或 exe 旁 `lib/`、`etc/`）；
 //! - Mono 运行时不支持卸载 domain 后重载；host 进程退出前调用 `Shutdown`。
@@ -252,8 +252,18 @@ pub fn find_player_game_script(
     manifest: &PlayerManifest,
     player_root: &Path,
 ) -> Result<Option<(String, PathBuf)>, MonoHostError> {
+    find_script_entry(manifest, player_root, false)
+}
+
+pub(crate) fn find_script_entry(
+    manifest: &PlayerManifest,
+    player_root: &Path,
+    skip_editor_demo: bool,
+) -> Result<Option<(String, PathBuf)>, MonoHostError> {
     for script in &manifest.scripts {
-        if !script.to_ascii_lowercase().ends_with(".dll") {
+        if (skip_editor_demo && script.eq_ignore_ascii_case("EditorScript.dll"))
+            || !script.to_ascii_lowercase().ends_with(".dll")
+        {
             continue;
         }
         let logical =
@@ -276,4 +286,31 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     } else {
         "unknown panic payload".to_string()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn voxel_skips_the_built_in_sample_but_keeps_an_explicit_game_assembly() {
+    let config = crate::PlayerBuildConfig::new(
+        "Test",
+        "1.0.0",
+        "scenes/main.scene",
+        crate::platform::TargetPlatform::host(),
+    );
+    let mut manifest = PlayerManifest::from_parts(
+        &config,
+        vec![],
+        vec!["EditorScript.dll".into(), "MyGame.dll".into()],
+        "scenes/main.scene",
+        None,
+    );
+    let entry = |manifest: &PlayerManifest, skip| {
+        find_script_entry(manifest, Path::new("test"), skip)
+            .unwrap()
+            .map(|(name, _)| name)
+    };
+    assert_eq!(entry(&manifest, false).as_deref(), Some("EditorScript.dll"));
+    assert_eq!(entry(&manifest, true).as_deref(), Some("MyGame.dll"));
+    manifest.scripts.pop();
+    assert_eq!(entry(&manifest, true), None);
 }

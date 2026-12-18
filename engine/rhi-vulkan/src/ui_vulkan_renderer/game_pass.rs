@@ -108,6 +108,7 @@ impl UIVulkanRenderer {
         self.ensure_pbr_forward()?;
         let cmd = self.command_buffers[image];
         let ctx = self.render_context();
+        self.prepare_voxels(&ctx)?;
         let raster = self
             .pipeline_registry
             .as_ref()

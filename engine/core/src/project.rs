@@ -246,6 +246,19 @@ pub struct ProjectFile {
     /// 当前编辑的场景文档，相对于工程的 assets 目录。启动场景由构建设置独立决定。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_scene: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_voxel")]
+    pub voxel: Option<hezhou_voxel::SandboxData>,
+}
+
+// Validate before replacing a live scene, including during undo and Player load.
+fn read_voxel<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<hezhou_voxel::SandboxData>, D::Error> {
+    let data = Option::<hezhou_voxel::SandboxData>::deserialize(reader)?;
+    if let Some(data) = &data {
+        hezhou_voxel::Sandbox::from_data(data).map_err(serde::de::Error::custom)?;
+    }
+    Ok(data)
 }
 
 impl Default for ProjectFile {
@@ -262,6 +275,7 @@ impl Default for ProjectFile {
             scripts: Vec::new(),
             current_state: EditorState::default(),
             active_scene: None,
+            voxel: None,
         }
     }
 }
@@ -305,6 +319,7 @@ impl Project {
             scripts: Vec::new(),
             current_state: EditorState::default(),
             active_scene: None,
+            voxel: None,
         };
         
         Self {
@@ -384,7 +399,11 @@ impl Project {
     }
     
     pub fn sync_to_scene(&self, scene: &mut Scene) {
+        let voxel = self.file.voxel.as_ref().map(|data| {
+            hezhou_voxel::Sandbox::from_data(data).expect("validated scene voxel data")
+        });
         scene.clear();
+        scene.set_voxel(voxel);
 
         // 先恢复所有合法 ID，再为零或重复 ID 分配新实体，避免抢占后续合法 ID。
         // 记录每一行对应的实体；有歧义的父级引用只解析到第一次出现的合法 ID。
@@ -444,6 +463,7 @@ impl Project {
     }
 
     pub fn sync_from_scene(&mut self, scene: &Scene) {
+        self.file.voxel = scene.voxel().map(hezhou_voxel::Sandbox::authoring_data);
         self.file.entities.clear();
         
         for entity in scene.world.entities() {

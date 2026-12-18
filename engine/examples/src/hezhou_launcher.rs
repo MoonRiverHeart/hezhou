@@ -9,6 +9,7 @@ fn main() {
     let editor = dir.map(|d| d.join("mono_editor_demo.exe"));
     if let (Some(editor), Some(dir)) = (editor, dir) {
         let _ = std::process::Command::new(editor)
+            .args(std::env::args_os().skip(1))
             .current_dir(dir)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())

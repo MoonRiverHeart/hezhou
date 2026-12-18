@@ -78,6 +78,12 @@ pub async fn run_http(bridge: Arc<dyn EngineBridge>, port: u16) -> anyhow::Resul
     let session_manager = Arc::new(LocalSessionManager::default());
 
     let config = StreamableHttpServerConfig::default()
+        // Keep the SDK's loopback Host checks and reject cross-site browser
+        // origins. Native MCP clients send no Origin and remain supported.
+        .with_allowed_origins([
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ])
         .with_sse_keep_alive(Some(std::time::Duration::from_secs(15)))
         .with_stateful_mode(true);
 

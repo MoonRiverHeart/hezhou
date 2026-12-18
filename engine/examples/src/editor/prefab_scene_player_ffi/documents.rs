@@ -51,9 +51,17 @@ fn install_project(result: Result<Project, ProjectError>) -> bool {
             return false;
         }
     };
+    if !activate_document_slots(&project) {
+        return false;
+    }
+    *get_project().lock().unwrap() = project;
+    true
+}
+
+pub(crate) fn activate_document_slots(project: &Project) -> bool {
     let mut docs = Documents::default();
-    if let Some(key) = active_key(&project) {
-        docs.slots.load_scene_from_project(&key, &project);
+    if let Some(key) = active_key(project) {
+        docs.slots.load_scene_from_project(&key, project);
         if docs.slots.switch_to(&key).is_err() {
             return false;
         }
@@ -63,7 +71,6 @@ fn install_project(result: Result<Project, ProjectError>) -> bool {
         return false;
     }
     DOCUMENTS.with_borrow_mut(|state| *state = docs);
-    *get_project().lock().unwrap() = project;
     true
 }
 

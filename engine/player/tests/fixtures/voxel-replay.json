@@ -1,0 +1,16 @@
+[
+  {"capture":true},
+  {"frames":2},
+  {"input":{"mine":true},"expect":{"changed":true}},
+  {"input":{"place":true},"expect":{"changed":true}},
+  {"input":{"craft":7},"expect":{"selected":7,"changed":true}},
+  {"input":{"place":true},"expect":{"changed":true}},
+  {"action":"save","capture":true},
+  {"input":{"craft":8},"expect":{"selected":8,"changed":true}},
+  {"action":"load","expect":{"selected":7}},
+  {"input":{"jump":true,"forward":1.0},"expect":{"grounded":false}},
+  {"frames":18,"input":{"forward":1.0,"right":0.5,"yaw_delta":0.035}},
+  {"capture":true},
+  {"frames":14,"input":{"yaw_delta":0.03,"pitch_delta":0.014}},
+  {"capture":true}
+]

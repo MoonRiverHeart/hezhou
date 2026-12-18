@@ -248,10 +248,20 @@ impl ScriptManager {
         if result_obj.is_null() {
             Ok(ScriptValue::null())
         } else {
-            let boxed_value = unsafe { wrapped_mono::binds::mono_object_unbox(result_obj) };
-            let float_ptr = boxed_value as *const f32;
-            let float_value = unsafe { *float_ptr };
-            Ok(ScriptValue::from_float(float_value))
+            // A boxed Int32 build status must not be read as a float. Check
+            // the method signature before dereferencing the boxed payload.
+            use wrapped_mono::binds::*;
+            unsafe {
+                let sig = mono_method_signature(found_method_ptr);
+                let ty = mono_type_get_type(mono_signature_get_return_type(sig));
+                if ty == MonoTypeEnum_MONO_TYPE_I4 as i32 {
+                    Ok(ScriptValue::from_int(*mono_object_unbox(result_obj).cast::<i32>()))
+                } else if ty == MonoTypeEnum_MONO_TYPE_R4 as i32 {
+                    Ok(ScriptValue::from_float(*mono_object_unbox(result_obj).cast::<f32>()))
+                } else {
+                    Err(ScriptError::InvokeFailed(format!("Unsupported return type {ty} for {method_name}")))
+                }
+            }
         }
     }
 

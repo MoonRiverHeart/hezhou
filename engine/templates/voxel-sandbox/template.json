@@ -1,0 +1,14 @@
+{
+  "id": "voxel-sandbox",
+  "name": "层岩谷 · 体素沙盒",
+  "version": "1.0.0",
+  "description": "带分块地形、方块采集与搭建、合成和第一人称移动的沙盒。点选地形，在对象面板编辑。",
+  "min_engine_version": "1.0.2",
+  "files": [
+    "project.json",
+    "build.settings.json",
+    "README.md",
+    "assets/scenes/main.scene",
+    "scripts/README.md"
+  ]
+}

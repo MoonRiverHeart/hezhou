@@ -26,7 +26,11 @@ use crate::skinned_mesh::{
 
 mod game_pass;
 mod material_textures;
+mod player_input;
+pub use player_input::PlayerInputFrame;
 mod mesh_storage;
+mod voxels;
+pub use voxels::VoxelRenderStats;
 mod ui_pass;
 #[cfg(test)]
 mod window_tests;
@@ -308,6 +312,7 @@ pub struct UIVulkanRenderer {
     
     // 动态mesh管理（自定义OBJ模型）
     custom_meshes: HashMap<String, CustomMeshInfo>,
+    voxels: voxels::VoxelCache,
     mesh_used: mesh_storage::Counts,
     mesh_capacity: mesh_storage::Counts,
     // GPU 仅保留偏移，CPU 网格用于切换场景后恢复拾取和光追绑定。
@@ -1906,6 +1911,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 mesh_used: mesh_storage::Counts::primitives(),
                 mesh_capacity,
                 mesh_sources: HashMap::new(),
+                voxels: voxels::VoxelCache::default(),
                 texture_cache: HashMap::new(),
                 material_textures: Default::default(),
                 dirty_dynamic_data: true,  // 首帧必须同步
@@ -2315,7 +2321,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
     /// PBR 替代光栅化的场景阶段，光追或其他管线自行处理着色。
     fn pbr_path_active(&self) -> bool {
         self.pipeline_registry.as_ref().is_some_and(|r| r.active_pipeline_name() == "rasterization")
-            && self.render_settings.shading == hezhou_render_pipeline::ShadingModel::Pbr
+            && (self.has_voxels() || self.render_settings.shading == hezhou_render_pipeline::ShadingModel::Pbr)
     }
 
     /// 按当前设置创建/重建 PBR/Shadow/Post 通道与蒙皮 pipeline
@@ -2555,9 +2561,9 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 pass.record_shadow_meshes(
                     cmd,
                     shadow,
-                    self.game_mesh_buffer,
-                    self.game_index_buffer,
-                    queue.shadow_casters(),
+                    queue.shadow_casters()
+                        .map(|draw| (self.game_mesh_buffer, self.game_index_buffer, draw))
+                        .chain(self.voxels.shadows()),
                 );
             }
             // 有天空盒时全屏天空覆盖，clear color 用天空底色保证过渡一致
@@ -2581,6 +2587,9 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 self.game_index_buffer,
                 &queue,
             );
+            if self.voxel_render_stats().visible_chunks != 0 {
+                pass.record_voxels(cmd, self.voxels.target, self.voxels.visible());
+            }
             // 真实上传的蒙皮网格（按实体 transform + 每实体 palette）
             let skinned_entities = self.skinned_meshes.entity_ids();
             if !skinned_entities.is_empty() {
@@ -2793,6 +2802,10 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
     ///
     /// 返回true表示切换成功，false表示失败（管线不存在等）
     pub fn switch_pipeline(&mut self, pipeline_name: &str) -> bool {
+        if pipeline_name != "rasterization" && self.has_voxels() {
+            // The tracing pipeline has no dynamic chunk acceleration structure yet.
+            return false;
+        }
         let render_ctx = self.render_context();
         let registry = match self.pipeline_registry.as_mut() {
             Some(r) => r,
@@ -3606,6 +3619,14 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
 
         // 先确定本帧的视口尺寸，避免画幅切换时沿用上一帧的投影和离屏纹理。
         self.prepare_ui_pass();
+        // A voxel scene may open while the previous scene is in trace mode.
+        // Switch before command recording because this changes pipeline resources.
+        if self.has_voxels()
+            && self.pipeline_registry.as_ref().is_some_and(|r| r.active_pipeline_name() != "rasterization")
+            && !self.switch_pipeline("rasterization")
+        {
+            return Err("体素场景无法启用光栅化管线".into());
+        }
         unsafe {
             let Some(image_index) = self.begin_frame()? else {
                 return Ok(true);
@@ -3694,7 +3715,14 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         Ok(())
     }
     
-pub fn process_events(&mut self) {
+    pub fn process_events(&mut self) {
+        self.process_player_input();
+    }
+
+    /// Drain window events once. Player actions use press edges even when the
+    /// corresponding release arrived within the same (potentially slow) frame.
+    pub fn process_player_input(&mut self) -> PlayerInputFrame {
+        let mut frame = PlayerInputFrame::default();
         self.glfw.poll_events();
         
         let events: Vec<_> = glfw::flush_messages(&self.event_receiver).collect();
@@ -3712,6 +3740,13 @@ pub fn process_events(&mut self) {
                         _ => MouseButton::Left,
                     };
                     
+                    if action == Action::Press {
+                        match button {
+                            glfw::MouseButtonLeft => frame.left_pressed = true,
+                            glfw::MouseButtonRight => frame.right_pressed = true,
+                            _ => {}
+                        }
+                    }
                     let ui_action = match action {
                         glfw::Action::Press => MouseAction::Press,
                         glfw::Action::Release => MouseAction::Release,
@@ -3742,6 +3777,7 @@ pub fn process_events(&mut self) {
                     self.input_handler.lock().on_mouse_event(&mouse_event, self.frame_count);
                 }
                 WindowEvent::Scroll(dx, dy) => {
+                    frame.scroll += dy as f32;
                     let (x, y) = self.window.get_cursor_pos();
                     let mouse_event = MouseEvent {
                         action: MouseAction::Scroll,
@@ -3780,6 +3816,9 @@ pub fn process_events(&mut self) {
                     // Generic key event handler: dispatch ALL keys with proper modifier state
                     let keycode = convert_glfw_key(key);
                     if keycode != KeyCode::Unknown {
+                        if action == Action::Press {
+                            frame.pressed.push(keycode);
+                        }
                         let key_action = match action_raw {
                             1 => KeyAction::Press,
                             0 => KeyAction::Release,
@@ -3811,12 +3850,20 @@ pub fn process_events(&mut self) {
                 WindowEvent::Close => {
                     self.window.set_should_close(true);
                 }
+                WindowEvent::Focus(false) => {
+                    self.clear_key_state();
+                    frame = PlayerInputFrame::default();
+                    frame.focus_lost = true;
+                }
                 WindowEvent::FramebufferSize(..) => self.needs_resize = true,
                 _ => {}
             }
         }
         
         hezhou_ui::thunk::flush_pending_callbacks();
+        frame.cursor = self.window.get_cursor_pos();
+        frame.focused = self.window.is_focused();
+        frame
     }
     
     pub fn get_frame_count(&self) -> u64 {
@@ -4643,6 +4690,7 @@ pub fn process_events(&mut self) {
             self.device.destroy_image(self.default_texture_image, None);
             self.device.free_memory(self.default_texture_memory, None);
             
+            self.voxels.destroy(&self.device);
             self.device.destroy_buffer(self.game_mesh_buffer, None);
             self.device.free_memory(self.game_mesh_buffer_memory, None);
             

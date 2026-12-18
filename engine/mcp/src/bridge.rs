@@ -239,6 +239,15 @@ pub struct AssetListResult {
 /// - [RustOnly] — 只有纯Rust能实现（不依赖Mono/C#）
 /// - [FfiOnly] — 只有C# FFI能实现（需要Mono运行时+C#封装逻辑）
 pub trait EngineBridge: Send + Sync {
+    /// Commands execute synchronously during the existing editor main-thread poll.
+    fn voxel_command(&self, _command: serde_json::Value) -> Result<serde_json::Value> {
+        anyhow::bail!("Voxel commands need a live scene")
+    }
+
+    fn project_action(&self, _action: crate::ProjectAction) -> Result<ProjectInfo> {
+        anyhow::bail!("This bridge has no editor workspace")
+    }
+
     // ============================================================
     // 读取类操作 — [Both] 纯Rust优先(快、类型安全)
     // ============================================================

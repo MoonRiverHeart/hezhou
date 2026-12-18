@@ -1390,6 +1390,15 @@ impl PlayerBuilder {
             source,
         })?;
 
+        // Native games may have no managed scripts or bundled libraries.
+        // resolve_layout still requires the package directories to exist.
+        for directory in [SCRIPTS_DIR, RUNTIME_DIR] {
+            fs::create_dir(staging_path.join(directory)).map_err(|source| BuildError::Io {
+                context: format!("创建 Player 目录 {directory}"),
+                source,
+            })?;
+        }
+
         // 4) 复制 + 单文件校验 + 权限。
         let mut built_files = Vec::with_capacity(prepared.len());
         for copy in &prepared {

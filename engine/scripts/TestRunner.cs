@@ -928,9 +928,11 @@ namespace Hezhou
         {
             string listJson = UI.TemplateListJson();
             bool listed = listJson.IndexOf("\"empty-3d\"") >= 0
-                && listJson.IndexOf("\"action-sandbox\"") >= 0;
+                && listJson.IndexOf("\"action-sandbox\"") >= 0
+                && listJson.IndexOf("\"third-person\"") >= 0
+                && listJson.IndexOf("\"voxel-sandbox\"") >= 0;
             AssertTrue("Templates", listed,
-                "模板列表包含 empty-3d/action-sandbox (len=" + listJson.Length + ")");
+                "模板列表包含空白、动作、第三人称和体素沙盒 (len=" + listJson.Length + ")");
 
             string root = System.IO.Directory.GetCurrentDirectory();
             string dest = System.IO.Path.Combine(root, "logs", "template_selftest_project");

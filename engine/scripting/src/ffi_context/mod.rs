@@ -404,6 +404,7 @@ pub project_add_entity: ProjectAddEntityFn,
         pub ui_tree_node_set_icon: TreeNodeSetIconFn,
         pub ui_tab_widget_select_content: TabWidgetSelectContentFn,
         pub editor_prepare_pbr_texture: EditorPreparePbrTextureFn,
+        pub voxel_command: VoxelCommandFn,
     }
 
 // 兼容旧示例的线程本地注册。正式编辑器将上下文直接交给拥有它的会话。

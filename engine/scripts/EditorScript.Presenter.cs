@@ -106,7 +106,7 @@ namespace Hezhou
             
             GameState state = _gameScene.GetGameState();
             
-            if (!dragging || !_previewSelected || state == GameState.Paused ||
+            if (_agentPreview || !dragging || !_previewSelected || state == GameState.Paused ||
                 !UI.PreviewPick(_previewWindowId, x, y, out _, out _))
             {
                 _mouseDragging = false;
@@ -119,6 +119,12 @@ namespace Hezhou
             if (!_mouseDragging) { _mouseDragging = true; return; }
             if (state == GameState.Running)
             {
+                if (_voxelActive)
+                {
+                    _voxelYawDelta += dx * 0.0075f;
+                    _voxelPitchDelta -= dy * 0.0075f;
+                    return;
+                }
                 _cameraYaw += dx * 0.01f;
                 _cameraPitch = Math.Max(-1.57f, Math.Min(1.57f, _cameraPitch + dy * 0.01f));
             }
@@ -131,7 +137,7 @@ namespace Hezhou
             GameState state = _gameScene.GetGameState();
             
             // Editing mode: orbit camera zoom
-            if (state == GameState.Editing && _previewSelected)
+            if (!_agentPreview && state == GameState.Editing && _previewSelected)
             {
                 _orbitDistance = Math.Max(0.3f, Math.Min(80f,
                     _orbitDistance * (float)Math.Exp(-0.14f * deltaY)));
@@ -165,6 +171,12 @@ namespace Hezhou
             _ctrlPressed = ctrl;
             _shiftPressed = shift;
             _altPressed = (modifiers & 4) != 0;
+
+            if (_agentPreview)
+            {
+                if (keycode == KEY_ESC && pressed) StopAgentPreview();
+                return;
+            }
 
             if (_deleteConfirmDialogId != 0 && pressed)
             {
@@ -249,9 +261,11 @@ namespace Hezhou
             bool selected = UI.IsPreviewWindowSelected(_previewWindowId);
             GameState currentState = _gameScene != null ? _gameScene.GetGameState() : GameState.Editing;
             
+            if (_voxelActive && currentState == GameState.Running && !ctrl && !IsCommandPaletteOpen &&
+                !_scriptEditorVisible && VoxelKey(keycode, pressed, selected)) return;
             if (pressed && currentState == GameState.Editing && !ctrl && !IsCommandPaletteOpen && !_scriptEditorVisible)
             {
-                if (keycode == KEY_F && _selectedEntityId != 0) { FrameSelection(); return; }
+                if (keycode == KEY_F && (_selectedEntityId != 0 || (_voxelActive && selected))) { FrameSelection(); return; }
                 if (keycode == KEY_G && selected) { ToggleGrid(); return; }
             }
 
@@ -295,7 +309,7 @@ namespace Hezhou
         
         private static void OnGlobalClick(float x, float y)
         {
-            if (_previewWindowId != 0 && UI.IsPreviewWindowSelected(_previewWindowId))
+            if (!_agentPreview && _previewWindowId != 0 && UI.IsPreviewWindowSelected(_previewWindowId))
             {
                 GameState currentState = _gameScene != null ? _gameScene.GetGameState() : GameState.Editing;
                 
@@ -303,6 +317,7 @@ namespace Hezhou
                 {
                     if (!UI.PreviewPick(_previewWindowId, x, y, out _, out _)) return;
                     ulong hitEntity = PickPreview(x, y);
+                    if (hitEntity == 0 && _voxelActive && PickVoxel(x, y)) return;
                     if (hitEntity != 0)
                     {
                         if (_ctrlPressed) ToggleEntitySelection(hitEntity);
@@ -324,16 +339,21 @@ namespace Hezhou
         private static void UpdateInspectorTitle()
         {
             if (_inspectorTitleId == 0) return;
-            string title = "属性检查器";
-            if (_selectedEntityIds.Count > 1)
+            bool voxelPanel = _voxelActive && (_selectedEntityId == 0 || _agentPreview);
+            string title = voxelPanel ? "属性检查器  /  体素" : "属性检查器";
+            bool playing = _playSnapshot != null || _agentPreview;
+            if (_voxelPanel != 0) UI.SetWidgetVisible(_voxelPanel, voxelPanel && !playing);
+            if (_voxelBag != 0) UI.SetWidgetVisible(_voxelBag, voxelPanel && playing);
+            if (_agentPreview) title = "AI 试玩  /  体素";
+            else if (_selectedEntityIds.Count > 1)
                 title = _selectedEntityIds.Count + " 项 · 材质、脚本、操作轴仅主项";
             else if (_gameScene != null && _selectedEntityId != 0)
                 title += "  /  " + UI.SceneGetEntityName(_gameScene.ScenePtr, _selectedEntityId);
             UI.SetText(_inspectorTitleId, title);
-            bool active = _gameScene != null && _selectedEntityId != 0;
+            bool active = !_agentPreview && _gameScene != null && _selectedEntityId != 0;
             foreach (KeyValuePair<ulong, ulong> page in _inspectorPages)
             {
-                UI.SetWidgetVisible(page.Key, !active);
+                UI.SetWidgetVisible(page.Key, !active && (!voxelPanel || page.Key != _voxelPlaceholder));
                 UI.SetWidgetVisible(page.Value, active);
             }
         }
@@ -1379,6 +1399,7 @@ namespace Hezhou
         
         private static void OnRunClick(ulong widgetId)
         {
+            if (_agentPreview) { StopAgentPreview(); return; }
             if (_gameScene == null)
             {
                 Log.Error("Editor", "Scene未创建!");
@@ -1394,6 +1415,7 @@ namespace Hezhou
                     if (_statusItem != null) _statusItem.Text = "无法备份当前场景，已取消运行";
                     return;
                 }
+                if (_voxelActive && !BeginVoxelPreview()) return;
                 _playSnapshot = new HistoryEntry(snapshot, "试玩");
                 _savedCameraX = _cameraX;
                 _savedCameraY = _cameraY;
@@ -1403,6 +1425,17 @@ namespace Hezhou
                 _gameScene.SetGameState(GameState.Running);
                 UI.SetRendererGameState(1);
                 UI.SetPreviewWindowEditMode(_previewWindowId, false);
+                if (_voxelActive)
+                {
+                    UI.SetPreviewWindowSelected(_previewWindowId, true);
+                    _gameScene.ClearSelection();
+                    ClearPropertiesPanel();
+                    UI.TabWidgetSelectContent(_propsTabWidget.Id, _geometryTabContentId);
+                    UI.ScrollViewSetScrollOffset(_geometryTabContentId, 0f);
+                    UI.SetText(_voxelAction, "Q 采集 · E 搭建 · 空格跳跃");
+                    UI.VoxelCommand("{\"op\":\"inspect\"}", out string state);
+                    ApplyVoxelEye(state);
+                }
                 UI.SetText(_runButtonId, "停止");
                 LayoutToolbar();
                 UI.SetText(_pauseButtonId, "暂停");
@@ -1424,6 +1457,11 @@ namespace Hezhou
                 return;
             }
             _playSnapshot = null;
+            if (_voxelActive)
+            {
+                ResetVoxelInput();
+                UpdateInspectorTitle();
+            }
             _gameScene.SetGameState(GameState.Editing);
             UI.SetRendererGameState(0);
             UI.SetPreviewWindowEditMode(_previewWindowId, true);
@@ -2250,6 +2288,7 @@ namespace Hezhou
             if (currentState == GameState.Running)
             {
                 // Running → Paused
+                if (_voxelActive) ResetVoxelInput();
                 _gameScene.SetGameState(GameState.Paused);
                 UI.SetRendererGameState(2);
                 UI.SetText(_pauseButtonId, "继续");
@@ -2277,7 +2316,7 @@ namespace Hezhou
         /// </summary>
         private static void NewScene()
         {
-            if (_gameScene == null || _gameScene.GetGameState() != GameState.Editing) return;
+            if (!CanChangeDocument()) return;
             string old = UI.SceneSnapshotJson(_gameScene.ScenePtr);
             if (string.IsNullOrEmpty(old))
             {
@@ -2322,6 +2361,12 @@ namespace Hezhou
             ulong[] ids = _gameScene.EntityIds();
             for (int i = ids.Length - 1; i >= 0; i--) _gameScene.RemoveEntity(ids[i]);
 
+            if (_voxelActive)
+            {
+                string ignored;
+                UI.VoxelCommand("{\"op\":\"detach\"}", out ignored);
+                RefreshVoxelScene(false);
+            }
             PopulateStarterScene();
             RefreshEntityTree();
 
@@ -2472,6 +2517,48 @@ namespace Hezhou
             _propertiesDirty = true;
         }
 
+        private static bool DestroyScriptInstance(string className, ulong instanceId)
+        {
+            try
+            {
+                Type type;
+                if (!_scriptTypeRegistry.TryGetValue(className, out type) || type == null)
+                {
+                    Log.Warn("Editor", "无法清理未注册脚本实例: " + className + ", id=" + instanceId);
+                    return false;
+                }
+                var destroy = type.GetMethod("DestroyInstance",
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+                    null, new[] { typeof(IntPtr) }, null);
+                if (destroy == null) throw new MissingMethodException(className, "DestroyInstance");
+                destroy.Invoke(null, new object[] { new IntPtr((long)instanceId) });
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Editor", "清理脚本实例失败: " + className + ", id=" + instanceId + ", " + ex.Message);
+                return false;
+            }
+        }
+
+        // MCP 已替换本机场景，只消费切换前存下的实例，不能再按旧实体 ID 寻址。
+        private static void ReleaseRetiredScriptInstances()
+        {
+            string json;
+            var released = new HashSet<Tuple<string, ulong>>();
+            while (UI.VoxelCommand("{\"op\":\"take_retired_instance\"}", out json))
+            {
+                foreach (var row in RegistryRow.Read("{\"rows\":[" + json + "]}", "rows"))
+                {
+                    string name = row.Get("class_name");
+                    ulong id;
+                    if (ulong.TryParse(row.Get("instance_id"), out id) && id != 0 &&
+                        released.Add(Tuple.Create(name, id)))
+                        DestroyScriptInstance(name, id);
+                }
+            }
+        }
+
         private static void ReleaseScriptInstances(ulong[] entities)
         {
             int destroyed = 0;
@@ -2487,36 +2574,12 @@ namespace Hezhou
                     if (instanceId == 0) continue;
 
                     var info = _gameScene.GetScriptBindingInfo(eid, b);
-                    Type scriptType;
-                    if (!_scriptTypeRegistry.TryGetValue(info.ClassName, out scriptType) || scriptType == null)
+                    if (DestroyScriptInstance(info.ClassName, instanceId))
                     {
-                        failed++;
-                        Log.Warn("Editor", "无法清理未注册脚本实例: " + info.ClassName + ", entityId=" + eid);
-                        continue;
-                    }
-
-                    try
-                    {
-                        MethodInfo destroyMethod = scriptType.GetMethod("DestroyInstance",
-                            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                        if (destroyMethod != null)
-                        {
-                            destroyMethod.Invoke(null, new object[] { new IntPtr((long)instanceId) });
-                            destroyed++;
-                        }
-                        else
-                        {
-                            failed++;
-                        }
-
-                        // 让旧 Scene 中的绑定不再指向已销毁实例。
+                        destroyed++;
                         UI.SceneSetScriptBindingInstanceId(_gameScene.ScenePtr, eid, (ulong)b, 0);
                     }
-                    catch (Exception ex)
-                    {
-                        failed++;
-                        Log.Error("Editor", "清理脚本实例失败: " + info.ClassName + ", id=" + instanceId + ", " + ex.Message);
-                    }
+                    else failed++;
                 }
             }
 
@@ -2558,6 +2621,8 @@ namespace Hezhou
             _propertiesDirty = true;
             _lastScriptBindingCount = -1;
             ClearPropertiesPanel();
+
+            RefreshVoxelScene(reloadProject);
 
             // 按 parent/children 递归重建，保留父子层级。
             RefreshEntityTree();
@@ -2605,7 +2670,7 @@ namespace Hezhou
 
         private static void MoveHistory(List<HistoryEntry> from, List<HistoryEntry> to, string action)
         {
-            if (_gameScene == null || _playSnapshot != null || _isRestoringSnapshot) return;
+            if (_gameScene == null || _playSnapshot != null || _agentPreview || _isRestoringSnapshot) return;
             if (from.Count == 0)
             {
                 if (_statusItem != null) _statusItem.Text = "没有可" + action + "的操作";

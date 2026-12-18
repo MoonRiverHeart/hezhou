@@ -11,9 +11,8 @@
 //! - **蒙皮 pipeline**（[`SkinnedPipelineState`]：`skinning.vert` + `rotation.frag`，
 //!   stride 64 + location 3/4，joint palette set0 binding1，palette 可上传）
 //!
-//! **Legacy 零回归**：本模块只由 `UIVulkanRenderer` 在
-//! `RenderSettings::shading == ShadingModel::Pbr` 时创建/录制；默认设置仍是
-//! Blinn-Phong legacy 路径，不会触碰本模块任何资源。
+//! 普通场景由着色模型选择 PBR 或传统光栅路径。包含体素世界的场景使用
+//! PBR 的专用材质管线，首次使用时才创建。
 //!
 //! 不透明材质和蒙皮写入深度后再混合半透明网格。透明队列以实体原点
 //! 的相机空间深度稳定排序。对于交叉曲面，这仍然是按实体排序的近似。
@@ -285,6 +284,7 @@ pub struct PbrForwardPass {
     shadow: Option<ShadowTarget>,
 
     pbr_pipeline: vk::Pipeline,
+    voxel_pipeline: vk::Pipeline,
     blended_pipeline: vk::Pipeline,
     view_z: Mutex<[f32; 4]>,
     pbr_layout: vk::PipelineLayout,
@@ -579,34 +579,12 @@ impl PbrForwardPass {
             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
             &[pbr_set0_layout, pbr_set1_layout],
         )?;
-        // 两条管线共用着色器和布局，只改变深度写入与混合状态。
-        let create_surface_pipeline = |blend: bool| {
-            create_pipeline(
-                &device,
-                hdr_render_pass,
-                pbr_layout,
-                PipelineShaders {
-                    vert: include_bytes!("../../shaders/pbr.vert.spv"),
-                    frag: include_bytes!("../../shaders/pbr.frag.spv"),
-                },
-                &PipelineOptions {
-                    vertex_stride: 32,
-                    vertex_attributes: &[
-                        (0, vk::Format::R32G32B32_SFLOAT, 0),
-                        (1, vk::Format::R32G32B32_SFLOAT, 12),
-                        (2, vk::Format::R32G32_SFLOAT, 24),
-                    ],
-                    depth_test: true,
-                    depth_write: !blend,
-                    depth_compare: vk::CompareOp::LESS,
-                    color_attachment: true,
-                    alpha_blend: blend,
-                    cull_mode: vk::CullModeFlags::NONE,
-                },
-            )
-        };
-        let pbr_pipeline = create_surface_pipeline(false)?;
-        let blended_pipeline = create_surface_pipeline(true)?;
+        let pbr_pipeline = create_surface_pipeline(
+            &device, hdr_render_pass, pbr_layout, Surface::Opaque,
+        )?;
+        let blended_pipeline = create_surface_pipeline(
+            &device, hdr_render_pass, pbr_layout, Surface::Blend,
+        )?;
 
         // === 9.1 天空盒 pipeline（复用 sky.vert/frag，HDR 目标，全屏三角形） ===
         let sky_layout = create_pipeline_layout(
@@ -928,6 +906,7 @@ impl PbrForwardPass {
             bloom,
             shadow,
             pbr_pipeline,
+            voxel_pipeline: vk::Pipeline::null(),
             blended_pipeline,
             view_z: Mutex::new([0., 0., 1., 0.]),
             pbr_layout,
@@ -1068,16 +1047,16 @@ impl PbrForwardPass {
         index_buffer: vk::Buffer,
         draws: &[MeshDraw],
     ) {
-        self.record_shadow_meshes(cmd, frame, vertex_buffer, index_buffer, draws.iter());
+        self.record_shadow_meshes(
+            cmd, frame, draws.iter().map(|draw| (vertex_buffer, index_buffer, draw)),
+        );
     }
 
     pub(crate) unsafe fn record_shadow_meshes<'a>(
         &self,
         cmd: vk::CommandBuffer,
         frame: &ShadowFrameData,
-        vertex_buffer: vk::Buffer,
-        index_buffer: vk::Buffer,
-        draws: impl Iterator<Item = &'a MeshDraw> + Clone,
+        draws: impl Iterator<Item = (vk::Buffer, vk::Buffer, &'a MeshDraw)> + Clone,
     ) {
         let Some(shadow) = &self.shadow else {
             return;
@@ -1106,9 +1085,12 @@ impl PbrForwardPass {
                 vk::PipelineBindPoint::GRAPHICS,
                 shadow.pipeline,
             );
-            self.device
-                .cmd_bind_vertex_buffers(cmd, 0, &[vertex_buffer], &[0]);
-            for draw in draws.clone() {
+            let mut bound = vk::Buffer::null();
+            for (vertex_buffer, index_buffer, draw) in draws.clone() {
+                if bound != vertex_buffer {
+                    self.device.cmd_bind_vertex_buffers(cmd, 0, &[vertex_buffer], &[0]);
+                    bound = vertex_buffer;
+                }
                 let push = ShadowPushConstant {
                     light_view_proj: frame.light_view_proj[cascade as usize],
                     model: draw.model,
@@ -1309,6 +1291,46 @@ impl PbrForwardPass {
         }
         self.record_opaque(cmd, vertex_buffer, index_buffer, &queue);
         self.record_blended(cmd, vertex_buffer, index_buffer, &mut queue);
+    }
+
+    pub(crate) unsafe fn ensure_voxel_pipeline(&mut self) -> Result<(), String> {
+        if self.voxel_pipeline == vk::Pipeline::null() {
+            self.voxel_pipeline = create_surface_pipeline(
+                &self.device, self.hdr.render_pass, self.pbr_layout, Surface::Voxel,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Voxel geometry uses one combined vertex/index buffer per chunk. All
+    /// blocks share the pipeline, descriptors and camera target for this frame.
+    pub(crate) unsafe fn record_voxels<'a>(
+        &self,
+        cmd: vk::CommandBuffer,
+        target: Option<[i32; 3]>,
+        chunks: impl Iterator<Item = (vk::Buffer, &'a MeshDraw)>,
+    ) {
+        let push = PbrPushConstant {
+            model: hezhou_core::Mat4::identity().data,
+            // Voxel albedo comes from the per-face material id. The shared
+            // base_color slot instead supplies the optional aimed cell.
+            base_color: target.map_or([0.; 4], |[x,y,z]| [x as f32, y as f32, z as f32, 1.]),
+            material_params: [0., 0.9, 0., 1.],
+            emissive: [0.; 4],
+        };
+        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.voxel_pipeline);
+        self.device.cmd_bind_descriptor_sets(
+            cmd, vk::PipelineBindPoint::GRAPHICS, self.pbr_layout, 0,
+            &[self.pbr_set0, self.pbr_set1], &[],
+        );
+        self.device.cmd_push_constants(
+            cmd, self.pbr_layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            0, cast_slice(&[push]),
+        );
+        for (buffer, mesh) in chunks {
+            self.device.cmd_bind_vertex_buffers(cmd, 0, &[buffer], &[0]);
+            self.draw_mesh(cmd, buffer, mesh);
+        }
     }
 
     pub(crate) unsafe fn record_opaque(
@@ -1606,6 +1628,7 @@ impl PbrForwardPass {
         let device = self.device.clone();
         let pipelines = [
             self.pbr_pipeline,
+            self.voxel_pipeline,
             self.blended_pipeline,
             self.tonemap_pipeline,
             self.sky_pipeline,
@@ -3041,12 +3064,70 @@ struct PipelineOptions<'a> {
     cull_mode: vk::CullModeFlags,
 }
 
+enum Surface {
+    Opaque,
+    Blend,
+    Voxel,
+}
+
+// Specialize the same PBR material shader. Non-voxel scenes pay no pipeline
+// creation cost and the compiler can eliminate the entire voxel branch.
+unsafe fn create_surface_pipeline(
+    device: &ash::Device,
+    render_pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    surface: Surface,
+) -> Result<vk::Pipeline, String> {
+    let blend = matches!(surface, Surface::Blend);
+    let voxel = matches!(surface, Surface::Voxel);
+    let entries = [vk::SpecializationMapEntry { constant_id: 0, offset: 0, size: 4 }];
+    let enabled = vk::TRUE.to_ne_bytes();
+    let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&enabled);
+    create_specialized_pipeline(
+        device,
+        render_pass,
+        layout,
+        PipelineShaders {
+            vert: include_bytes!("../../shaders/pbr.vert.spv"),
+            frag: include_bytes!("../../shaders/pbr.frag.spv"),
+        },
+        &PipelineOptions {
+            vertex_stride: 32,
+            vertex_attributes: &[
+                (0, vk::Format::R32G32B32_SFLOAT, 0),
+                (1, vk::Format::R32G32B32_SFLOAT, 12),
+                (2, vk::Format::R32G32_SFLOAT, 24),
+            ],
+            depth_test: true,
+            depth_write: !blend,
+            depth_compare: vk::CompareOp::LESS,
+            color_attachment: true,
+            alpha_blend: blend,
+            // Voxel quads are CCW when viewed from outside. Our projection
+            // flips Y and the shared pipeline uses CLOCKWISE as the front.
+            cull_mode: if voxel { vk::CullModeFlags::FRONT } else { vk::CullModeFlags::NONE },
+        },
+        voxel.then_some(&spec),
+    )
+}
+
 unsafe fn create_pipeline(
     device: &ash::Device,
     render_pass: vk::RenderPass,
     layout: vk::PipelineLayout,
     shaders: PipelineShaders<'_>,
     options: &PipelineOptions<'_>,
+) -> Result<vk::Pipeline, String> {
+    create_specialized_pipeline(device, render_pass, layout, shaders, options, None)
+}
+
+unsafe fn create_specialized_pipeline(
+    device: &ash::Device,
+    render_pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    shaders: PipelineShaders<'_>,
+    options: &PipelineOptions<'_>,
+    fragment_constants: Option<&vk::SpecializationInfo<'_>>,
 ) -> Result<vk::Pipeline, String> {
     let vert_module = create_shader_module(device, shaders.vert)?;
     let frag_module = create_shader_module(device, shaders.frag)?;
@@ -3060,6 +3141,7 @@ unsafe fn create_pipeline(
         vk::PipelineShaderStageCreateInfo {
             stage: vk::ShaderStageFlags::FRAGMENT,
             module: frag_module,
+            p_specialization_info: fragment_constants.map_or(std::ptr::null(), |info| info),
             p_name: b"main\0".as_ptr() as *const i8,
             ..Default::default()
         },

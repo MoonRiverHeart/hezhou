@@ -26,6 +26,14 @@
 pub mod bridge;
 pub mod server;
 pub mod transport;
+mod voxel;
+mod workspace;
+#[cfg(any(feature = "rust-bridge", feature = "ffi-bridge"))]
+pub use workspace::{build_allowed, set_project_validator};
+
+pub use workspace::{
+    finish_build, set_project_switch_guard, set_template_factory, take_camera, take_build_request, take_project_refresh, take_retired_instance, take_scene_refresh, take_voxel_refresh, ProjectAction,
+};
 
 #[cfg(feature = "rust-bridge")]
 pub mod rust_bridge;

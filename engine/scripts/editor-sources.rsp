@@ -20,6 +20,7 @@ EditorScript.Dock.cs
 EditorScript.CommandPalette.cs
 EditorScript.Gizmo.cs
 EditorScript.Viewport.cs
+EditorScript.Voxel.cs
 EditorScript.FloatingPanel.cs
 EditorScript.TextureThumb.cs
 EditorScript.Assets.cs

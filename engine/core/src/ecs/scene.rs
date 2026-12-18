@@ -33,6 +33,7 @@ impl Default for ScriptBinding {
 
 pub struct Scene {
     pub world: World,
+    voxel: Option<hezhou_voxel::Sandbox>,
     /// 已加载的 CPU 网格与场景同寿命，渲染和拾取持有同一份顶点与索引。
     pub(super) meshes: parking_lot::RwLock<HashMap<String, super::picking::RegisteredMesh>>,
     pub state: GameState,
@@ -51,6 +52,7 @@ impl Scene {
         world.add_system(Box::new(crate::ecs::components::AnimationSystem));
         Self {
             world,
+            voxel: None,
             meshes: parking_lot::RwLock::default(),
             state: GameState::Editing,
             selected_entities: Vec::new(),
@@ -60,6 +62,42 @@ impl Scene {
             root_entities: Vec::new(),
             entity_names: HashMap::new(),
         }
+    }
+
+    /// Scene-level voxel storage. Individual cells are never ECS entities.
+    pub fn voxel(&self) -> Option<&hezhou_voxel::Sandbox> {
+        self.voxel.as_ref()
+    }
+
+    pub fn voxel_mut(&mut self) -> Option<&mut hezhou_voxel::Sandbox> {
+        self.voxel.as_mut()
+    }
+
+    pub fn voxel_world(&self) -> Option<&hezhou_voxel::World> {
+        self.voxel().map(|v| &v.world)
+    }
+
+    pub fn set_voxel(&mut self, voxel: Option<hezhou_voxel::Sandbox>) {
+        self.voxel = voxel;
+    }
+
+    pub fn voxel_command(&mut self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        if request["op"] == "create" {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Create {
+                op: String,
+                seed: u32,
+            }
+            let Create { op, seed } = serde_json::from_value(request).map_err(|e| e.to_string())?;
+            debug_assert_eq!(op, "create");
+            if self.voxel.is_some() {
+                return Err("场景已有体素世界，无法覆盖".into());
+            }
+            self.set_voxel(Some(hezhou_voxel::Sandbox::new(seed)));
+            return self.voxel_command(serde_json::json!({"op":"inspect"}));
+        }
+        self.voxel_mut().ok_or("当前场景没有体素世界")?.command(request)
     }
 
     /// 将系统引起的结构变化投影到场景元数据。场景方法与 update 会自动调用。
@@ -93,6 +131,7 @@ impl Scene {
                     self.entity_names.remove(&entity.id);
                 }
                 WorldChange::Cleared => {
+                    self.voxel = None;
                     self.selected_entities.clear();
                     self.entity_scripts.clear();
                     self.entity_bindings.clear();

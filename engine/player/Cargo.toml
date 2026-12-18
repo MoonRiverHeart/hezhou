@@ -33,6 +33,9 @@ hezhou-physics = { path = "../physics" }
 #   Player 不重复初始化 GLFW，避免两个 GLFW 实例冲突）。
 hezhou-rhi-vulkan = { path = "../rhi-vulkan", optional = true }
 hezhou-platform = { path = "../platform", optional = true }
+hezhou-voxel = { path = "../voxel", optional = true }
+hezhou-ui = { path = "../ui", optional = true }
+tempfile = { version = "3", optional = true }
 
 # 可选：C# 游戏逻辑入口（feature = mono-host，依赖 Mono JIT）。
 # 使用 hezhou-scripting 的 Mono ScriptManager 加载包内 scripts/*.dll 并调用
@@ -41,7 +44,7 @@ hezhou-scripting = { path = "../scripting", default-features = false, features =
 
 [features]
 default = []
-window-host = ["dep:hezhou-rhi-vulkan", "dep:hezhou-platform"]
+window-host = ["dep:hezhou-rhi-vulkan", "dep:hezhou-platform", "dep:hezhou-voxel", "dep:hezhou-ui", "dep:tempfile"]
 # mono-host 依赖窗口 host（C# Update 在渲染帧循环中驱动）。
 mono-host = ["window-host", "dep:hezhou-scripting"]
 # 可选真实音频输出后端（默认 null backend，CI/无声卡安全）。

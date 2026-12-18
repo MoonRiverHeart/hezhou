@@ -770,3 +770,63 @@ pub extern "C" fn scene_get_child_id_editor(scene: *mut std::ffi::c_void, parent
         index,
     )
 }
+/// Shared editor command entry point. Request and response are NUL-terminated UTF-8.
+/// The managed client supplies a 4 KiB reply buffer for single-cell operations.
+///
+/// # Safety
+/// request must point to a valid C string and response must be writable for capacity bytes.
+pub unsafe extern "C" fn voxel_command(
+    request: *const std::ffi::c_char,
+    response: *mut std::ffi::c_char,
+    capacity: i32,
+) -> i32 {
+    use serde_json::{json, Value};
+    if response.is_null() || capacity < 1 {
+        return -1;
+    }
+    unsafe { *response = 0 };
+    if request.is_null() || capacity < 4096 {
+        return -1;
+    }
+    let run = || -> Result<Value, String> {
+        let bytes = unsafe { std::ffi::CStr::from_ptr(request) }.to_bytes();
+        if bytes.len() > 512 * 1024 {
+            return Err("请求过长".into());
+        }
+        let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        #[cfg(feature = "mcp")]
+        if value["op"] == "take_retired_instance" {
+            let (class_name, instance_id) = hezhou_mcp::take_retired_instance()
+                .ok_or("没有待清理的实例")?;
+            return Ok(json!({"class_name":class_name,"instance_id":instance_id}));
+        }
+        #[cfg(feature = "mcp")]
+        if value["op"] == "take_camera" {
+            let [yaw, pitch, distance, x, y, z] = super::mcp_init::take_camera()
+                .ok_or("没有待处理的相机请求")?;
+            return Ok(json!({"yaw":yaw,"pitch":pitch,"distance":distance,"x":x,"y":y,"z":z}));
+        }
+        SCENES.with_borrow_mut(|scenes| {
+            let scene = scenes.last_mut().ok_or("场景尚未初始化")?;
+            if value["op"] == "detach" {
+                scene.set_voxel(None);
+                return Ok(json!({"detached":true}));
+            }
+            scene.voxel_command(value)
+        })
+    };
+    let result = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("体素操作已中断".into()));
+    let (mut status, mut text) = match result {
+        Ok(value) => (0, value.to_string()),
+        Err(error) => (-1, json!({"error":error}).to_string()),
+    };
+    if text.len() >= capacity as usize {
+        status = -1;
+        text = json!({"error":"结果过长，请缩小查询区域"}).to_string();
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), response.cast(), text.len());
+        *response.add(text.len()) = 0;
+    }
+    status
+}

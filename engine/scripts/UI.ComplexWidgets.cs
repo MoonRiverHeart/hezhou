@@ -69,12 +69,15 @@ namespace Hezhou
             }
             // 用\0分隔拼接，手动分配内存传递IntPtr（Mono marshalling会截断嵌入\0的string）
             string joined = string.Join("\0", options) + "\0";
-            byte[] bytes = System.Text.Encoding.ASCII.GetBytes(joined);
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(joined);
             IntPtr buffer = Marshal.AllocHGlobal(bytes.Length);
-            Marshal.Copy(bytes, 0, buffer, bytes.Length);
-            var func = Marshal.GetDelegateForFunctionPointer<DropdownSetOptionsDelegate>(_ffi.ui_dropdown_set_options);
-            func(_widgetTree, widgetId, buffer, (ulong)options.Length);
-            Marshal.FreeHGlobal(buffer);
+            try
+            {
+                Marshal.Copy(bytes, 0, buffer, bytes.Length);
+                var func = Marshal.GetDelegateForFunctionPointer<DropdownSetOptionsDelegate>(_ffi.ui_dropdown_set_options);
+                func(_widgetTree, widgetId, buffer, (ulong)options.Length);
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
         }
         
         public static void DropdownSetSelected(ulong widgetId, ulong index)

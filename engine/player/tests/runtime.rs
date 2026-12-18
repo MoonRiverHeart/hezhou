@@ -137,3 +137,23 @@ fn invalid_start_scene_blocks_validation_and_run() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("启动场景无效"));
     }
 }
+
+#[test]
+fn explicit_log_dir_collects_player_and_failure_diagnostics() {
+    let temp = TempDir::new("host-diagnostics");
+    let root = write_player_package(&temp, TargetPlatform::host());
+    let logs = temp.join("agent logs");
+    let output = run_player(&[
+        arg("--host"),
+        arg("absent-host"),
+        arg("--manifest"),
+        root.join("manifest.json").display().to_string(),
+        arg("--log-dir"),
+        logs.display().to_string(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    for name in ["startup-error.log", "player.log"] {
+        let log = std::fs::read_to_string(logs.join(name)).unwrap();
+        assert!(log.contains("absent-host"), "{log}");
+    }
+}

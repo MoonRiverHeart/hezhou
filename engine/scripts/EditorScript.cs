@@ -160,6 +160,7 @@ namespace Hezhou
                 ShowWelcome();
 
             ApplyQualityPreset(_qualityPreset);
+            RefreshVoxelScene(true);
             UpdateStatusBar();
         }
 
@@ -254,8 +255,9 @@ namespace Hezhou
                     // === 场景更新: 基于GameState，不依赖_previewSelected ===
                     if (_gameScene != null && _gameScene.GetGameState() == GameState.Running)
                     {
-                        // 相机控制: 仅在previewSelected时响应方向键
-                        if (_previewSelected)
+                        // 体素试玩使用与 Player、MCP 相同的固定步长角色控制。
+                        if (_voxelActive) TickVoxelPreview(deltaTime);
+                        else if (_previewSelected)
                         {
                             float speed = 2f * (deltaTime / 1000f);
                             
@@ -379,9 +381,10 @@ namespace Hezhou
                             }
                         }
 
-                        ApplyOrbitCamera();
+                        if (!_agentPreview) ApplyOrbitCamera();
                     }
-                    
+
+                    UpdateVoxelMarker();
                     UpdateGizmoLayout();
 
                     // === 状态栏实时信息 ===
@@ -894,13 +897,13 @@ namespace Hezhou
             RunPlayerExport(true);
         }
 
-        private static void RunPlayerExport(bool realBuild)
+        private static int RunPlayerExport(bool realBuild)
         {
-            if (!CanChangeDocument()) return;
+            if (!CanChangeDocument()) return -1;
             _lastPlayerExportSummary = "";
-            if (!Project.IsLoaded()) { _statusItem.Text = "请先创建或打开项目"; return; }
-            if (!CanLeaveScript()) return;
-            if (realBuild && !SaveCurrentProject()) return;
+            if (!Project.IsLoaded()) { _statusItem.Text = "请先创建或打开项目"; return -1; }
+            if (!CanLeaveScript()) return -1;
+            if (realBuild && !SaveCurrentProject()) return -1;
             // 输出目录留空：Rust 侧优先使用 Build Settings，默认 exports/<product>/<platform>。
             string json = BuildPlayerExportRequestJson();
             int rc = realBuild ? UI.PlayerExportBuild(json) : UI.PlayerExportDryRun(json);
@@ -916,7 +919,10 @@ namespace Hezhou
                 Log.Warn("Player", action + " 失败: " + _lastPlayerExportSummary);
                 if (_statusItem != null) _statusItem.Text = action + " 失败（详见 Console）";
             }
+            return rc;
         }
+
+        public static int BuildForAgent() { return RunPlayerExport(true); }
 
         private static string EscapeJsonPath(string value)
         {
@@ -2396,6 +2402,7 @@ namespace Hezhou
 
             CreateEditorLayout();
             ApplyDockLayout();
+            RefreshVoxelScene(false);
             OnResize(_screenWidth, _screenHeight);
             if (_propsTabWidget != null) _propsTabWidget.SetActive(savedPropertyTab);
             if (buffer != null && _scriptTextEditId != 0)
