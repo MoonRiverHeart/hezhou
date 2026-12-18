@@ -400,10 +400,13 @@ fn actual_window_host_calls_csharp_assets_and_audio() {
     let log_dir = temp.join("logs");
     let mono_log = temp.join("mono-assets-audio.log");
 
+    // test.wav lasts one second. Three frames (at most 250 ms each) keep
+    // it playing until Shutdown, even with a slow software Vulkan renderer.
+    // Natural completion is covered by the mixer tests with a controlled clock.
     let result = run_window_host_with_env(
         &package,
         &stem,
-        "10",
+        "3",
         &log_dir,
         &[("HEZHOU_PLAYER_MONO_LOG", mono_log.to_str().unwrap())],
     );
@@ -426,7 +429,11 @@ fn actual_window_host_calls_csharp_assets_and_audio() {
         "日志：{log}"
     );
     assert!(log.contains("音频统计：音频：backend=null"), "日志：{log}");
-    assert!(log.contains("窗口 host 结束：10 帧"), "日志：{log}");
+    assert!(log.contains("窗口 host 结束：3 帧"), "日志：{log}");
+    assert!(
+        log.contains("Update 3 次，Shutdown 1 次，错误 0 次"),
+        "日志：{log}"
+    );
 
     let csharp_log = std::fs::read_to_string(&mono_log).expect("读取 C# 调用日志");
     assert!(csharp_log.contains("Assets: count=8 ["), "C# 日志：{csharp_log}");
