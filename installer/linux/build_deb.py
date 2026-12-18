@@ -149,11 +149,14 @@ def main():
         # Mono native runtime libraries (best effort; glibc/driver libs stay system)
         for libdir in (mono_root / "lib" / "x86_64-linux-gnu", mono_root / "lib64", mono_root / "lib"):
             if libdir.exists():
-                for so in libdir.glob("libmono*.so*"):
-                    if so.is_file():
-                        shutil.copy2(so, rl / so.name)
+                for pattern in ("libmono*.so*", "libMonoPosixHelper.so*"):
+                    for so in libdir.glob(pattern):
+                        if so.is_file():
+                            shutil.copy2(so, rl / so.name)
         mcs_exe = mono_root / "lib" / "mono" / "4.5" / "mcs.exe"
-        if not mcs_exe.is_file() or not (runtime / "lib/mono/4.5/mscorlib.dll").is_file() or not any(rl.glob("libmonosgen-2.0.so*")):
+        required = [mcs_exe, runtime / "lib/mono/4.5/mscorlib.dll",
+                    runtime / "etc/mono/config", rl / "libmono-native.so"]
+        if not all(path.is_file() for path in required) or not any(rl.glob("libmonosgen-2.0.so*")):
             raise SystemExit("Incomplete Mono SDK. Install mono-devel and libmono-2.0-dev or pass --no-bundle-mono")
         mcs = rb / "mcs"
         mcs.write_text(

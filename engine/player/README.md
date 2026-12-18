@@ -364,7 +364,7 @@ cargo run -p hezhou-player --bin hezhou-player-build -- \
 | Windows 非法字符 | `: < > " \| ? *`、控制字符、`.`/空格结尾、保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）全部拒绝 |
 | 可执行权限 | Linux 真实构建按计划 chmod：exe=0o755、数据文件=0o644；打包 tar.gz 时保留 |
 | 构建平台 | 真实构建只允许当前平台；`plan_for`/`plan_both_targets` 仍可预览双平台清单 |
-| Linux 动态库查找 | 链接期 `-Wl,-rpath,$ORIGIN/runtime`（CI 注入）；运行时把 `runtime/` 追加到 `LD_LIBRARY_PATH`（仅影响 `dlopen`） |
+| Linux 动态库查找 | Cargo 为 Player 写入 `$ORIGIN/runtime/mono/lib` 和 `$ORIGIN/runtime`，原生 Mono 库可随可执行文件一起迁移 |
 | Windows DLL 查找 | 运行时把 `runtime/` 前置到 `PATH`；exe 同目录优先 |
 | 字体 | 必须随包（legacy 相对 `assets/fonts/...`；真实 cook 为对应 `output`），构建期检查存在，运行期检查可读 |
 | 日志目录 | 安装/解压目录可能只读 → 优先用户数据目录，其次包内 `logs/` 兜底 |
@@ -1033,7 +1033,7 @@ cook_manifest（scene + font）与 scripts/runtime 占位，用于 task-59 第�
   由 Player 渲染初始化读取；构建器不做画质决策；
 - 着色器 `.spv` 当前手工编译入库；Player 包需要把 Player 用到的 `.spv` 作为
   `runtime/` 或 `assets/` 条目纳入清单（后续定 shader pack 格式）；
-- Linux 需要 `$ORIGIN/runtime` rpath（见第 5 节），由 CI 链接参数注入。
+- 自定义 Linux 可执行文件也要提供第 5 节列出的动态库路径。
 
 ### gameplay / scripting
 
@@ -1069,8 +1069,7 @@ cook_manifest（scene + font）与 scripts/runtime 占位，用于 task-59 第�
 3. dry-run 审查（可选）：`hezhou-player-build --config ... --cook <cook_out>/cook_manifest.json --plan-out dist/player-plan`；
 4. 真实构建：
    `hezhou-player-build --config ... --cook <cook_out>/cook_manifest.json --scripts-dir ... --runtime-dir ... --exe target/release/hezhou-player[.exe] --build-out dist/player`
-   （真实 cook 清单不需要 `--assets-dir`）Linux 链接时注入
-   `RUSTFLAGS="-C link-arg=-Wl,-rpath,$ORIGIN/runtime"`；
+   （真实 cook 清单不需要 `--assets-dir`）
 5. 打包：Windows `zip` / Linux `tar.gz`，tar 需保留 staging 时写入的 `unix_mode`
    （exe 0755，数据 0644，可用 `tar --mode` 或 `chmod` 后打包）；
 6. 冒烟：运行 `<dist>/player/<target>/<exe> --validate --manifest ... --log-dir <tmp>`，
@@ -1148,14 +1147,14 @@ cook_manifest（scene + font）与 scripts/runtime 占位，用于 task-59 第�
 - [ ] WindowPlayerHost 的显式 cleanup（上游修复后）；Esc 退出接线（当前用固定帧数/
   窗口关闭）；
 - [ ] 上游修复 `UIVulkanRenderer::cleanup()` 堆损坏后恢复窗口 host 显式清理；
-- [ ] `window-host` / `mono-host` release 构建与 CI（编译冒烟；真实开窗需显示环境，
-  本地/自托管；mono-host job 需安装 Mono/mcs）；
+- [x] Linux CI 在 Xvfb 下验证 Release Mono 脚本、窗口与 Vulkan 成像。
 - [x] 内置 Mono 运行时启动准备（`runtime/mono` 检测；Windows PATH/MONO_PATH、
   Linux LD_LIBRARY_PATH/MONO_PATH 前置；无 runtime no-op、幂等；启动/window host
   加载 C# 前调用；临时目录/平台环境名测试）；
-- [ ] mono-host 包内 Mono 运行时实际打包/发布（把 Mono 目录放入 `runtime/mono`，
-  CI/安装包体积与许可评估）；
-- [ ] Linux rpath 链接参数固化到构建脚本/CI（需要在 Linux job 注入 `RUSTFLAGS`）；
+- [x] mono-host 随包携带 Mono 运行时（放入 `runtime/mono`，
+  Linux 包含 `etc/mono/config` 和 `lib/libmono-native.so`，发布时验证 30 帧 C# 更新）。
+- [ ] 评估安装包体积和再发布许可。
+- [x] Linux Player 在 `build.rs` 中固化随包动态库查找路径。
 - [ ] 跨平台构建（在 Windows 上产出 Linux 包）——不计划支持，由 CI 双平台分别执行；
 - [ ] 资产 pack/压缩格式（当前按 loose files 计划）；
 - [ ] shader 资源打包规则；

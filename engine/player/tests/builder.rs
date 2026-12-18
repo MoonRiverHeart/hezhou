@@ -272,3 +272,64 @@ fn cook_manifest_json_roundtrip_and_unknown_fields_tolerated() {
     assert_eq!(cook.assets[0].kind, "scene");
     assert_eq!(cook.assets[0].size_bytes, Some(42));
 }
+
+#[cfg(unix)]
+#[test]
+fn runtime_file_links_are_packaged_as_files_and_directory_links_are_skipped() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("runtime-file-links");
+    let root = temp.mkdir("runtime");
+    let bytes = b"sample Mono shared library contents";
+    temp.write("runtime/mono/lib/libmonosgen-2.0.so.1.0.0", bytes);
+    let lib = root.join("mono/lib");
+    symlink("libmonosgen-2.0.so.1.0.0", lib.join("libmonosgen-2.0.so.1")).unwrap();
+    symlink("libmonosgen-2.0.so.1", lib.join("libmono-2.0.so")).unwrap();
+    symlink("..", lib.join("cycle")).unwrap();
+
+    let mut input = sample_input(&temp, TargetPlatform::host());
+    input.runtime = RuntimePayload::from_dir(&root).unwrap();
+    assert_eq!(input.runtime.files.len(), 3);
+    let package = temp.join("package");
+    let result = PlayerBuilder::new(input)
+        .build(
+            TargetPlatform::host(),
+            &common::sample_build_sources(&temp),
+            &package,
+        )
+        .expect("应按实际内容打包 Mono 动态库和别名");
+    for name in [
+        "libmonosgen-2.0.so.1.0.0",
+        "libmonosgen-2.0.so.1",
+        "libmono-2.0.so",
+    ] {
+        let relative = format!("runtime/mono/lib/{name}");
+        let output = package.join(&relative);
+        assert!(output.symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read(output).unwrap(), bytes);
+        assert_eq!(
+            result.file(&relative).unwrap().size_bytes,
+            bytes.len() as u64
+        );
+    }
+    assert!(!package.join("runtime/mono/lib/cycle").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_runtime_links_report_the_source_path() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("runtime-broken-link");
+    let root = temp.mkdir("runtime");
+    let link = root.join("System.dll");
+    symlink("missing.dll", &link).unwrap();
+    let error = RuntimePayload::from_dir(&root).unwrap_err();
+    assert!(
+        error.to_string().contains(link.to_str().unwrap()),
+        "{error}"
+    );
+    assert!(
+        matches!(error, BuildError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+    );
+}

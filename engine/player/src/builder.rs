@@ -196,8 +196,12 @@ fn walk_runtime_dir(
             context: format!("读取运行时目录 {}", dir.display()),
             source,
         })?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .collect();
+        .map(|entry| entry.map(|item| item.path()))
+        .collect::<std::io::Result<_>>()
+        .map_err(|source| BuildError::Io {
+            context: format!("枚举运行时目录 {}", dir.display()),
+            source,
+        })?;
     entries.sort();
 
     for path in entries {
@@ -225,14 +229,32 @@ fn walk_runtime_dir(
             context: format!("读取运行时文件元数据 {}", path.display()),
             source,
         })?;
-        if metadata.file_type().is_symlink() {
-            // 符号链接按普通文件处理（记录链接本身大小），不递归目录链接。
-            push_runtime_file(&path, relative, metadata.len(), files);
-        } else if metadata.is_dir() {
+        if metadata.is_dir() {
             walk_runtime_dir(&path, &relative, files)?;
-        } else if metadata.is_file() {
-            push_runtime_file(&path, relative, metadata.len(), files);
+            continue;
         }
+
+        // Mono SDK 的 .so 别名与基础程序集通常是文件链接。复制时保留别名，
+        // 但按目标内容计算大小和校验和，避免把链接文本长度当成文件长度。
+        let metadata = if metadata.is_symlink() {
+            let target = fs::metadata(&path).map_err(|source| BuildError::Io {
+                context: format!("读取运行时链接目标 {}", path.display()),
+                source,
+            })?;
+            if target.is_dir() {
+                continue;
+            }
+            target
+        } else {
+            metadata
+        };
+        if !metadata.is_file() {
+            return Err(BuildError::InvalidSourcePath {
+                path: path.display().to_string(),
+                reason: "运行时只支持普通文件或指向普通文件的链接".to_string(),
+            });
+        }
+        push_runtime_file(&path, relative, metadata.len(), files);
     }
     Ok(())
 }
@@ -389,7 +411,7 @@ impl BuildWarning {
             Self::RuntimePayloadEmpty => "runtime/ 目录为空：Player 将依赖系统 Mono/系统库，不满足“干净机器可运行”验收",
             Self::ScriptsEmpty => "没有预编译 C# 程序集：Player 不会加载任何游戏逻辑",
             Self::FontNotConfigured => "未配置必检字体：可能依赖系统字体，Windows/Linux 表现可能不一致",
-            Self::LinuxRpathRequired => "Linux 构建需要在链接期注入 -Wl,-rpath,$ORIGIN/runtime（CI 集成点）",
+            Self::LinuxRpathRequired => "Linux 外部可执行文件需保留 $ORIGIN/runtime/mono/lib 和 $ORIGIN/runtime 搜索路径，Cargo Player 已内置",
             Self::ExecutableProducedByCargo => "可执行文件由 cargo 构建产物提供，dry-run 只记录目标路径",
         }
     }

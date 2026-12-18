@@ -16,36 +16,30 @@ pub struct ScriptManager {
 
 impl ScriptManager {
     pub fn new() -> ScriptResult<Self> {
-        // Set Mono assembly path before initialization
-        // Mono needs to find mscorlib.dll, System.dll, etc.
-        
-        // Lib and config paths: use exe directory if standalone mode
-        let exe_dir = std::env::current_exe()
+        // Installed editors and exported games carry the same Mono layout.
+        // Development hosts without a payload use Mono's system defaults.
+        if let Some(dir) = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        
-        let local_lib = exe_dir.join("lib");
-        let mono_lib_path = if local_lib.exists() {
-            local_lib.to_string_lossy().to_string()
-        } else {
-            "C:\\Program Files\\Mono\\lib".to_string()
-        };
-        
-        let local_etc = exe_dir.join("etc");
-        let mono_config_path = if local_etc.exists() {
-            local_etc.to_string_lossy().to_string()
-        } else {
-            "C:\\Program Files\\Mono\\etc".to_string()
-        };
-        
-        let lib_cstr = std::ffi::CString::new(mono_lib_path.clone()).unwrap();
-        let config_cstr = std::ffi::CString::new(mono_config_path.clone()).unwrap();
-        
-        unsafe {
-            wrapped_mono::binds::mono_set_dirs(lib_cstr.as_ptr(), config_cstr.as_ptr());
+            .and_then(|exe| exe.parent().map(PathBuf::from))
+        {
+            let mut roots = vec![dir.join("runtime/mono"), dir];
+            if cfg!(windows) {
+                roots.push(PathBuf::from(r"C:\Program Files\Mono"));
+            }
+            if let Some(root) = roots.into_iter().find(|root| {
+                root.join("lib/mono/4.5/mscorlib.dll").is_file()
+            }) {
+                let lib = std::ffi::CString::new(root.join("lib").to_string_lossy().as_bytes()).unwrap();
+                let etc = std::ffi::CString::new(root.join("etc").to_string_lossy().as_bytes()).unwrap();
+                unsafe {
+                    wrapped_mono::binds::mono_set_dirs(lib.as_ptr(), etc.as_ptr());
+                }
+            }
         }
-        
+
+        // Embedded Mono does not load etc/mono/config automatically. It maps
+        // System.Native to the matching native library under Mono's libdir.
+        wrapped_mono::runtime::config_parse(None);
         let domain = jit::init("ScriptDomain", None);
         Ok(Self {
             domain: Some(domain),

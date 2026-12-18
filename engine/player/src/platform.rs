@@ -124,14 +124,14 @@ impl TargetPlatform {
         )
     }
 
-    /// Linux 链接期需要的 rpath 参数（构建 CI 集成点）。
+    /// Linux Player 链接参数，和 build.rs 保持一致。
     ///
-    /// 需要由构建 CI 以 `RUSTFLAGS="-C link-arg=-Wl,-rpath,$ORIGIN/runtime"` 方式注入，
+    /// Cargo 构建 Player 时已经加入这些目录，
     /// 这样解压后的 Player 无需设置 `LD_LIBRARY_PATH` 即可找到 `runtime/` 下的 `.so`。
     pub fn rpath_link_arg(self) -> Option<&'static str> {
         match self {
             Self::Windows => None,
-            Self::Linux => Some("-Wl,-rpath,$ORIGIN/runtime"),
+            Self::Linux => Some("-Wl,-rpath,$ORIGIN/runtime/mono/lib:$ORIGIN/runtime"),
         }
     }
 

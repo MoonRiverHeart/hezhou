@@ -689,3 +689,21 @@ fn actual_window_host_renders_real_skinned_asset() {
     assert!(log.contains("窗口 host 结束：10 帧"), "日志：{log}");
 }
 
+
+
+// Native dependencies are loaded before the Rust runtime can update the
+// environment. Check the linked search path on the actual Player executable.
+#[cfg(all(target_os = "linux", feature = "mono-host"))]
+#[test]
+fn packaged_linux_player_has_origin_relative_mono_runpath() {
+    let output = std::process::Command::new("readelf")
+        .args(["-d", env!("CARGO_BIN_EXE_hezhou-player")])
+        .output()
+        .expect("Linux binutils readelf");
+    assert!(output.status.success());
+    let dynamic = String::from_utf8_lossy(&output.stdout);
+    assert!(dynamic.lines().any(|line| {
+        (line.contains("(RUNPATH)") || line.contains("(RPATH)"))
+            && line.contains("$ORIGIN/runtime/mono/lib:$ORIGIN/runtime")
+    }), "missing relative Mono search path: {dynamic}");
+}

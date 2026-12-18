@@ -463,7 +463,7 @@ jobs:
         working-directory: engine
         run: |
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb xauth glslc libasound2-dev
-          xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --release -p hezhou-player --features mono-host --test window_host -- --ignored --test-threads=1
+          xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --release -p hezhou-player --features mono-host --test window_host -- --include-ignored --test-threads=1
           xvfb-run -a -s '-screen 0 1600x1000x24' cargo test --release -p hezhou-rhi-vulkan --lib ui_vulkan_renderer::window_tests -- --ignored --test-threads=1
 
   package-player:
@@ -489,7 +489,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             build-essential cmake ninja-build pkg-config python3             libvulkan-dev libglfw3-dev libx11-dev libxrandr-dev             libxi-dev libxcursor-dev libxinerama-dev libxkbcommon-dev             libxkbcommon-x11-dev libwayland-dev wayland-protocols libdecor-0-dev             libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xinerama0-dev             libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends             build-essential cmake ninja-build pkg-config python3             libvulkan-dev libglfw3-dev libx11-dev libxrandr-dev             libxi-dev libxcursor-dev libxinerama-dev libxkbcommon-dev             libxkbcommon-x11-dev libwayland-dev wayland-protocols libdecor-0-dev             libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xinerama0-dev             libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev mesa-vulkan-drivers xvfb xauth glslc
 
       - name: Install Mono 6.12
         if: runner.os == 'Windows'
@@ -532,16 +532,40 @@ jobs:
           New-Item -ItemType Directory -Force "$stage/scripts" | Out-Null
           Copy-Item "engine/scripts/bin/Mono/EditorScript.dll" "$stage/scripts/EditorScript.dll" -Force
           $monoStage = "$stage/runtime/mono"
-          New-Item -ItemType Directory -Force "$monoStage/bin","$monoStage/lib","$monoStage/etc" | Out-Null
+          New-Item -ItemType Directory -Force "$monoStage/bin","$monoStage/lib/mono","$monoStage/etc" | Out-Null
           if ($IsWindows) {
             Copy-Item "C:\Program Files\Mono\bin\*" "$monoStage/bin" -Recurse -Force -ErrorAction SilentlyContinue
             Copy-Item "C:\Program Files\Mono\etc\*" "$monoStage/etc" -Recurse -Force -ErrorAction SilentlyContinue
             Copy-Item "C:\Program Files\Mono\lib\mono\4.5" "$monoStage/lib/mono/4.5" -Recurse -Force -ErrorAction SilentlyContinue
             Copy-Item "C:\Program Files\Mono\lib\mono\4.5-api" "$monoStage/lib/mono/4.5-api" -Recurse -Force -ErrorAction SilentlyContinue
           } else {
-            Copy-Item "/usr/lib/mono/4.5" "$monoStage/lib/mono/4.5" -Recurse -Force -ErrorAction SilentlyContinue
-            Copy-Item "/usr/lib/x86_64-linux-gnu/libmono-2.0.so*" "$monoStage/lib/" -Force -ErrorAction SilentlyContinue
-            Copy-Item "/etc/mono/*" "$monoStage/etc" -Recurse -Force -ErrorAction SilentlyContinue
+            # Dereference GAC links. The Linux loader resolves Mono before main().
+            cp -RL /usr/lib/mono/4.5 "$monoStage/lib/mono/"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $native = ldd "engine/target/release/hezhou-player"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $matched = $false
+            foreach ($line in $native) {
+              if ($line -match '^\s*(libmono\S+)\s+=>\s+(/\S+)') {
+                cp -L $Matches[2] "$monoStage/lib/$($Matches[1])"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                $matched = $true
+              }
+            }
+            if (-not $matched) { throw "Player Mono runtime dependency not found" }
+            # Mono resolves these mappings at runtime, so they do not appear in ldd.
+            foreach ($folder in @("/usr/lib","/usr/lib/x86_64-linux-gnu","/usr/lib64")) {
+              if (Test-Path $folder) {
+                foreach ($file in (Get-ChildItem $folder -File | Where-Object { $_.Name -match '^lib(mono-native|MonoPosixHelper|mono-btls-shared)\.so(\..*)?$' })) {
+                  cp -L $file.FullName "$monoStage/lib/$($file.Name)"
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                }
+              }
+            }
+            Copy-Item "/etc/mono" "$monoStage/etc" -Recurse -Force
+            if (!(Test-Path "$monoStage/etc/mono/config") -or !(Test-Path "$monoStage/lib/libmono-native.so")) {
+              throw "Mono native mappings or System.Native library missing"
+            }
           }
           $config = Get-Content "$fixture/build-config.json" -Raw | ConvertFrom-Json
           $config.target = $target
@@ -560,8 +584,34 @@ jobs:
             --build-out "dist/player-demo"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $pkg = "dist/player-demo/$target"
+          if ($IsLinux) {
+            Remove-Item Env:LD_LIBRARY_PATH,Env:MONO_PATH -ErrorAction SilentlyContinue
+            $resolved = ldd "$pkg/third-person-demo"
+            if (-not ($resolved -match '/runtime/mono/lib/libmono')) {
+              throw "Player did not load the packaged Mono library"
+            }
+          }
           & "$pkg/third-person-demo$suffix" --validate --player-root $pkg --log-dir "$env:RUNNER_TEMP/hezhou-player-demo-logs"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run relocated Linux package without the build environment
+        if: runner.os == 'Linux'
+        run: |
+          game="$RUNNER_TEMP/packaged game"
+          logs="$RUNNER_TEMP/player-smoke"
+          mkdir -p "$logs"
+          cp -a dist/player-demo/linux "$game"
+          cd "$RUNNER_TEMP"
+          export logs game
+          timeout 120 xvfb-run -a -s '-screen 0 1600x1000x24' bash -ec '
+            env -i \
+              PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" \
+              HEZHOU_PLAYER_WINDOW_FRAMES=30 HEZHOU_PLAYER_DEMO_AUTOPILOT=1 \
+              HEZHOU_PLAYER_MONO_LOG="$logs/game.log" \
+              "$game/third-person-demo" --run --host window --player-root "$game" --log-dir "$logs"
+          '
+          grep -F 'Update 30 次，Shutdown 1 次，错误 0 次' "$logs/player.log"
+          grep -E 'ThirdPerson: frame=30 .*stepResult=0' "$logs/game.log"
 
       - name: Archive Windows Player
         if: runner.os == 'Windows'

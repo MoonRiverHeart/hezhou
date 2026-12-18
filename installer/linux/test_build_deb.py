@@ -29,6 +29,8 @@ class DebPayloadTest(unittest.TestCase):
             for path in [engine / name for name in resources] + [
                 engine / "target/release" / name for name in programs
             ] + [
+                mono / "etc/mono/config", mono / "lib/libmono-native.so",
+                mono / "lib/libMonoPosixHelper.so",
                 mono / "bin/mono", mono / "lib/libmonosgen-2.0.so.1",
                 mono / "lib/mono/4.5/mscorlib.dll", mono / "lib/mono/4.5/mcs.exe",
             ]:
@@ -42,8 +44,14 @@ class DebPayloadTest(unittest.TestCase):
             app = dest / "opt/hezhou/editor"
             for name in resources:
                 self.assertEqual((app / name).read_bytes(), b"fixture")
+            for name in ["etc/mono/config", "lib/libmono-native.so", "lib/libMonoPosixHelper.so"]:
+                self.assertEqual((app / "runtime/mono" / name).read_bytes(), b"fixture")
             for name in programs + ["runtime/mono/bin/mono", "runtime/mono/bin/mcs"]:
                 self.assertEqual((app / name).stat().st_mode & 0o777, 0o755)
+            (mono / "etc/mono/config").unlink()
+            failure = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("Incomplete Mono SDK", failure.stderr)
             (engine / "target/release/hezhou-player").unlink()
             failure = subprocess.run(cmd, capture_output=True, text=True)
             self.assertNotEqual(failure.returncode, 0)
