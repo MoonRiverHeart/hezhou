@@ -155,7 +155,9 @@ impl UIInputHandler {
                     let mut event = Event::new(EventType::TouchMove, timestamp)
                         .with_data(EventData::Touch(TouchData::new(x, y, 0)));
                     self.event_dispatcher.lock().dispatch_event(&mut event);
-                    crate::thunk::ui_trigger_mouse_move_event(x, y, true);
+                    if !event.stopped && !event.immediate_stopped {
+                        crate::thunk::ui_trigger_mouse_move_event(x, y, true);
+                    }
                 } else {
                     let mut event = Event::new(EventType::MouseMove, timestamp).with_data(
                         EventData::Mouse(MouseData::new(x, y, ui_button)),
@@ -169,7 +171,10 @@ impl UIInputHandler {
                     EventData::Wheel(WheelData::new(x, y, mouse.dx, mouse.dy)),
                 );
                 self.event_dispatcher.lock().dispatch_event(&mut event);
-                crate::thunk::trigger_mouse_wheel_callback(mouse.dx, mouse.dy);
+                // 滚动列表时不应同时缩放后方的场景。
+                if !event.stopped && !event.immediate_stopped {
+                    crate::thunk::trigger_mouse_wheel_callback(mouse.dx, mouse.dy);
+                }
             }
         }
     }

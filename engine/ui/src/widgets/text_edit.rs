@@ -549,10 +549,16 @@ impl Widget for TextEdit {
                     let max_scroll_y = (self.total_content_height - text_area_height).max(0.0);
                     let max_scroll_x = (self.total_content_width - text_area_width).max(0.0);
                     
-                    self.scroll_offset_y = (self.scroll_offset_y + wheel_data.delta_y * 30.0)
+                    if (wheel_data.delta_y == 0.0 || max_scroll_y == 0.0)
+                        && (wheel_data.delta_x == 0.0 || max_scroll_x == 0.0)
+                    {
+                        return EventResult::Ignored;
+                    }
+
+                    self.scroll_offset_y = (self.scroll_offset_y - wheel_data.delta_y * 30.0)
                         .min(max_scroll_y)
                         .max(0.0);
-                    self.scroll_offset_x = (self.scroll_offset_x + wheel_data.delta_x * 30.0)
+                    self.scroll_offset_x = (self.scroll_offset_x - wheel_data.delta_x * 30.0)
                         .min(max_scroll_x)
                         .max(0.0);
                     

@@ -2,9 +2,10 @@ use crate::canvas::*;
 use crate::event::*;
 use crate::layout::*;
 use crate::style::*;
+use crate::thunk::{queue_callback, PendingCallback};
 use crate::types::*;
 use crate::widget::*;
-use crate::thunk::{queue_callback, PendingCallback};
+use luma_ui::Scrollbars;
 
 pub struct ScrollView {
     id: WidgetId,
@@ -15,12 +16,9 @@ pub struct ScrollView {
     state: WidgetState,
     flags: crate::widget::WidgetFlags,
     scroll_offset_y: f32,
-    scroll_offset_x: f32,
     content_height: f32,
     content_width: f32,
-    v_scrollbar_dragging: bool,
-    v_scrollbar_drag_start_y: f32,
-    v_scrollbar_drag_start_offset: f32,
+    bars: Scrollbars,
     show_v_scrollbar: bool,
     show_h_scrollbar: bool,
     on_scroll: Option<Box<dyn FnMut(f32) + Send + Sync>>,
@@ -38,12 +36,9 @@ impl ScrollView {
             state: WidgetState::Normal,
             flags: crate::widget::WidgetFlags::default(),
             scroll_offset_y: 0.0,
-            scroll_offset_x: 0.0,
             content_height: 0.0,
             content_width: 0.0,
-            v_scrollbar_dragging: false,
-            v_scrollbar_drag_start_y: 0.0,
-            v_scrollbar_drag_start_offset: 0.0,
+            bars: Scrollbars::default(),
             show_v_scrollbar: true,
             show_h_scrollbar: false,
             on_scroll: None,
@@ -52,10 +47,9 @@ impl ScrollView {
     }
 
     pub fn set_scroll_offset_y(&mut self, offset: f32) {
-        let max_scroll = self.max_scroll_y();
-        self.scroll_offset_y = offset.clamp(0.0, max_scroll);
-        self.flags.dirty_render = true;
-        self.flags.dirty_layout = true;
+        self.bars.cancel();
+        self.scroll_offset_y = offset.clamp(0.0, self.max_scroll_y());
+        self.sync_track();
     }
 
     pub fn get_scroll_offset_y(&self) -> f32 {
@@ -65,18 +59,13 @@ impl ScrollView {
     pub fn set_content_size(&mut self, width: f32, height: f32) {
         self.content_width = width;
         self.content_height = height;
-        // Clamp scroll offset
-        let max = self.max_scroll_y();
-        if self.scroll_offset_y > max {
-            self.scroll_offset_y = max;
-        }
-        self.flags.dirty_render = true;
+        self.sync_track();
     }
 
     pub fn set_show_scrollbars(&mut self, show_v: bool, show_h: bool) {
         self.show_v_scrollbar = show_v;
         self.show_h_scrollbar = show_h;
-        self.flags.dirty_render = true;
+        self.sync_track();
     }
 
     pub fn set_on_scroll(&mut self, callback: Box<dyn FnMut(f32) + Send + Sync>) {
@@ -84,248 +73,217 @@ impl ScrollView {
     }
 
     pub fn set_content_scale(&mut self, scale: f32) {
-        self.content_scale = scale;
-        self.flags.dirty_render = true;
+        if scale.is_finite() && scale > 0.0 && scale != self.content_scale {
+            self.bars.cancel();
+            self.content_scale = scale;
+            self.sync_track();
+        }
     }
 
     fn max_scroll_y(&self) -> f32 {
-        let viewport_h = self.layout.height;
-        if self.content_height <= viewport_h {
-            0.0
-        } else {
-            self.content_height - viewport_h
-        }
+        (self.content_height - self.layout.height).max(0.0)
     }
 
-    fn scrollbar_track_height(&self) -> f32 {
-        self.layout.height - 4.0 * self.content_scale
-    }
-
-    fn scrollbar_thumb_height(&self) -> f32 {
-        let viewport_h = self.layout.height;
-        let track_h = self.scrollbar_track_height();
-        if self.content_height <= 0.0 || viewport_h <= 0.0 {
-            track_h
-        } else {
-            let ratio = viewport_h / self.content_height;
-            let thumb = ratio * track_h;
-            thumb.max(30.0 * self.content_scale)
-        }
-    }
-
-    fn scrollbar_thumb_y(&self) -> f32 {
-        let max_scroll = self.max_scroll_y();
-        let track_h = self.scrollbar_track_height();
-        let thumb_h = self.scrollbar_thumb_height();
-
-        if max_scroll <= 0.0 || track_h <= 0.0 {
-            2.0 * self.content_scale
-        } else {
-            let ratio = self.scroll_offset_y / max_scroll;
-            2.0 * self.content_scale + ratio * (track_h - thumb_h)
-        }
-    }
-
-    fn is_scrollbar_thumb_hit(&self, x: f32, y: f32) -> bool {
-        if !self.show_v_scrollbar {
-            return false;
-        }
+    /// Hezhou 用浮点像素，Luma 用整数位置。保留 1/64 像素精度，
+    /// 仅在拖动时把 Luma 的位置写回，避免普通布局丢失小数部分。
+    fn sync_track(&mut self) {
+        const UNITS: f32 = 64.0;
+        self.flags.dirty_render = true;
+        self.flags.dirty_layout = true;
+        let max = self.max_scroll_y();
+        self.scroll_offset_y = self.scroll_offset_y.min(max);
         let scale = self.content_scale;
-        let bar_width = 12.0 * scale;
-        let bar_x = self.layout.width - bar_width - 2.0 * scale;
+        if !self.show_v_scrollbar || max <= 0.0 || self.layout.width < 12.0 * scale {
+            self.bars.cancel();
+            return;
+        }
 
-        let thumb_y = self.scrollbar_thumb_y();
-        let thumb_h = self.scrollbar_thumb_height();
-
-        x >= bar_x && x <= bar_x + bar_width && y >= thumb_y && y <= thumb_y + thumb_h
+        // Luma 的命中区向右延伸 4 个逻辑像素，使其刚好落在视口内。
+        let mut area = crate::luma::bounds(&self.layout, scale);
+        area.w -= 4.0;
+        self.bars.begin([0.0, 0.0]);
+        let position = self.bars.position(
+            area,
+            (self.scroll_offset_y * UNITS).round() as usize,
+            (self.content_height * UNITS).round() as usize,
+            (self.layout.height * UNITS).round() as usize,
+        );
+        if self.bars.tracks().is_empty() {
+            self.bars.cancel();
+        } else if self.bars.dragging() {
+            self.scroll_offset_y = (position as f32 / UNITS).min(max);
+        }
     }
 
-    fn is_scrollbar_track_hit(&self, x: f32) -> bool {
-        if !self.show_v_scrollbar {
-            return false;
+    /// 布局、裁剪和命中使用同一个滚动条边界。
+    pub(crate) fn viewport_width(&self) -> f32 {
+        self.bars
+            .tracks()
+            .first()
+            .map_or(self.layout.width, |track| track.hit.x * self.content_scale)
+    }
+
+    fn notify_scroll(&mut self, previous: f32) {
+        if previous == self.scroll_offset_y {
+            return;
         }
-        let scale = self.content_scale;
-        let bar_width = 12.0 * scale;
-        let bar_x = self.layout.width - bar_width - 2.0 * scale;
-        x >= bar_x && x <= bar_x + bar_width
+        queue_callback(PendingCallback::ScrollViewScroll {
+            widget_id: self.id.id,
+            offset_y: self.scroll_offset_y,
+        });
+        if let Some(callback) = &mut self.on_scroll {
+            callback(self.scroll_offset_y);
+        }
     }
 }
 
 impl Widget for ScrollView {
-    fn id(&self) -> WidgetId { self.id }
+    fn id(&self) -> WidgetId {
+        self.id
+    }
     fn parent(&self) -> Option<WidgetId> {
-        if self.parent_id.is_valid() { Some(self.parent_id) } else { None }
+        if self.parent_id.is_valid() {
+            Some(self.parent_id)
+        } else {
+            None
+        }
     }
-    fn set_parent(&mut self, parent: WidgetId) { self.parent_id = parent; }
-    fn children(&self) -> &[WidgetId] { &self.children }
-    fn add_child(&mut self, child: WidgetId) { self.children.push(child); }
-    fn remove_child(&mut self, child: WidgetId) { self.children.retain(|c| *c != child); }
-    fn layout(&self) -> &Layout { &self.layout }
+    fn set_parent(&mut self, parent: WidgetId) {
+        self.parent_id = parent;
+    }
+    fn children(&self) -> &[WidgetId] {
+        &self.children
+    }
+    fn add_child(&mut self, child: WidgetId) {
+        self.children.push(child);
+    }
+    fn remove_child(&mut self, child: WidgetId) {
+        self.children.retain(|c| *c != child);
+    }
+    fn layout(&self) -> &Layout {
+        &self.layout
+    }
     fn set_layout(&mut self, layout: Layout) {
+        if self.layout.width != layout.width || self.layout.height != layout.height {
+            self.bars.cancel();
+        }
         self.layout = layout;
-        self.flags.dirty_layout = true;
-        self.flags.dirty_render = true;
+        self.sync_track();
     }
-    fn style(&self) -> &Style { &self.style }
+    fn style(&self) -> &Style {
+        &self.style
+    }
     fn set_style(&mut self, style: Style) {
         self.style = style;
         self.flags.dirty_style = true;
         self.flags.dirty_render = true;
     }
-    fn state(&self) -> WidgetState { self.state }
+    fn state(&self) -> WidgetState {
+        self.state
+    }
     fn set_state(&mut self, state: WidgetState) {
         self.state = state;
         self.flags.dirty_render = true;
     }
-    fn widget_type(&self) -> &'static str { "ScrollView" }
-    fn as_any(&self) -> &dyn std::any::Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-    fn flags(&self) -> WidgetFlags { self.flags }
-    fn set_flags(&mut self, flags: WidgetFlags) { self.flags = flags; }
+    fn widget_type(&self) -> &'static str {
+        "ScrollView"
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn flags(&self) -> WidgetFlags {
+        self.flags
+    }
+    fn set_flags(&mut self, flags: WidgetFlags) {
+        self.flags = flags;
+    }
 
     fn measure(&self, _font_atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {
-        let w = if self.layout.width > 0.0 { self.layout.width } else { 300.0 };
-        let h = if self.layout.height > 0.0 { self.layout.height } else { 400.0 };
+        let w = if self.layout.width > 0.0 {
+            self.layout.width
+        } else {
+            300.0
+        };
+        let h = if self.layout.height > 0.0 {
+            self.layout.height
+        } else {
+            400.0
+        };
         (w, h)
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
-        let width = self.layout.width;
-        let height = self.layout.height;
-        let scale = self.content_scale;
-
-        let t = crate::theme::colors();
-        // Viewport background
         canvas.draw_rect(
-            Rect::new(0.0, 0.0, width, height),
-            &Style::new().with_background(t.canvas),
+            Rect::new(0.0, 0.0, self.layout.width, self.layout.height),
+            &self.style,
         );
-
-        // Vertical scrollbar
-        if self.show_v_scrollbar && self.content_height > height {
-            let bar_width = 12.0 * scale;
-            let bar_x = width - bar_width - 2.0 * scale;
-            let track_h = self.scrollbar_track_height();
-            let thumb_y = self.scrollbar_thumb_y();
-            let thumb_h = self.scrollbar_thumb_height();
-
-            // Track background
-            canvas.draw_rect(
-                Rect::new(bar_x, 2.0 * scale, bar_width, track_h),
-                &Style::new().with_background(t.scrollbar_track),
-            );
-
-            // Thumb
-            let thumb_color = if self.v_scrollbar_dragging {
-                t.scrollbar_thumb_hover
-            } else {
-                t.scrollbar_thumb
-            };
-            canvas.draw_rect(
-                Rect::new(bar_x, thumb_y, bar_width, thumb_h),
-                &Style::new()
-                    .with_background(thumb_color)
-                    .with_border(t.border, 1.0, 1.0),
+        if let Some(track) = self.bars.tracks().first() {
+            let pressed = self.bars.dragging();
+            let hovered = pressed || self.state == WidgetState::Hovered;
+            track.paint(
+                &mut crate::luma::ScaledCanvas::new(canvas, self.content_scale),
+                crate::luma::theme(),
+                u8::from(hovered) as f32,
+                u8::from(pressed) as f32,
             );
         }
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {
-        match event.event_type {
-            EventType::MouseWheel => {
-                if let EventData::Wheel(wheel) = &event.data {
-                    let max_scroll = self.max_scroll_y();
-                    if max_scroll > 0.0 {
-                        let delta = -wheel.delta_y * 30.0 * self.content_scale;
-                        let new_offset = (self.scroll_offset_y + delta).clamp(0.0, max_scroll);
-                        if new_offset != self.scroll_offset_y {
-                            self.scroll_offset_y = new_offset;
-                            self.flags.dirty_render = true;
-                            self.flags.dirty_layout = true;
-                            let widget_id = self.id.id;
-                            let offset = self.scroll_offset_y;
-                            queue_callback(PendingCallback::ScrollViewScroll { widget_id, offset_y: offset });
-                            if let Some(callback) = &mut self.on_scroll {
-                                callback(self.scroll_offset_y);
-                            }
-                        }
-                        return EventResult::Handled;
-                    }
-                }
-                EventResult::Ignored
-            }
-
-            EventType::TouchBegin => {
-                if let EventData::Touch(touch) = &event.data {
-                    // Check scrollbar thumb hit first
-                    if self.is_scrollbar_thumb_hit(touch.x, touch.y) {
-                        self.v_scrollbar_dragging = true;
-                        self.v_scrollbar_drag_start_y = touch.y;
-                        self.v_scrollbar_drag_start_offset = self.scroll_offset_y;
-                        return EventResult::Handled;
-                    }
-                    // Check scrollbar track hit — jump to position
-                    if self.is_scrollbar_track_hit(touch.x) {
-                        let track_h = self.scrollbar_track_height();
-                        let thumb_h = self.scrollbar_thumb_height();
-                        let max_scroll = self.max_scroll_y();
-                        let track_start = 2.0 * self.content_scale;
-                        let ratio = ((touch.y - track_start - thumb_h / 2.0) / (track_h - thumb_h)).clamp(0.0, 1.0);
-                        let new_offset = ratio * max_scroll;
-                        self.scroll_offset_y = new_offset;
-                        self.flags.dirty_render = true;
-                        self.flags.dirty_layout = true;
-                        let widget_id = self.id.id;
-                        let offset = self.scroll_offset_y;
-                        queue_callback(PendingCallback::ScrollViewScroll { widget_id, offset_y: offset });
-                        if let Some(callback) = &mut self.on_scroll {
-                            callback(self.scroll_offset_y);
-                        }
-                        return EventResult::Handled;
-                    }
-                }
-                EventResult::Ignored
-            }
-
-            EventType::TouchMove => {
-                if self.v_scrollbar_dragging {
-                    if let EventData::Touch(touch) = &event.data {
-                        let track_h = self.scrollbar_track_height();
-                        let thumb_h = self.scrollbar_thumb_height();
-                        let max_scroll = self.max_scroll_y();
-
-                        let delta_y = touch.y - self.v_scrollbar_drag_start_y;
-                        let scroll_range = track_h - thumb_h;
-                        if scroll_range > 0.0 && max_scroll > 0.0 {
-                            let scroll_delta = delta_y * (max_scroll / scroll_range);
-                            let new_offset = (self.v_scrollbar_drag_start_offset + scroll_delta).clamp(0.0, max_scroll);
-                            if new_offset != self.scroll_offset_y {
-                                self.scroll_offset_y = new_offset;
-                                self.flags.dirty_render = true;
-                                self.flags.dirty_layout = true;
-                                let widget_id = self.id.id;
-                                let offset = self.scroll_offset_y;
-                                queue_callback(PendingCallback::ScrollViewScroll { widget_id, offset_y: offset });
-                                if let Some(callback) = &mut self.on_scroll {
-                                    callback(self.scroll_offset_y);
-                                }
-                            }
-                        }
-                        return EventResult::Handled;
-                    }
-                }
-                EventResult::Ignored
-            }
-
-            EventType::TouchEnd => {
-                if self.v_scrollbar_dragging {
-                    self.v_scrollbar_dragging = false;
-                    return EventResult::Handled;
-                }
-                EventResult::Ignored
-            }
-
-            _ => EventResult::Ignored,
+        if self.state == WidgetState::Disabled {
+            return EventResult::Ignored;
         }
+        let previous = self.scroll_offset_y;
+        let scale = self.content_scale;
+        match (event.event_type, &event.data) {
+            (EventType::MouseEnter | EventType::MouseMove, EventData::Mouse(mouse)) => {
+                let point = [mouse.x / scale, mouse.y / scale];
+                let hovered = self
+                    .bars
+                    .tracks()
+                    .first()
+                    .is_some_and(|track| track.hit.contains(point));
+                let state = if hovered {
+                    WidgetState::Hovered
+                } else {
+                    WidgetState::Normal
+                };
+                if self.state != state {
+                    self.set_state(state);
+                }
+                return EventResult::Ignored;
+            }
+            (EventType::MouseLeave, _) if self.state == WidgetState::Hovered => {
+                self.set_state(WidgetState::Normal);
+                return EventResult::Ignored;
+            }
+            (EventType::MouseWheel, EventData::Wheel(wheel)) if self.max_scroll_y() > 0.0 => {
+                if !self.bars.dragging() {
+                    self.set_scroll_offset_y(previous - wheel.delta_y * 30.0 * scale);
+                }
+            }
+            (EventType::TouchBegin, EventData::Touch(touch)) => {
+                if !self.bars.press([touch.x / scale, touch.y / scale]) {
+                    return EventResult::Ignored;
+                }
+                self.sync_track();
+            }
+            (EventType::TouchMove, EventData::Touch(touch))
+                if self.bars.motion(touch.y / scale) =>
+            {
+                self.sync_track();
+            }
+            (EventType::TouchEnd | EventType::TouchCancel, _) if self.bars.dragging() => {
+                // 自绘后端没有 Luma 的 paint 阶段，释放后须显式清除捕获。
+                self.bars.cancel();
+                self.sync_track();
+            }
+            _ => return EventResult::Ignored,
+        }
+        self.notify_scroll(previous);
+        EventResult::Handled
     }
 }

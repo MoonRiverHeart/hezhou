@@ -148,6 +148,13 @@ impl WidgetTree {
         if let Some(parent_id) = self.parent_map.remove(&id) {
             if let Some(children) = self.children_map.get_mut(&parent_id) {
                 children.retain(|child| *child != id);
+                if children.is_empty() {
+                    if let Some(scroll) = self.get_widget_mut(parent_id)
+                        .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::ScrollView>())
+                    {
+                        scroll.set_content_size(0.0, 0.0);
+                    }
+                }
             }
         }
 
@@ -202,11 +209,9 @@ impl WidgetTree {
             if node.widget.as_ref().widget_type() == "Dropdown" {
                 if let Some(dropdown) = node.widget.as_ref().as_any().downcast_ref::<crate::widgets::Dropdown>() {
                     if dropdown.is_open() {
-                        let layout = *node.widget.as_ref().layout();
-                        // 计算Dropdown的绝对位置（从parent chain累加）
-                        let (abs_x, abs_y) = self.compute_abs_position(node.widget.as_ref().id());
+                        let Some(layout) = self.get_absolute_layout(node.widget.id()) else { continue };
                         let popup_height = dropdown.options_count() as f32 * layout.height;
-                        let popup_bounds = Rect::new(abs_x, abs_y, layout.width, layout.height + popup_height);
+                        let popup_bounds = Rect::new(layout.x, layout.y, layout.width, layout.height + popup_height);
                         if popup_bounds.contains(&point) {
                             return Some(node.widget.as_ref().id());
                         }
@@ -216,24 +221,6 @@ impl WidgetTree {
         }
         // 没有open Dropdown命中，走常规递归hit_test
         self.hit_test_recursive(self.root?, point, 0.0, 0.0)
-    }
-    
-    /// 计算widget的绝对屏幕坐标（累加parent chain的layout.x/y）
-    fn compute_abs_position(&self, id: WidgetId) -> (f32, f32) {
-        let mut abs_x = 0.0;
-        let mut abs_y = 0.0;
-        let mut cur = id;
-        while let Some(pid) = self.parent_map.get(&cur).copied() {
-            if let Some(pnode) = self.nodes.get(&pid) {
-                let playout = *pnode.widget.as_ref().layout();
-                abs_x += playout.x;
-                abs_y += playout.y;
-                cur = pid;
-            } else {
-                break;
-            }
-        }
-        (abs_x, abs_y)
     }
     
     pub fn get_all_widget_ids(&self) -> Vec<WidgetId> {
@@ -276,6 +263,12 @@ impl WidgetTree {
                 Rect::new(abs_x, abs_y, layout.width, layout.height)
             };
             if abs_bounds.contains(&point) {
+                // 子内容可能超出裁剪区，滚动条槽始终由视口接收事件。
+                if let Some(scroll) = node.widget.as_any().downcast_ref::<crate::widgets::ScrollView>() {
+                    if point.x >= abs_x + scroll.viewport_width() {
+                        return Some(id);
+                    }
+                }
                 // For TreeView widgets, only hit-test visible (expanded) nodes
                 let children: Vec<WidgetId> = {
                     if node.widget.as_ref().widget_type() == "TreeView" {
@@ -698,7 +691,16 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                 self.layout_tab_widget_children(id, font_atlas);
             }
             "ScrollView" => {
-                self.layout_scroll_view_children(id, font_atlas);
+                // 未指定高度的网格或树仍需填满视口，普通命令行保留自身高度。
+                let viewport_height = self.nodes[&id].widget.layout().height;
+                for (&child_id, (_, h)) in children.iter().zip(&mut child_sizes) {
+                    if *h == 0.0 && self.get_widget(child_id).is_some_and(|w| {
+                        w.flags().visible && matches!(w.widget_type(), "GridView" | "TreeView")
+                    }) {
+                        *h = viewport_height;
+                    }
+                }
+                self.layout_scroll_view_children(id, &children, &child_sizes, font_atlas);
             }
             _ => {}
         }
@@ -1231,71 +1233,43 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         }
     }
 
-    fn layout_scroll_view_children(&mut self, id: WidgetId, font_atlas: &crate::font_atlas::FontAtlas) {
-        // Get ScrollView properties
-        let scroll_offset_y = {
-            if let Some(node) = self.nodes.get(&id) {
-                if let Some(sv) = node.widget.as_any().downcast_ref::<crate::widgets::ScrollView>() {
-                    sv.get_scroll_offset_y()
-                } else {
-                    return;
-                }
-            } else {
-                return;
-            }
-        };
-
-        let sv_layout = self.nodes.get(&id)
-            .map(|n| *n.widget.layout())
-            .unwrap_or_default();
-
-        let children = self.get_children(id).to_vec();
+    fn layout_scroll_view_children(
+        &mut self,
+        id: WidgetId,
+        children: &[WidgetId],
+        child_sizes: &[(f32, f32)],
+        font_atlas: &FontAtlas,
+    ) {
+        // 空视口允许宿主通过 FFI 指定虚拟内容尺寸。
         if children.is_empty() {
             return;
         }
+        let Some(scroll) = self.get_widget_mut(id)
+            .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::ScrollView>())
+        else { return };
 
-        // Measure children and compute total content size
-        let mut total_content_height: f32 = 0.0;
-        let mut max_content_width: f32 = 0.0;
-        let mut child_sizes = Vec::new();
-        for &child_id in &children {
-            let size = self.measure_and_layout(child_id, font_atlas);
-            child_sizes.push(size);
-            total_content_height += size.1;
-            max_content_width = max_content_width.max(size.0);
-        }
+        // 复用首轮测量值。隐藏项的高度为 0，先收紧滚动范围再定位，
+        // 避免命令面板筛选后第一帧仍按旧偏移绘制。
+        let height = child_sizes.iter().map(|size| size.1).sum();
+        let width = child_sizes.iter().map(|size| size.0).fold(scroll.layout().width, f32::max);
+        scroll.set_content_size(width, height);
+        let viewport_width = scroll.viewport_width();
+        let mut y = -scroll.get_scroll_offset_y();
 
-        // Position children: stack vertically, offset by scroll_offset_y
-        let mut current_y = -scroll_offset_y;
-        for (i, &child_id) in children.iter().enumerate() {
-            let (w, h) = child_sizes[i];
-            if let Some(node) = self.nodes.get_mut(&child_id) {
-                let child_layout = *node.widget.layout();
-                // Fill width to ScrollView width, position vertically with scroll offset
-                let new_width = sv_layout.width.max(w).max(child_layout.width);
-                // Child must fill at least the ScrollView viewport height —
-                // content-fill widgets (GridView, TreeView) need a non-zero height
-                // to render items; height=0 causes draw() to skip all items.
-                let new_height = h.max(child_layout.height).max(sv_layout.height);
-                let needs_remeasure = new_width != child_layout.width || new_height != child_layout.height;
-                node.widget.set_layout(crate::layout::Layout::new(
-                    0.0,
-                    current_y,
-                    new_width,
-                    new_height,
-                ));
-                // If the child's size changed, re-layout its children so they fill the new dimensions
-                if needs_remeasure {
-                    self.measure_and_layout(child_id, font_atlas);
-                }
+        for (&child_id, &(_, h)) in children.iter().zip(child_sizes) {
+            let Some(child) = self.get_widget_mut(child_id) else { continue };
+            if !child.flags().visible {
+                continue;
             }
-            current_y += h;
-        }
-
-        // Update ScrollView's content_height and content_width
-        if let Some(node) = self.nodes.get_mut(&id) {
-            if let Some(sv) = node.widget.as_any_mut().downcast_mut::<crate::widgets::ScrollView>() {
-                sv.set_content_size(max_content_width.max(sv_layout.width), total_content_height);
+            let width_changed = child.layout().width != viewport_width;
+            child.set_layout(crate::layout::Layout::new(0.0, y, viewport_width, h));
+            y += h;
+            // 横纵栈按内容自动测量，重复测量会将其宽度改回自然宽度。
+            // 其余容器需要在视口变窄时重新分配子项尺寸。
+            if width_changed && !matches!(child.widget_type(), "HStack" | "VStack")
+                && !self.get_children(child_id).is_empty()
+            {
+                self.measure_and_layout(child_id, font_atlas);
             }
         }
     }
@@ -1583,7 +1557,7 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                 let commands = canvas.get_commands().to_vec();
                 let absolute_commands: Vec<DrawCommand> = commands
                     .iter()
-                    .map(|cmd| Self::offset_draw_command(cmd, abs_x, abs_y))
+                    .map(|cmd| Self::offset_draw_command(cmd, abs_x, abs_y, parent_clip))
                     .collect();
 
                 // 每10帧日志： Dropdown输出abs位置+parent_clip+parent chain深度4层
@@ -1614,50 +1588,27 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             });
         }
 
-// Check if this widget is a ScrollView — apply ClipRect + scroll offset to children
-        // Also update parent_clip for children so open Dropdowns can escape this clip
-        let is_scroll_view = self.nodes.get(&id)
-            .map(|n| n.widget.as_ref().widget_type() == "ScrollView")
-            .unwrap_or(false);
-        let is_tree_view = self.nodes.get(&id)
-            .map(|n| n.widget.as_ref().widget_type() == "TreeView")
-            .unwrap_or(false);
-        let scroll_offset_y = if is_scroll_view {
-            self.nodes.get(&id)
-                .and_then(|n| n.widget.as_any().downcast_ref::<crate::widgets::ScrollView>())
-                .map(|sv| sv.get_scroll_offset_y())
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-
-        // For ScrollView or TreeView: add ClipRect before children, update parent_clip
-        let new_parent_clip = if is_scroll_view || is_tree_view {
-            let clip_layout = self.nodes.get(&id).map(|n| *n.widget.layout()).unwrap_or_default();
-            let clip_abs_x = parent_abs_x + clip_layout.x;
-            let clip_abs_y = parent_abs_y + clip_layout.y;
-            let clip_rect = Rect::new(clip_abs_x, clip_abs_y, clip_layout.width, clip_layout.height);
-            
-            // ScrollView ClipRect diagnostic
+        let Some(node) = self.nodes.get(&id) else { return };
+        let layout = *node.widget.layout();
+        let abs_x = parent_abs_x + layout.x;
+        let abs_y = parent_abs_y + layout.y;
+        let scroll = node.widget.as_any().downcast_ref::<crate::widgets::ScrollView>();
+        let clip_children = scroll.is_some() || node.widget.widget_type() == "TreeView";
+        let new_parent_clip = if clip_children {
+            let width = scroll.map_or(layout.width, |view| view.viewport_width());
+            let clip = Self::intersect_clip(Rect::new(abs_x, abs_y, width, layout.height), parent_clip);
             render_data.push(RenderData {
-                draw_commands: vec![DrawCommand::ClipRect { 
-                    rect: clip_rect
-                }],
-                bounds: Rect::new(clip_abs_x, clip_abs_y, clip_layout.width, clip_layout.height),
+                draw_commands: vec![DrawCommand::ClipRect { rect: clip }],
+                bounds: clip,
                 z_index: 0,
-                layer: self.nodes.get(&id).map(|n| n.layer).unwrap_or_default(),
+                layer: node.layer,
                 widget_id: id.id,
             });
-            Some(clip_rect)
+            Some(clip)
         } else {
-            // No new clip from this widget — pass through parent's clip
             parent_clip
         };
 
-        let layout = self.nodes.get(&id).map(|n| *n.widget.layout()).unwrap_or_default();
-        let abs_x = parent_abs_x + layout.x;
-        let abs_y = parent_abs_y + layout.y;
-        
         // For TreeView widgets, only render visible (expanded) nodes
         let children: Vec<WidgetId> = {
             let node = self.nodes.get(&id);
@@ -1676,30 +1627,14 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             }
         };
         
-        // For ScrollView: offset children by -scroll_offset_y so scrolled content shifts up
-        let child_abs_y = if is_scroll_view {
-            abs_y - scroll_offset_y
-        } else {
-            abs_y
-        };
-        
-        // 每30帧日志： VStack/HStack在ScrollView内部时输出parent_clip传递状态
-        let wtype = self.nodes.get(&id).map(|n| n.widget.as_ref().widget_type()).unwrap_or("");
-        if wtype == "VStack" || wtype == "HStack" {
-            let ptype = self.parent_map.get(&id)
-                .and_then(|pid| self.nodes.get(pid))
-                .map(|pn| pn.widget.widget_type())
-                .unwrap_or("");
-            }
-
+        // 滚动偏移已写入子节点布局，渲染和命中共用同一组坐标。
         for child in children {
-            self.generate_render_data_recursive(child, abs_x, child_abs_y, render_data, font_atlas, new_parent_clip);
+            self.generate_render_data_recursive(child, abs_x, abs_y, render_data, font_atlas, new_parent_clip);
         }
 
-        // For ScrollView or TreeView: ClearClip after all children are rendered
-        if is_scroll_view || is_tree_view {
+        if clip_children {
             render_data.push(RenderData {
-                draw_commands: vec![DrawCommand::ClearClip],
+                draw_commands: vec![Self::restore_clip(parent_clip)],
                 bounds: Rect::new(abs_x, abs_y, layout.width, layout.height),
                 z_index: 0,
                 layer: self.nodes.get(&id).map(|n| n.layer).unwrap_or_default(),
@@ -1707,7 +1642,22 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             });
         }
     }
-    fn offset_draw_command(cmd: &DrawCommand, offset_x: f32, offset_y: f32) -> DrawCommand {
+
+    // Vulkan 每次设置裁剪框都会覆盖前一个框。子控件（如资产网格）
+    // 只允许收窄可见区域，结束自身裁剪时恢复外层视口。
+    fn intersect_clip(rect: Rect, parent: Option<Rect>) -> Rect {
+        let x = rect.x.max(parent.map_or(0.0, |p| p.x));
+        let y = rect.y.max(parent.map_or(0.0, |p| p.y));
+        let right = (rect.x + rect.width).min(parent.map_or(f32::INFINITY, |p| p.x + p.width));
+        let bottom = (rect.y + rect.height).min(parent.map_or(f32::INFINITY, |p| p.y + p.height));
+        Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
+    }
+
+    fn restore_clip(parent: Option<Rect>) -> DrawCommand {
+        parent.map_or(DrawCommand::ClearClip, |rect| DrawCommand::ClipRect { rect })
+    }
+
+    fn offset_draw_command(cmd: &DrawCommand, offset_x: f32, offset_y: f32, parent: Option<Rect>) -> DrawCommand {
         match cmd {
             DrawCommand::Rect { bounds, width, height, fill_color, stroke_color, stroke_width, border_radius } => {
                 DrawCommand::Rect {
@@ -1760,16 +1710,10 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                 }
             }
             DrawCommand::ClipRect { rect } => {
-                DrawCommand::ClipRect {
-                    rect: Rect::new(
-                        rect.x + offset_x,
-                        rect.y + offset_y,
-                        rect.width,
-                        rect.height,
-                    ),
-                }
+                let abs = Rect::new(rect.x + offset_x, rect.y + offset_y, rect.width, rect.height);
+                DrawCommand::ClipRect { rect: Self::intersect_clip(abs, parent) }
             }
-            DrawCommand::ClearClip => DrawCommand::ClearClip,
+            DrawCommand::ClearClip => Self::restore_clip(parent),
             DrawCommand::SetTransform { transform } => DrawCommand::SetTransform { transform: *transform },
             DrawCommand::ResetTransform => DrawCommand::ResetTransform,
             DrawCommand::RectOutline { bounds, width, height, color, stroke_width } => {

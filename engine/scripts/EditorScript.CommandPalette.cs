@@ -5,12 +5,17 @@ namespace Hezhou
 {
     public static partial class EditorScript
     {
+        private const float CommandCardWidth = 560f;
+        private const float CommandRowHeight = 34f;
         private static ulong _commandPanelId;
+        private static ulong _commandCardId;
+        private static ulong _commandTitleId;
         private static ulong _commandInputId;
+        private static ulong _commandListId;
+        private static ulong _commandEmptyId;
         private static UI.WidgetCallbackDelegate _commandClickCallback;
         private static UI.InputFieldChangeCallbackDelegate _commandInputCallback;
-        private static readonly List<ulong> _commandButtons = new List<ulong>();
-        private static readonly List<string> _commandLabels = new List<string>();
+        private static readonly Dictionary<ulong, string> _commandLabels = new Dictionary<ulong, string>();
         private static readonly Dictionary<ulong, int> _commandActions = new Dictionary<ulong, int>();
         /// <summary>插件命令按钮 → action 名（内置 action 白名单）。</summary>
         private static readonly Dictionary<ulong, string> _pluginCommandActions = new Dictionary<ulong, string>();
@@ -38,12 +43,24 @@ namespace Hezhou
 
         private static void OnCommandPaletteInput(ulong widgetId, string text)
         {
-            string query = (text ?? "").Trim().ToLowerInvariant();
-            for (int i = 0; i < _commandButtons.Count; i++)
+            if (IsCommandPaletteOpen && widgetId == _commandInputId)
+                FilterCommandPalette(text);
+        }
+
+        private static int FilterCommandPalette(string text)
+        {
+            string query = (text ?? "").Trim();
+            int matches = 0;
+            foreach (var entry in _commandLabels)
             {
-                string label = _commandLabels[i].ToLowerInvariant();
-                UI.SetWidgetVisible(_commandButtons[i], query.Length == 0 || label.Contains(query));
+                bool visible = entry.Value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+                UI.SetWidgetVisible(entry.Key, visible);
+                if (visible) matches++;
             }
+            // ScrollView 只排列可见行，保留原按钮 ID 和对应的命令。
+            UI.SetWidgetVisible(_commandEmptyId, matches == 0);
+            UI.ScrollViewSetScrollOffset(_commandListId, 0f);
+            return matches;
         }
 
         private static void OnCommandClicked(ulong widgetId)
@@ -102,40 +119,55 @@ namespace Hezhou
             _commandPanelId = UI.CreatePanel(root, 0f, 0f, _screenWidth, _screenHeight, ThemeRole.Overlay);
             UI.SetWidgetLayer(_commandPanelId, 3);
 
-            float cardWidth = 560f;
-            float cardHeight = 450f;
-            float cardX = (_screenWidth - cardWidth) * 0.5f;
-            float cardY = 110f;
-            ulong card = UI.CreatePanel(_commandPanelId, cardX, cardY, cardWidth, cardHeight, ThemeRole.Elevated);
-
-            UI.CreateLabel(card, 20f, 14f, 520f, 26f, "Command Palette  ·  Ctrl+Shift+P");
-            _commandInputId = UI.CreateInputField(card, 520f, 30f);
-            UI.SetWidgetLayout(_commandInputId, 20f, 48f, 520f, 30f);
+            _commandCardId = UI.CreatePanel(_commandPanelId, 0f, 0f, 0f, 0f, ThemeRole.Elevated);
+            _commandTitleId = UI.CreateLabel(_commandCardId, 0f, 0f, "命令面板  ·  Ctrl+Shift+P");
+            _commandInputId = UI.CreateInputField(_commandCardId, 0f, 0f);
             UI.InputFieldSetPlaceholder(_commandInputId, "输入命令...");
             UI.InputFieldSetOnChange(_commandInputId, _commandInputCallback);
 
-            _commandButtons.Clear();
-            _commandLabels.Clear();
-            _commandActions.Clear();
-            _pluginCommandActions.Clear();
-            float y = 92f;
+            _commandListId = UI.CreateScrollView(_commandCardId, 0f, 0f, 0f, 0f);
+            LayoutCommandPalette();
             for (int i = 0; i < CommandNames.Length; i++)
-            {
-                ulong button = UI.CreateButton(card, 520f, 30f, CommandNames[i]);
-                UI.SetWidgetLayout(button, 20f, y, 520f, 30f);
-                UI.SetOnClick(button, _commandClickCallback);
-                UI.ThemeSetBackground(button, ThemeRole.ButtonSecondaryBg);
-                UI.ThemeSetText(button, ThemeRole.TextPrimary);
-                _commandButtons.Add(button);
-                _commandLabels.Add(CommandNames[i]);
-                _commandActions[button] = i;
-                y += 32f;
-            }
-            AppendPluginCommands(card, ref y);
+                _commandActions[AddCommandButton(CommandNames[i])] = i;
+            AppendPluginCommands();
+            _commandEmptyId = UI.CreateLabel(_commandListId, CommandCardWidth, CommandRowHeight, "没有匹配的命令");
+            UI.ThemeSetText(_commandEmptyId, ThemeRole.TextSecondary);
+            UI.SetWidgetVisible(_commandEmptyId, false);
+        }
+
+        private static void LayoutCommandPalette()
+        {
+            if (!IsCommandPaletteOpen) return;
+            float width = Math.Max(1f, Math.Min(CommandCardWidth, _screenWidth - 24f));
+            float height = Math.Max(1f, Math.Min(450f, _screenHeight - 24f));
+            float inset = Math.Min(16f, width * 0.05f);
+            float innerWidth = width - 2f * inset;
+            bool showTitle = height >= 180f && width >= 280f;
+            float inputY = showTitle ? 44f : 8f;
+            float listY = inputY + 44f;
+            // 窗口足够高时展示完整行，避免底部只露出半条命令。
+            if (height >= listY + CommandRowHeight)
+                height = listY + (float)Math.Floor((height - listY) / CommandRowHeight) * CommandRowHeight;
+            UI.SetWidgetLayout(_commandPanelId, 0f, 0f, _screenWidth, _screenHeight);
+            UI.SetWidgetLayout(_commandCardId, (_screenWidth - width) / 2f, (_screenHeight - height) / 2f, width, height);
+            UI.SetWidgetVisible(_commandTitleId, showTitle);
+            UI.SetWidgetLayout(_commandTitleId, inset, 10f, innerWidth, 26f);
+            UI.SetWidgetLayout(_commandInputId, inset, inputY, innerWidth, 32f);
+            UI.SetWidgetLayout(_commandListId, 0f, listY, width, Math.Max(1f, height - listY));
+        }
+
+        private static ulong AddCommandButton(string label)
+        {
+            ulong button = UI.CreateButton(_commandListId, CommandCardWidth, CommandRowHeight, label);
+            UI.SetOnClick(button, _commandClickCallback);
+            UI.ThemeSetBackground(button, ThemeRole.ButtonSecondaryBg);
+            UI.ThemeSetText(button, ThemeRole.TextPrimary);
+            _commandLabels[button] = label;
+            return button;
         }
 
         /// <summary>把启用插件的声明命令追加到命令面板（action 白名单内）。</summary>
-        private static void AppendPluginCommands(ulong card, ref float y)
+        private static void AppendPluginCommands()
         {
             string projectRoot = System.IO.Directory.GetCurrentDirectory();
             string json = UI.PluginCommandsJson(projectRoot);
@@ -156,15 +188,7 @@ namespace Hezhou
                 if (title.Length > 0 && action.Length > 0)
                 {
                     string label = "[插件] " + title + (shortcut.Length > 0 ? "    " + shortcut : "");
-                    ulong button = UI.CreateButton(card, 520f, 30f, label);
-                    UI.SetWidgetLayout(button, 20f, y, 520f, 30f);
-                    UI.SetOnClick(button, _commandClickCallback);
-                    UI.ThemeSetBackground(button, ThemeRole.ButtonSecondaryBg);
-                    UI.ThemeSetText(button, ThemeRole.TextPrimary);
-                    _commandButtons.Add(button);
-                    _commandLabels.Add(label);
-                    _pluginCommandActions[button] = action;
-                    y += 32f;
+                    _pluginCommandActions[AddCommandButton(label)] = action;
                     appended++;
                 }
                 int nextOpen = json.IndexOf('{', close + 1);
@@ -230,8 +254,11 @@ namespace Hezhou
             {
                 UI.RemoveWidget(_commandPanelId);
                 _commandPanelId = 0;
+                _commandCardId = 0;
+                _commandTitleId = 0;
                 _commandInputId = 0;
-                _commandButtons.Clear();
+                _commandListId = 0;
+                _commandEmptyId = 0;
                 _commandLabels.Clear();
                 _commandActions.Clear();
                 _pluginCommandActions.Clear();
@@ -240,5 +267,15 @@ namespace Hezhou
 
         public static void TestShowCommandPalette() { ShowCommandPalette(); }
         public static void TestHideCommandPalette() { HideCommandPalette(); }
+        public static int TestFilterCommandPalette(string query) { return FilterCommandPalette(query); }
+
+        public static bool TestCommandPaletteScrollable()
+        {
+            if (UI.WidgetGetType(_commandListId) != "ScrollView") return false;
+            foreach (ulong button in _commandLabels.Keys)
+                if (UI.WidgetGetParent(button) != _commandListId) return false;
+            return UI.WidgetGetParent(_commandEmptyId) == _commandListId
+                && UI.WidgetGetLayout(_commandListId)[3] < _commandLabels.Count * CommandRowHeight;
+        }
     }
 }

@@ -378,7 +378,10 @@ impl Widget for TreeView {
             
             EventType::MouseWheel => {
                 if let EventData::Wheel(wheel) = &event.data {
-                    let delta = wheel.delta_y * 20.0 * self.content_scale;
+                    if self.max_scroll_offset <= 0.0 {
+                        return EventResult::Ignored;
+                    }
+                    let delta = -wheel.delta_y * 20.0 * self.content_scale;
                     self.scroll_offset = (self.scroll_offset + delta).clamp(0.0, self.max_scroll_offset);
                     self.flags.dirty_layout = true;
                     self.flags.dirty_render = true;

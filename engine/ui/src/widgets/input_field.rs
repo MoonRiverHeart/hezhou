@@ -1,3 +1,4 @@
+use crate::luma::{self, controls, ScaledCanvas};
 use crate::canvas::*;
 use crate::event::*;
 use crate::layout::*;
@@ -296,22 +297,18 @@ impl Widget for InputField {
         self.is_focused = global_focused == self.id.id;
         
         let t = crate::theme::colors();
-        let current_style = if self.is_focused {
-            Style::new()
-                .with_background(t.input_bg)
-                .with_border(t.input_focus, 2.0, 4.0)
-        } else {
-            match self.state {
-                WidgetState::Hovered => Style::new()
-                    .with_background(t.input_bg)
-                    .with_border(t.border_strong, 1.0, 4.0),
-                _ => self.style,
-            }
-        };
-        
-        let rect = Rect::new(0.0, 0.0, self.layout.width, self.layout.height);
-        canvas.draw_rect(rect, &current_style);
-        
+        let mut palette = luma::theme();
+        palette.surface = luma::rgb(self.style.background_color);
+        palette.border = luma::rgb(self.style.border_color);
+        palette.accent = luma::rgb(t.input_focus);
+        controls::input_frame(
+            &mut ScaledCanvas::new(canvas, self.content_scale),
+            luma::bounds(&self.layout, self.content_scale),
+            palette,
+            self.state == WidgetState::Hovered,
+            self.is_focused,
+        );
+
         let font_size = 14.0 * self.content_scale;
         
         if self.has_selection && !self.text.is_empty() {
@@ -379,7 +376,7 @@ impl Widget for InputField {
                 canvas.draw_line(
                     Point::new(cursor_x, cursor_y1),
                     Point::new(cursor_x, cursor_y2),
-                    Color::white(),
+                    t.text_primary,
                     1.0
                 );
             }

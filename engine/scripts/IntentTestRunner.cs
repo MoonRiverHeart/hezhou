@@ -358,10 +358,27 @@ namespace Hezhou
         private static string CommandPalette()
         {
             EditorScript.TestShowCommandPalette();
-            if (!EditorScript.IsCommandPaletteOpen) throw new Exception("command palette did not open");
-            EditorScript.TestHideCommandPalette();
-            if (EditorScript.IsCommandPaletteOpen) throw new Exception("command palette did not close");
-            return "command palette open/close";
+            try
+            {
+                if (!EditorScript.IsCommandPaletteOpen) throw new Exception("命令面板未打开");
+                if (!EditorScript.TestCommandPaletteScrollable()) throw new Exception("命令行未放入滚动区域");
+                int count = EditorScript.TestFilterCommandPalette("");
+                if (count < 15) throw new Exception("内置命令不完整");
+                if (EditorScript.TestFilterCommandPalette("  cTrL+n  ") < 1)
+                    throw new Exception("快捷键搜索未忽略大小写或前后空格");
+                if (EditorScript.TestFilterCommandPalette("纹理页停靠") < 1)
+                    throw new Exception("末尾命令无法检索");
+                if (EditorScript.TestFilterCommandPalette("__hezhou_no_such_command__") != 0)
+                    throw new Exception("应显示空结果");
+                if (EditorScript.TestFilterCommandPalette(" ") != count)
+                    throw new Exception("清空搜索后未恢复全部命令");
+            }
+            finally
+            {
+                EditorScript.TestHideCommandPalette();
+            }
+            if (EditorScript.IsCommandPaletteOpen) throw new Exception("命令面板未关闭");
+            return "命令面板打开、滚动容器、搜索、空结果、恢复和关闭";
         }
 
         private static string ShiftRangeSelect()

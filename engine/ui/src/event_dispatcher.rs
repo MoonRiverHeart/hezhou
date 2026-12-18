@@ -12,6 +12,7 @@ pub struct EventDispatcher {
     gesture_recognizer: Arc<Mutex<GestureRecognizer>>,
     dfx: Arc<Mutex<DfxSystem>>,
     hovered_widget: Option<WidgetId>,
+    drag_capture: Option<(u32, WidgetId)>,
 }
 
 impl EventDispatcher {
@@ -21,10 +22,12 @@ impl EventDispatcher {
             gesture_recognizer: Arc::new(Mutex::new(GestureRecognizer::new(Arc::clone(&dfx)))),
             dfx,
             hovered_widget: None,
+            drag_capture: None,
         }
     }
 
     pub fn set_widget_tree(&mut self, tree: Arc<Mutex<WidgetTree>>) {
+        self.drag_capture = None;
         self.widget_tree = tree;
     }
 
@@ -33,6 +36,24 @@ impl EventDispatcher {
     }
 
     pub fn dispatch_event(&mut self, event: &mut Event) {
+        // 拖动滑块或滚动条时，指针移出控件后仍向最初按下的目标发送移动和释放。
+        if let Some((pointer, id)) = self.drag_capture {
+            if matches!(&event.data, EventData::Touch(touch) if touch.pointer_id == pointer)
+                && matches!(
+                    event.event_type,
+                    EventType::TouchMove | EventType::TouchEnd | EventType::TouchCancel
+                )
+            {
+                if event.event_type != EventType::TouchMove {
+                    self.drag_capture = None;
+                }
+                event.target = id;
+                self.dispatch_to_widget(id, event);
+                event.stopped = true;
+                return;
+            }
+        }
+
         if event.event_type == EventType::TouchBegin {
             let focused_id = crate::thunk::ui_get_focused_input_field();
             if focused_id != 0 {
@@ -122,8 +143,9 @@ impl EventDispatcher {
                 let point = Point::new(mouse.x, mouse.y);
                 (self.widget_tree.lock().hit_test(point), point)
             }
-            EventData::Key(_) => {
-                (None, Point::new(0.0, 0.0))
+            EventData::Wheel(wheel) => {
+                let point = Point::new(wheel.x, wheel.y);
+                (self.widget_tree.lock().hit_test(point), point)
             }
             _ => (None, Point::new(0.0, 0.0)),
         };
@@ -134,13 +156,41 @@ impl EventDispatcher {
             return;
         }
         
-event.target = target.unwrap_or(WidgetId::invalid());
+        event.target = target.unwrap_or(WidgetId::invalid());
 
-        let path = self.widget_tree.lock().find_path(event.target);
+        let tree = self.widget_tree.lock();
+        let path = tree.find_path(event.target);
 
-        self.dispatch_capturing(&path, event);
+        // 滚轮从命中控件向外只冒泡一次，弹层空白也应遮住下层面板和场景。
+        if event.event_type == EventType::MouseWheel {
+            let layer = tree.get_widget_layer(event.target);
+            let modal = layer >= RenderLayer::Popup;
+            let start = path
+                .iter()
+                .rposition(|&id| modal && tree.get_widget_layer(id) < layer)
+                .map_or(0, |i| i + 1);
+            drop(tree);
+            self.dispatch_bubbling(&path[start..], event);
+            event.stopped |= modal;
+            return;
+        }
 
-        if !event.immediate_stopped {
+        // 滑块和滚动条优先于祖先的分隔条，避免一次按下启动两个拖动。
+        let drag_target = event.event_type == EventType::TouchBegin
+            && tree
+                .get_widget(event.target)
+                .is_some_and(|widget| matches!(widget.widget_type(), "ScrollView" | "Slider"));
+        drop(tree);
+        if drag_target {
+            if let EventData::Touch(touch) = &event.data {
+                if self.dispatch_to_widget(event.target, event) == EventResult::Handled {
+                    self.drag_capture = Some((touch.pointer_id, event.target));
+                    event.stopped = true;
+                    return;
+                }
+            }
+        } else {
+            self.dispatch_capturing(&path, event);
             self.dispatch_bubbling(&path, event);
         }
 
@@ -316,119 +366,58 @@ event.target = target.unwrap_or(WidgetId::invalid());
         }
     }
 
-fn dispatch_capturing(&mut self, path: &[WidgetId], event: &mut Event) {
-        // Capturing phase: iterate from root to target's PARENT (skip target itself).
-        // Target widget only receives events in the bubbling phase.
-        // This follows W3C DOM event model: capture → target → bubble.
-        let capture_path = if path.len() > 1 {
-            &path[..path.len() - 1]
-        } else {
-            // Single-element path (target is root): no capturing phase needed
-            &path[..0]
-        };
-        
-        for widget_id in capture_path {
-            if event.immediate_stopped {
-                break;
-            }
-
-            let abs_layout = {
-                let tree = self.widget_tree.lock();
-                tree.get_absolute_layout(*widget_id)
-            };
-            
-            // Convert Touch coordinates to local coords for capturing phase (same as bubbling)
-            let converted_event = if let Some(abs_layout) = abs_layout {
-                if let EventData::Touch(touch_data) = &event.data {
-                    let window_x = touch_data.x;
-                    let window_y = touch_data.y;
-                    let relative_x = window_x - abs_layout.x;
-                    let relative_y = window_y - abs_layout.y;
-                    
-                    let mut converted = event.clone();
-                    converted.data = EventData::Touch(TouchData::new(relative_x, relative_y, touch_data.pointer_id));
-                    Some(converted)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            let mut tree = self.widget_tree.lock();
-            if let Some(widget) = tree.get_widget_mut(*widget_id) {
-                let result = if let Some(converted) = converted_event {
-                    widget.as_mut().on_event(&converted)
-                } else {
-                    widget.as_mut().on_event(event)
-                };
-                match result {
-                    EventResult::ImmediateStop => {
-                        event.immediate_stopped = true;
+    // 捕获、冒泡和越界拖动共用局部坐标，保留修饰键和指针编号。
+    // 右键菜单以屏幕坐标定位，不能跟随控件偏移。
+    fn dispatch_to_widget(&self, id: WidgetId, event: &Event) -> EventResult {
+        let mut tree = self.widget_tree.lock();
+        let mut local = event.clone();
+        if event.event_type != EventType::RightClick {
+            if let Some(layout) = tree.get_absolute_layout(id) {
+                match &mut local.data {
+                    EventData::Touch(touch) => {
+                        touch.x -= layout.x;
+                        touch.y -= layout.y;
+                    }
+                    EventData::Mouse(mouse) => {
+                        mouse.x -= layout.x;
+                        mouse.y -= layout.y;
+                    }
+                    EventData::Wheel(wheel) => {
+                        wheel.x -= layout.x;
+                        wheel.y -= layout.y;
                     }
                     _ => {}
                 }
             }
         }
+        tree.get_widget_mut(id)
+            .map_or(EventResult::Ignored, |widget| widget.on_event(&local))
     }
 
-    fn dispatch_bubbling(&mut self, path: &[WidgetId], event: &mut Event) {
-        for widget_id in path.iter().rev() {
+    fn dispatch_capturing(&self, path: &[WidgetId], event: &mut Event) {
+        // 目标控件在冒泡阶段处理，捕获只遍历其祖先。
+        for &id in path.iter().take(path.len().saturating_sub(1)) {
+            if event.immediate_stopped {
+                break;
+            }
+            if self.dispatch_to_widget(id, event) == EventResult::ImmediateStop {
+                event.immediate_stopped = true;
+            }
+        }
+    }
+
+    fn dispatch_bubbling(&self, path: &[WidgetId], event: &mut Event) {
+        for &id in path.iter().rev() {
             if event.stopped || event.immediate_stopped {
                 break;
             }
-
-            let abs_layout = {
-                let tree = self.widget_tree.lock();
-                tree.get_absolute_layout(*widget_id)
-            };
-            
-            // RightClick事件保持绝对屏幕坐标（context menu定位需要屏幕位置）
-            // 其他Touch/Mouse事件做坐标转换（屏幕绝对坐标 → widget局部坐标）
-            let should_convert_coords = event.event_type != EventType::RightClick;
-            
-            let converted_event = if should_convert_coords {
-                if let Some(abs_layout) = abs_layout {
-                    match &event.data {
-                        EventData::Touch(touch_data) => {
-                            let relative_x = touch_data.x - abs_layout.x;
-                            let relative_y = touch_data.y - abs_layout.y;
-                            let mut converted = event.clone();
-                            converted.data = EventData::Touch(TouchData::new(relative_x, relative_y, touch_data.pointer_id));
-                            Some(converted)
-                        }
-                        EventData::Mouse(mouse_data) => {
-                            let relative_x = mouse_data.x - abs_layout.x;
-                            let relative_y = mouse_data.y - abs_layout.y;
-                            let mut converted = event.clone();
-                            converted.data = EventData::Mouse(MouseData::new(relative_x, relative_y, mouse_data.button));
-                            Some(converted)
-                        }
-                        _ => None
-                    }
-                } else {
-                    None
+            match self.dispatch_to_widget(id, event) {
+                EventResult::Handled if event.event_type == EventType::MouseWheel => {
+                    event.stopped = true;
                 }
-            } else {
-                None  // RightClick: 保持绝对坐标不转换
-            };
-
-            let mut tree = self.widget_tree.lock();
-            if let Some(widget) = tree.get_widget_mut(*widget_id) {
-                let result = if let Some(converted) = converted_event {
-                    widget.as_mut().on_event(&converted)
-                } else {
-                    widget.as_mut().on_event(event)
-                };
-                match result {
-                    EventResult::Stopped => {
-                        event.stopped = true;
-                    }
-                    EventResult::ImmediateStop => {
-                        event.immediate_stopped = true;
-                    }
-                    _ => {}
-                }
+                EventResult::Stopped => event.stopped = true,
+                EventResult::ImmediateStop => event.immediate_stopped = true,
+                _ => {}
             }
         }
     }

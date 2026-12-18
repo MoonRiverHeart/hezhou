@@ -1,3 +1,4 @@
+use crate::luma::{self, controls, ScaledCanvas};
 use crate::canvas::*;
 use crate::event::*;
 use crate::layout::*;
@@ -28,16 +29,14 @@ impl Checkbox {
             parent_id: WidgetId::invalid(),
             children: Vec::new(),
             layout: Layout::new(0.0, 0.0, 100.0, 24.0),
-            style: Style::new()
-                .with_background(Color::new(0.18, 0.18, 0.22, 1.0))
-                .with_border(Color::new(0.4, 0.4, 0.4, 1.0), 2.0, 0.0),
+            style: Style::new(),
             state: WidgetState::Normal,
             flags: crate::widget::WidgetFlags::default(),
             checked: false,
             text: text.to_string(),
             text_style: TextStyle::new()
                 .with_size(16.0)
-                .with_color(Color::white())
+                .with_color(crate::theme::colors().text_primary)
                 .with_alignment(TextAlignment {
                     horizontal: crate::types::HorizontalAlignment::Left,
                     vertical: crate::types::VerticalAlignment::Center,
@@ -137,10 +136,8 @@ impl Widget for Checkbox {
         let (text_width, text_height) =
             font_atlas.measure_text(0, &self.text, self.text_style.font_size);
 
-        let checkbox_size = 20.0 * self.content_scale;
-        let gap = 8.0 * self.content_scale;
-        let width = text_width + checkbox_size + gap;
-        let height = text_height.max(checkbox_size);
+        let width = text_width + controls::CHECK_LABEL_OFFSET * self.content_scale;
+        let height = text_height.max(controls::CHECK_SIZE * self.content_scale);
 
         (width, height)
     }
@@ -169,78 +166,23 @@ impl Widget for Checkbox {
         Some(&self.text)
     }
 
+    fn set_text_color(&mut self, color: Color) {
+        self.text_style.font_color = color;
+        self.flags.dirty_render = true;
+    }
+
     fn draw(&mut self, canvas: &mut Canvas) {
-        let width = self.layout.width;
-        let height = self.layout.height;
-        let content_scale = self.content_scale;
-        let checkbox_size = 20.0 * content_scale;
-        let gap = 8.0 * content_scale;
-        let padding_y = (height - checkbox_size) / 2.0;
-
-        // Background panel with hover/pressed state
-        let bg_color = if self.checked {
-            match self.state {
-                WidgetState::Hovered => Color::new(0.20, 0.50, 0.20, 1.0),
-                WidgetState::Pressed => Color::new(0.15, 0.45, 0.15, 1.0),
-                _ => Color::new(0.15, 0.45, 0.15, 1.0),
-            }
-        } else {
-            match self.state {
-                WidgetState::Hovered => Color::new(0.23, 0.23, 0.27, 1.0),
-                WidgetState::Pressed => Color::new(0.18, 0.18, 0.22, 1.0),
-                _ => Color::new(0.18, 0.18, 0.22, 1.0),
-            }
-        };
-
-        canvas.draw_rect(
-            Rect::new(0.0, 0.0, width, height),
-            &Style::new()
-                .with_background(bg_color)
-                .with_border(Color::transparent(), 0.0, 2.0),
+        let mut painter = ScaledCanvas::new(canvas, self.content_scale);
+        let label = controls::checkbox(
+            &mut painter,
+            luma::bounds(&self.layout, self.content_scale),
+            luma::theme(),
+            self.checked,
+            matches!(self.state, WidgetState::Hovered | WidgetState::Pressed),
+            u8::from(self.checked) as f32,
         );
-
-        // Checkbox square
-        let cb_x = 4.0 * content_scale;
-        let cb_y = padding_y;
-
-        if self.checked {
-            // Filled square with green background
-            canvas.draw_rect(
-                Rect::new(cb_x, cb_y, checkbox_size, checkbox_size),
-                &Style::new()
-                    .with_background(Color::new(0.15, 0.45, 0.15, 1.0))
-                    .with_border(Color::new(0.2, 0.9, 0.2, 1.0), 2.0, 2.0),
-            );
-            // Checkmark symbol ✓
-            canvas.draw_text(
-                Rect::new(cb_x, cb_y, checkbox_size, checkbox_size),
-                "\u{2713}",
-                &TextStyle::new()
-                    .with_size(14.0 * content_scale)
-                    .with_color(Color::new(0.2, 0.9, 0.2, 1.0))
-                    .with_alignment(TextAlignment {
-                        horizontal: crate::types::HorizontalAlignment::Center,
-                        vertical: crate::types::VerticalAlignment::Center,
-                    }),
-            );
-        } else {
-            // Empty square with border
-            canvas.draw_rect(
-                Rect::new(cb_x, cb_y, checkbox_size, checkbox_size),
-                &Style::new()
-                    .with_background(Color::new(0.12, 0.12, 0.15, 1.0))
-                    .with_border(Color::new(0.4, 0.4, 0.4, 1.0), 2.0, 2.0),
-            );
-        }
-
-        // Text label to the right of checkbox
-        let text_x = cb_x + checkbox_size + gap;
-        let text_width_available = width - text_x;
-        canvas.draw_text(
-            Rect::new(text_x, 0.0, text_width_available, height),
-            &self.text,
-            &self.text_style,
-        );
+        let rect = painter.rect(label);
+        canvas.draw_text(rect, &self.text, &self.text_style);
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {

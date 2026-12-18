@@ -1006,6 +1006,7 @@ namespace Hezhou
             _screenHeight = height;
             
             UpdateLayout();
+            LayoutCommandPalette();
         }
 
         private static void UpdateLayout()

@@ -4,7 +4,7 @@ use crate::layout::*;
 use crate::style::*;
 use crate::types::*;
 use crate::widget::*;
-use std::sync::Mutex;
+use crate::luma::{self, controls};
 
 pub struct Button {
     id: WidgetId,
@@ -169,29 +169,31 @@ impl Widget for Button {
     fn draw(&mut self, canvas: &mut Canvas) {
         let width = self.layout.width;
         let height = self.layout.height;
-        let padding = 15.0;
-
-        let base = self.style.background_color;
-        let mut current_style = match self.state {
-            WidgetState::Hovered => Style::new()
-                .with_background(lighten(base, 0.06))
-                .with_border(crate::theme::colors().border_strong, 1.0, 6.0),
-            WidgetState::Pressed => Style::new()
-                .with_background(darken(base, 0.08))
-                .with_border(crate::theme::colors().accent, 1.0, 6.0),
-            WidgetState::Disabled => Style::new()
-                .with_background(Color::new(0.5, 0.5, 0.5, 0.3))
-                .with_border(crate::theme::colors().border, 1.0, 6.0),
-            _ => self.style,
+        let t = crate::theme::colors();
+        let mut style = self.style;
+        let base = style.background_color;
+        let mut palette = luma::theme();
+        palette.accent = luma::rgb(base);
+        (palette.hover, palette.pressed) = if palette.accent == luma::rgb(t.button_primary_bg) {
+            (luma::rgb(t.button_primary_hover), luma::rgb(t.button_primary_pressed))
+        } else if palette.accent == luma::rgb(t.button_secondary_bg) {
+            (luma::rgb(t.button_secondary_hover), luma::rgb(t.button_secondary_pressed))
+        } else {
+            (luma_ui::mix(palette.accent, 0xffffff, 0.12), luma_ui::mix(palette.accent, 0, 0.15))
         };
-        if base.a <= 0.01 {
-            current_style.border_color = Color::transparent();
-            current_style.border_width = 0.0;
+        let pressed = self.state == WidgetState::Pressed;
+        let hover = self.state == WidgetState::Hovered || pressed;
+        style.background_color = luma::color(controls::button_color(palette, hover, pressed))
+            .with_alpha(base.a);
+        if self.state == WidgetState::Disabled {
+            style.opacity *= 0.5;
         }
-
-        canvas.draw_rect(Rect::new(0.0, 0.0, width, height), &current_style);
-
-        canvas.draw_text(Rect::new(padding, padding, width - padding * 2.0, height - padding * 2.0), &self.text, &self.text_style);
+        if base.a <= 0.01 {
+            style.border_width = 0.0;
+        }
+        let bounds = Rect::new(0.0, 0.0, width, height);
+        canvas.draw_rect(bounds, &style);
+        canvas.draw_text(bounds, &self.text, &self.text_style);
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {
@@ -232,12 +234,4 @@ impl Widget for Button {
 
         EventResult::Ignored
     }
-}
-
-fn lighten(c: Color, amount: f32) -> Color {
-    Color::new((c.r + amount).min(1.0), (c.g + amount).min(1.0), (c.b + amount).min(1.0), c.a)
-}
-
-fn darken(c: Color, amount: f32) -> Color {
-    Color::new((c.r - amount).max(0.0), (c.g - amount).max(0.0), (c.b - amount).max(0.0), c.a)
 }

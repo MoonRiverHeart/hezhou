@@ -273,6 +273,9 @@ impl Widget for SplitView {
 
             EventType::MouseWheel => {
                 if let EventData::Wheel(wheel) = &event.data {
+                    if event.target != self.id || !self.is_in_divider_area(wheel.x, wheel.y) {
+                        return EventResult::Ignored;
+                    }
                     let delta = -wheel.delta_y * 0.02;
                     let new_ratio = (self.split_ratio + delta).clamp(self.min_ratio, self.max_ratio);
                     if new_ratio != self.split_ratio {

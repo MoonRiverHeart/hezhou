@@ -3,6 +3,12 @@
 > 当前仓库版本：**0.4.0 RC**（最近发布版本 **v0.3.0**；1.0 尚未发布）。
 > 发布页：<https://github.com/MoonRiverHeart/hezhou/releases>
 
+## 共用 Luma UI
+
+此分支从同级的 `luma-ui` 目录复用基础控件。请保留配套的两个源码目录。
+[接入说明与测试](docs/LUMA_UI.md)介绍了控件分工、编译和命令面板验证方式。
+场景、脚本、编辑器布局和 Vulkan 预览继续由 Hezhou 管理。
+
 ## 文档入口
 
 | 文档 | 内容 |

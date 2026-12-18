@@ -111,6 +111,28 @@ struct SkinnedMeshGpu {
     vertex_count: u32,
 }
 
+// Hezhou 和 Luma 的主题值已经是 sRGB。优先选择 UNORM，避免交换链
+// 在写入时再次做线性到 sRGB 的转换，导致控件对比度下降。
+fn ui_surface_format(formats: &[vk::SurfaceFormatKHR]) -> Option<vk::SurfaceFormatKHR> {
+    formats.iter().find(|f| {
+        f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+            && matches!(f.format, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM)
+    }).or_else(|| formats.first()).copied()
+}
+
+fn ui_swapchain_usage(caps: &vk::SurfaceCapabilitiesKHR) -> vk::ImageUsageFlags {
+    vk::ImageUsageFlags::COLOR_ATTACHMENT
+        | (caps.supported_usage_flags & vk::ImageUsageFlags::TRANSFER_SRC)
+}
+
+fn screenshot_rgba(format: vk::Format, bytes: &mut [u8]) {
+    if matches!(format, vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB) {
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+}
+
 pub struct UIVulkanRenderer {
     glfw: Glfw,
     window: PWindow,
@@ -160,6 +182,8 @@ pub struct UIVulkanRenderer {
     new_extent: vk::Extent2D,
     pending_offscreen_resize: Option<vk::Extent2D>,  // Deferred FBO recreation to avoid mid-frame device_wait_idle
     swapchain_format: vk::Format,
+    swapchain_color_space: vk::ColorSpaceKHR,
+    swapchain_usage: vk::ImageUsageFlags,
     physical_device: vk::PhysicalDevice,
     first_frame: bool,  // Track first frame for correct image layout transitions
     triangle_angle: f32,
@@ -415,8 +439,8 @@ impl UIVulkanRenderer {
             
             let surface_formats = surface_loader.get_physical_device_surface_formats(physical_device, surface)
                 .map_err(|e| format!("Failed to get surface formats: {}", e))?;
-            let format = surface_formats[0].format;
-            let color_space = surface_formats[0].color_space;
+            let vk::SurfaceFormatKHR { format, color_space } = ui_surface_format(&surface_formats)
+                .ok_or_else(|| "当前设备没有可用的交换链格式".to_string())?;
             
             let surface_caps = surface_loader.get_physical_device_surface_capabilities(physical_device, surface)
                 .map_err(|e| format!("Failed to get surface caps: {}", e))?;
@@ -434,7 +458,7 @@ impl UIVulkanRenderer {
                 image_color_space: color_space,
                 image_extent: extent,
                 image_array_layers: 1,
-                image_usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+                image_usage: ui_swapchain_usage(&surface_caps),
                 image_sharing_mode: vk::SharingMode::EXCLUSIVE,
                 pre_transform: surface_caps.current_transform,
                 composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
@@ -1755,6 +1779,8 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 new_extent: extent,
                 pending_offscreen_resize: None,
                 swapchain_format: format,
+                swapchain_color_space: color_space,
+                swapchain_usage: ui_swapchain_usage(&surface_caps),
                 physical_device,
                 triangle_angle: 0.0,
                 last_frame_time: 0.0,
@@ -3792,10 +3818,10 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             surface: self.surface,
             min_image_count: 2,
             image_format: self.swapchain_format,
-            image_color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            image_color_space: self.swapchain_color_space,
             image_extent: extent,
             image_array_layers: 1,
-            image_usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+            image_usage: ui_swapchain_usage(&surface_caps),
             image_sharing_mode: vk::SharingMode::EXCLUSIVE,
             pre_transform: surface_caps.current_transform,
             composite_alpha: vk::CompositeAlphaFlagsKHR::OPAQUE,
@@ -3805,6 +3831,7 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             ..Default::default()
         }, None).map_err(|e| format!("Failed to recreate swapchain: {}", e))?;
         
+        self.swapchain_usage = ui_swapchain_usage(&surface_caps);
         self.swapchain_loader.destroy_swapchain(old_swapchain, None);
         
         let swapchain_images = self.swapchain_loader.get_swapchain_images(swapchain)
@@ -5670,6 +5697,18 @@ pub fn process_events(&mut self) {
                     
                     self.input_handler.lock().on_mouse_event(&mouse_event, self.frame_count);
                 }
+                WindowEvent::Scroll(dx, dy) => {
+                    let (x, y) = self.window.get_cursor_pos();
+                    let mouse_event = MouseEvent {
+                        action: MouseAction::Scroll,
+                        button: MouseButton::None,
+                        x: x as f32,
+                        y: y as f32,
+                        dx: dx as f32,
+                        dy: dy as f32,
+                    };
+                    self.input_handler.lock().on_mouse_event(&mouse_event, self.frame_count);
+                }
                 WindowEvent::Key(key, _, action, mods) => {
                     let action_raw = match action {
                         glfw::Action::Press => 1,
@@ -5764,6 +5803,12 @@ pub fn process_events(&mut self) {
     }
     
     pub fn capture_screenshot(&mut self, filepath: &str) -> Result<(), String> {
+        if !self.swapchain_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
+            || !matches!(self.swapchain_format, vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB
+                | vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB)
+        {
+            return Err("当前交换链不支持读取 8 位 RGBA/BGRA 截图".to_string());
+        }
         unsafe {
             self.device.device_wait_idle()
                 .map_err(|e| format!("Failed to wait for device idle: {}", e))?;
@@ -5967,10 +6012,10 @@ pub fn process_events(&mut self) {
             
             let data_slice = std::slice::from_raw_parts(data_ptr as *const u8, buffer_size);
             
-            // offscreen_image格式是R8G8B8A8_UNORM（RGBA），像素数据已是RGBA顺序
-            // 无需BGRA→RGBA转换（swapchain格式才是BGRA，offscreen不是）
-            let pixels: Vec<u8> = data_slice.to_vec();
-            
+            // 全窗口截图读取交换链，与使用固定 RGBA 格式的场景预览分开处理。
+            let mut pixels = data_slice.to_vec();
+            screenshot_rgba(self.swapchain_format, &mut pixels);
+
             self.device.unmap_memory(buffer_memory);
             
             let img_buffer: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> = 
@@ -7122,5 +7167,28 @@ pub fn process_events(&mut self) {
         }
         
         self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Cleanup complete", file!(), line!());
+    }
+}
+
+#[cfg(test)]
+mod ui_color_tests {
+    use super::*;
+
+    #[test]
+    fn keep_srgb_theme_values_and_read_back_blue_accent() {
+        let srgb = vk::SurfaceFormatKHR {
+            format: vk::Format::B8G8R8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let unorm = vk::SurfaceFormatKHR { format: vk::Format::B8G8R8A8_UNORM, ..srgb };
+        assert_eq!(ui_surface_format(&[srgb, unorm]).unwrap().format, unorm.format);
+        assert_eq!(ui_surface_format(&[srgb]).unwrap().format, srgb.format);
+        assert!(ui_surface_format(&[]).is_none());
+
+        let mut pixels = [255, 141, 76, 255, 22, 17, 14, 128];
+        screenshot_rgba(unorm.format, &mut pixels);
+        assert_eq!(pixels, [76, 141, 255, 255, 14, 17, 22, 128]);
+        screenshot_rgba(vk::Format::R8G8B8A8_UNORM, &mut pixels);
+        assert_eq!(pixels, [76, 141, 255, 255, 14, 17, 22, 128]);
     }
 }

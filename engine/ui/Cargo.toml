@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+luma-ui.workspace = true
 hezhou-core = { path = "../core" }
 hezhou-dfx = { path = "../dfx" }
 hezhou-rhi = { path = "../rhi" }

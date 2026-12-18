@@ -31,6 +31,7 @@ version = "1.0.2"
 edition = "2021"
 
 [workspace.dependencies]
+luma-ui = { path = "../../luma-ui", default-features = false }
 parking_lot = "0.12"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 wrapped_mono = "0.3.1"
