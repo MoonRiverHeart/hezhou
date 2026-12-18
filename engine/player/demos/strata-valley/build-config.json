@@ -1,0 +1,17 @@
+{
+  "product_name": "StrataLab",
+  "third_person_demo": false,
+  "executable_name": "strata-valley",
+  "start_scene": "scenes/main.scene",
+  "quality": "medium",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "mode": "windowed",
+    "title": "层岩谷 · Strata Valley"
+  },
+  "version": "1.0.0",
+  "log_dir": "logs",
+  "required_font": null,
+  "target": "windows"
+}

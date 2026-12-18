@@ -409,6 +409,42 @@ jobs:
           name: hezhou-player-fixture-${{ matrix.os }}
           path: dist/player-fixture/**
 
+      - name: Build standalone Strata Valley and verify the packaged scene
+        if: runner.os == 'Windows'
+        working-directory: engine
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          cargo build --release -p hezhou-player --bins --features standalone
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/build_strata.py --out ../dist/StrataValley
+
+      - name: Upload the standalone Windows game
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: StrataValley-Windows-x64
+          path: dist/StrataValley/
+          if-no-files-found: error
+
+      - name: Replay the packaged game on Windows without command-line arguments
+        if: runner.os == 'Windows'
+        working-directory: engine
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/build_strata.py --out ../dist/StrataValley --replay-only ../dist/strata-test
+
+      - name: Keep Windows replay logs and screenshots
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: StrataValley-Windows-replay
+          path: |
+            dist/strata-test/**/*.log
+            dist/strata-test/images/*.png
+          if-no-files-found: ignore
+
   player-window-host:
     runs-on: ${{ matrix.os }}
     strategy:

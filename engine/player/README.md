@@ -2,6 +2,17 @@
 
 Hezhou 0.2 **Player 导出构建器 + 最小运行时**（Windows / Linux）。
 
+## 构建可直接启动的层岩谷
+
+从 `engine` 目录执行以下命令。在 Windows x64 上生成 Windows 包，在 Linux 上生成 Linux 包。输出目录需要是新目录。
+
+```sh
+cargo build --release -p hezhou-player --bins --features standalone
+python scripts/build_strata.py --out ../dist/StrataValley
+```
+
+完整复制输出目录。Windows 双击 `strata-valley.exe`，Linux 执行 `./strata-valley`。使用 `--validate` 仅检查资源。项目 CI 的 `StrataValley-Windows-x64` 压缩包包含游戏、启动场景和中文字体。回放只在临时副本内使用测试驱动，实际游戏使用系统 Vulkan 驱动。
+
 ## 体素世界运行与回放
 
 用编辑器创建「体素沙盒」工程并导出，启动场景中的 `voxel` 会自动启用第一人称模式。构建自定义 Player 时启用 `window-host` 或 `mono-host`，并将 `fonts/HarmonyOS_Sans_SC.ttf` 随运行库放在包内 `runtime/fonts/`。界面使用 Hezhou 的 Luma 文字与控件渲染路径。原生体素角色不需要脚本。启用 Mono 时会跳过内置的 `EditorScript.dll` 示例，按清单顺序加载第一个其他 DLL 作为游戏入口。

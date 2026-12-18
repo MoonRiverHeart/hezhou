@@ -5,3 +5,5 @@
 !tests/fixtures/**/*.scene
 !tests/fixtures/**/*.ttf
 !tests/fixtures/**/*.png
+!demos/strata-valley/build-config.json
+!demos/strata-valley/cooked/cook_manifest.json

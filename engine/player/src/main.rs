@@ -23,6 +23,13 @@ fn run_cli() -> i32 {
     let mut options = RuntimeOptions::default();
     let mut args = std::env::args().skip(1).peekable();
 
+    // Explorer and desktop shortcuts pass no arguments. Explicit arguments
+    // keep the CLI contract, especially --validate on headless build hosts.
+    if cfg!(feature = "standalone") && args.peek().is_none() {
+        options.run = true;
+        options.host = Some("window".into());
+    }
+
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--version" | "-V" => {
@@ -120,7 +127,7 @@ fn print_help() {
          \n\
          用法：hezhou-player [选项]\n\
          \n\
-         模式（默认只做启动检查并退出 0）：\n\
+         模式（standalone 版无参数启动游戏，其他版本默认只做启动检查）：\n\
            --validate            只做启动检查（含资产索引），不进游戏循环\n\
            --run                 加载资产索引后调用 PlayerHost（本轮默认 host 会明确\n\
                                  报告“等待 game host 接入”并退出 3）\n\

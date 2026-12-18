@@ -44,6 +44,8 @@ hezhou-scripting = { path = "../scripting", default-features = false, features =
 
 [features]
 default = []
+# A packaged game opens its window when launched without CLI arguments.
+standalone = ["window-host"]
 window-host = ["dep:hezhou-rhi-vulkan", "dep:hezhou-platform", "dep:hezhou-voxel", "dep:hezhou-ui", "dep:tempfile"]
 # mono-host 依赖窗口 host（C# Update 在渲染帧循环中驱动）。
 mono-host = ["window-host", "dep:hezhou-scripting"]

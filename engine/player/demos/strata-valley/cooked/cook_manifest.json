@@ -1,0 +1,17 @@
+{
+  "format_version": 1,
+  "roots": [
+    "cf411b73-253c-49e0-927a-96a96deac945"
+  ],
+  "entries": [
+    {
+      "id": "cf411b73-253c-49e0-927a-96a96deac945",
+      "kind": "scene",
+      "locator": "assets/scenes/main.scene",
+      "output": "assets/cf411b73253c49e0927a96a96deac945.scene",
+      "dependencies": [],
+      "source_size": 8342,
+      "source_hash": "93ee4966cdf8ad53"
+    }
+  ]
+}

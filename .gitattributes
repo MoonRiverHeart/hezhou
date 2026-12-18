@@ -1,1 +1,2 @@
 engine/player/tests/fixtures/** -text
+engine/player/demos/strata-valley/cooked/** -text

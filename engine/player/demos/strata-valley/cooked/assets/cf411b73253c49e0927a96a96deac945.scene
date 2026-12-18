@@ -1,0 +1,536 @@
+{
+  "assets": [],
+  "created_at": "2026-01-01T00:00:00Z",
+  "current_state": {
+    "camera_position": [
+      -8.0,
+      15.0,
+      7.0
+    ],
+    "camera_rotation": [
+      -31.510000228881836,
+      42.400001525878906,
+      0.0
+    ],
+    "game_state": "Editing",
+    "selected_entity_id": null
+  },
+  "entities": [
+    {
+      "cast_shadow": true,
+      "components": {},
+      "id": 1,
+      "light": {
+        "color": [
+          1.0,
+          0.9599999785423279,
+          0.8999999761581421
+        ],
+        "direction": [
+          -0.4000000059604645,
+          -1.0,
+          -0.5
+        ],
+        "intensity": 1.2999999523162842
+      },
+      "material": null,
+      "mesh_type": "DirectionalLight",
+      "name": "Sun",
+      "parent_id": null,
+      "pbr_material": null,
+      "receive_shadow": true,
+      "scripts": [],
+      "texture_path": null,
+      "transform": {
+        "position": [
+          0.0,
+          24.0,
+          0.0
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "visible": true
+    }
+  ],
+  "modified_at": "2026-12-18T07:38:33.561218521Z",
+  "name": "StrataLab Scene",
+  "path": "",
+  "scripts": [],
+  "settings": {
+    "fps": 60,
+    "game_height": 720,
+    "game_width": 1280
+  },
+  "version": "1.0",
+  "voxel": {
+    "avatar": {
+      "grounded": true,
+      "inventory": [
+        0,
+        12,
+        4,
+        4,
+        4,
+        2,
+        2,
+        0,
+        0
+      ],
+      "pitch": -0.4000000059604645,
+      "position": [
+        0.5,
+        7.0,
+        0.5
+      ],
+      "selected": 1,
+      "velocity_y": 0.0,
+      "yaw": 0.0
+    },
+    "world": {
+      "edits": [
+        {
+          "block": 8,
+          "cell": [
+            -3,
+            7,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -3,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -3,
+            10,
+            -5
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -3,
+            10,
+            -4
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -3,
+            10,
+            -3
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            -2,
+            7,
+            -6
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            -2,
+            7,
+            -5
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            -2,
+            7,
+            -4
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            -2,
+            7,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -2,
+            8,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -2,
+            8,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -2,
+            9,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -2,
+            9,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -2,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            -2,
+            10,
+            -5
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            -2,
+            10,
+            -4
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -2,
+            10,
+            -3
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            -1,
+            7,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -1,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            -1,
+            10,
+            -3
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            -1,
+            11,
+            -6
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            -1,
+            11,
+            -5
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            -1,
+            11,
+            -4
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            -1,
+            11,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            0,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            0,
+            10,
+            -3
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            0,
+            11,
+            -6
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            0,
+            11,
+            -5
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            0,
+            11,
+            -4
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            0,
+            11,
+            -3
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            1,
+            7,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            1,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            1,
+            10,
+            -3
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            1,
+            11,
+            -6
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            1,
+            11,
+            -5
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            1,
+            11,
+            -4
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            1,
+            11,
+            -3
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            2,
+            7,
+            -6
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            2,
+            7,
+            -5
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            2,
+            7,
+            -4
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            2,
+            7,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            2,
+            8,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            2,
+            8,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            2,
+            9,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            2,
+            9,
+            -3
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            2,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            2,
+            10,
+            -5
+          ]
+        },
+        {
+          "block": 7,
+          "cell": [
+            2,
+            10,
+            -4
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            2,
+            10,
+            -3
+          ]
+        },
+        {
+          "block": 8,
+          "cell": [
+            3,
+            7,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            3,
+            10,
+            -6
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            3,
+            10,
+            -5
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            3,
+            10,
+            -4
+          ]
+        },
+        {
+          "block": 4,
+          "cell": [
+            3,
+            10,
+            -3
+          ]
+        }
+      ],
+      "seed": 117
+    }
+  }
+}
