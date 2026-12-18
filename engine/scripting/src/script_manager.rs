@@ -14,26 +14,44 @@ pub struct ScriptManager {
     callbacks: Arc<Mutex<CallbackRegistry>>,
 }
 
+// Mono expands $mono_libdir while parsing config, before JIT initialization.
+// Resolve both directories together, even on a development machine.
+fn mono_directories() -> Option<(PathBuf, PathBuf)> {
+    let mut roots = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.join("runtime/mono"));
+            roots.push(dir.to_owned());
+        }
+    }
+    if let Some(prefixes) = std::env::var_os("MONO_GAC_PREFIX") {
+        roots.extend(std::env::split_paths(&prefixes).filter(|p| p.is_absolute()));
+    }
+    #[cfg(windows)]
+    roots.push(PathBuf::from(r"C:\Program Files\Mono"));
+    #[cfg(unix)]
+    roots.extend([PathBuf::from("/usr/local"), PathBuf::from("/usr")]);
+
+    let root = roots
+        .into_iter()
+        .find(|prefix| prefix.join("lib/mono/4.5/mscorlib.dll").is_file())?;
+    let mut etc = root.join("etc");
+    // Distribution packages commonly split /usr/lib/mono and /etc/mono.
+    if root.ends_with("usr") && !etc.join("mono/config").is_file() {
+        if let Some(parent) = root.parent() {
+            etc = parent.join("etc");
+        }
+    }
+    Some((root.join("lib"), etc))
+}
+
 impl ScriptManager {
     pub fn new() -> ScriptResult<Self> {
-        // Installed editors and exported games carry the same Mono layout.
-        // Development hosts without a payload use Mono's system defaults.
-        if let Some(dir) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(PathBuf::from))
-        {
-            let mut roots = vec![dir.join("runtime/mono"), dir];
-            if cfg!(windows) {
-                roots.push(PathBuf::from(r"C:\Program Files\Mono"));
-            }
-            if let Some(root) = roots.into_iter().find(|root| {
-                root.join("lib/mono/4.5/mscorlib.dll").is_file()
-            }) {
-                let lib = std::ffi::CString::new(root.join("lib").to_string_lossy().as_bytes()).unwrap();
-                let etc = std::ffi::CString::new(root.join("etc").to_string_lossy().as_bytes()).unwrap();
-                unsafe {
-                    wrapped_mono::binds::mono_set_dirs(lib.as_ptr(), etc.as_ptr());
-                }
+        if let Some((lib, etc)) = mono_directories() {
+            let lib = std::ffi::CString::new(lib.to_string_lossy().as_bytes()).unwrap();
+            let etc = std::ffi::CString::new(etc.to_string_lossy().as_bytes()).unwrap();
+            unsafe {
+                wrapped_mono::binds::mono_set_dirs(lib.as_ptr(), etc.as_ptr());
             }
         }
 
