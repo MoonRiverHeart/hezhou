@@ -27,6 +27,7 @@ use serde::Serialize;
 
 #[derive(Serialize, JsonSchema)]
 pub struct EditorStatus {
+    project: Option<crate::bridge::ProjectInfo>,
     workspace: String,
     capabilities: Vec<String>,
     build: BuildStatus,
@@ -183,6 +184,7 @@ impl HezhouMcpServer {
     #[tool(description = "查询当前控制路径可用工具、工作区根目录和构建状态。工作区由 HEZHOU_MCP_WORKSPACE 指定，默认是编辑器当前目录下的 .hezhou-mcp。")]
     async fn editor_status(&self, _params: Parameters<NoArgs>) -> Result<Json<EditorStatus>, ErrorData> {
         Ok(Json(EditorStatus {
+            project: self.bridge.get_project_info().ok(),
             workspace: workspace::root().map_err(action_error)?.to_string_lossy().into_owned(),
             capabilities: self.capabilities.clone(),
             build: workspace::build_status(),

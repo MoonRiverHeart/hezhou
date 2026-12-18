@@ -94,20 +94,6 @@ impl FfiBridge {
     }
 }
 
-// C字符串读取: scene_get_entity_name返回usize(写入字节数)
-fn read_entity_name(ctx: &hezhou_scripting::FfiContext, scene: *mut c_void, entity_id: u64) -> String {
-    let max_len = 256;
-    let mut buf = vec![0u8; max_len];
-    let written = (ctx.scene_get_entity_name)(scene, entity_id, buf.as_mut_ptr() as *mut c_char, max_len);
-    if written > 0 {
-        let end = buf.iter().position(|&b| b == 0).unwrap_or(written);
-        String::from_utf8_lossy(&buf[..end.min(max_len)]).to_string()
-    } else {
-        format!("Entity_{}", entity_id)
-    }
-}
-
-// C字符串读取: project_get_name等返回bool
 fn read_bool_c_string(write_fn: impl Fn(*mut c_char, usize) -> bool, max_len: usize) -> String {
     let mut buf = vec![0u8; max_len];
     let success = write_fn(buf.as_mut_ptr() as *mut c_char, max_len);
@@ -117,13 +103,6 @@ fn read_bool_c_string(write_fn: impl Fn(*mut c_char, usize) -> bool, max_len: us
     } else {
         String::new()
     }
-}
-
-/// Quaternion → Y轴旋转角度(度数)
-fn quaternion_to_yaw_degrees(qx: f32, qy: f32, qz: f32, qw: f32) -> f32 {
-    let sin_yaw = 2.0 * (qw * qy + qx * qz);
-    let cos_yaw = 1.0 - 2.0 * (qy * qy + qz * qz);
-    sin_yaw.atan2(cos_yaw).to_degrees()
 }
 
 fn save_screenshot(path: &str, capture: extern "C" fn(*const c_char) -> i32) -> Result<String> {
@@ -171,42 +150,15 @@ impl EngineBridge for FfiBridge {
     }
 
     fn get_scene_tree(&self) -> Result<Vec<SceneTreeNode>> {
-        self.ensure_owner()?;
-        let scene = self.scene_ptr;
-        let count = (self.ctx.scene_root_entity_count)(scene);
-        let roots = (0..count).map(|index| (self.ctx.scene_get_root_entity_id_at)(scene, index));
-        build_scene_tree(roots, |id| {
-            let name = read_entity_name(&self.ctx, scene, id);
-            let count = (self.ctx.scene_get_child_count)(scene, id);
-            let children = (0..count).map(|i| (self.ctx.scene_get_child_id)(scene, id, i)).collect();
-            (name, children)
-        })
+        self.with_scene(|scene| crate::scene_query::tree(scene))
     }
 
     fn list_entities(&self) -> Result<Vec<EntityInfo>> {
-        self.ensure_owner()?;
-        let scene = self.scene_ptr;
-        let count = (self.ctx.scene_get_entity_count)(scene) as usize;
-        let mut result = Vec::new();
-        for i in 0..count {
-            let eid = (self.ctx.scene_get_entity_id)(scene, i as u64);
-            result.push(self.get_entity_info(eid)?);
-        }
-        Ok(result)
+        self.with_scene(|scene| Ok(crate::scene_query::list(scene)))
     }
 
     fn get_entity_info(&self, entity_id: u64) -> Result<EntityInfo> {
-        self.require_entity(entity_id)?;
-        let scene = self.scene_ptr;
-        let name = read_entity_name(&self.ctx, scene, entity_id);
-        let mut x=0.0f32; let mut y=0.0f32; let mut z=0.0f32;
-        (self.ctx.scene_get_entity_position)(scene, entity_id, &mut x, &mut y, &mut z);
-        let mut sx=1.0f32; let mut sy=1.0f32; let mut sz=1.0f32;
-        (self.ctx.scene_get_entity_scale)(scene, entity_id, &mut sx, &mut sy, &mut sz);
-        let mut qx=0.0f32; let mut qy=0.0f32; let mut qz=0.0f32; let mut qw=1.0f32;
-        (self.ctx.scene_get_entity_rotation)(scene, entity_id, &mut qx, &mut qy, &mut qz, &mut qw);
-        let et = if name.contains("Cube") {"Cube"} else if name.contains("Plane") {"Plane"} else if name.contains("Light") {"Light"} else {"Empty"};
-        Ok(EntityInfo { id: SchemaU64(entity_id), name, position: [SchemaF32(x),SchemaF32(y),SchemaF32(z)], scale: [SchemaF32(sx),SchemaF32(sy),SchemaF32(sz)], rotation_y_degrees: SchemaF32(quaternion_to_yaw_degrees(qx,qy,qz,qw)), entity_type: et.to_string() })
+        self.with_scene(|scene| crate::scene_query::one(scene, entity_id))
     }
 
     fn get_project_info(&self) -> Result<ProjectInfo> {
@@ -215,7 +167,7 @@ impl EngineBridge for FfiBridge {
             name: read_bool_c_string(|b,l| (self.ctx.project_get_name)(b,l), 256),
             path: read_bool_c_string(|b,l| (self.ctx.project_get_path)(b,l), 512),
             is_loaded: (self.ctx.project_is_loaded)(),
-            entity_count: SchemaUsize((self.ctx.project_get_entity_count)()),
+            entity_count: SchemaUsize(self.with_scene(|scene| Ok(scene.entity_count()))?),
         })
     }
 
@@ -330,7 +282,8 @@ impl EngineBridge for FfiBridge {
         }
         enqueue_snapshot(before);
         crate::workspace::refresh_scene();
-        Ok(CreateEntityResult { entity_id: SchemaU64(entity_id), name: name.map(String::from).unwrap_or_else(|| format!("Entity_{}", entity_id)), entity_type: entity_type.to_string() })
+        let info = self.get_entity_info(entity_id)?;
+        Ok(CreateEntityResult { entity_id: info.id, name: info.name, entity_type: info.entity_type })
     }
 
     fn remove_entity(&self, entity_id: u64) -> Result<()> {
@@ -447,7 +400,8 @@ impl EngineBridge for FfiBridge {
         if entity_id == 0 { bail!("Failed to create entity from template {}", template_id); }
         enqueue_snapshot(before);
         crate::workspace::refresh_scene();
-        Ok(CreateEntityResult { entity_id: SchemaU64(entity_id), name: read_entity_name(&self.ctx, self.scene_ptr, entity_id), entity_type: "EntityTemplate".to_string() })
+        let info = self.get_entity_info(entity_id)?;
+        Ok(CreateEntityResult { entity_id: info.id, name: info.name, entity_type: info.entity_type })
     }
 
     fn available_capabilities(&self) -> Vec<String> {

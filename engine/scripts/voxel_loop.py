@@ -129,10 +129,13 @@ def check_entity_history(call, workspace, pid):
     name = "HistoryLab"
     call("project_from_template", template_id="action-sandbox", name=name, discard_changes=True)
     before = call("list_entities")["entities"]
+    require(any(e["name"] == "Sun" and e["entity_type"] == "Light" for e in before),
+            "AI cannot identify the sun by its component")
     cube = next(entity for entity in before if entity["name"] == "Cube")
     call("remove_entity", entity_id=cube["id"])
     call("remove_entity", entity_id=cube["id"], expect_error=True)
     require(len(call("list_entities")["entities"]) == len(before) - 1, "Delete mismatch")
+    require(call("editor_status")["project"]["entity_count"] == len(before) - 1, "Stale live count")
     press(pid, "ctrl+z")
     for _ in range(30):
         if len(call("list_entities")["entities"]) == len(before):

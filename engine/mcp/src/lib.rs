@@ -24,6 +24,8 @@
 //! - `FfiBridge` — C# FFI，编辑器内嵌
 
 pub mod bridge;
+#[cfg(any(feature = "rust-bridge", feature = "ffi-bridge"))]
+mod scene_query;
 pub mod server;
 pub mod transport;
 mod voxel;

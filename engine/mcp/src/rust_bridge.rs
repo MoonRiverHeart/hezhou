@@ -16,11 +16,6 @@ use hezhou_core::ecs::{Entity, Scene, GameState};
 use hezhou_core::math::Vec3;
 use hezhou_core::{AssetLibrary, Project};
 
-/// Vec3 → [SchemaF32; 3] 转换辅助
-fn vec3_to_schema(v: Vec3) -> [SchemaF32; 3] {
-    [SchemaF32(v.x), SchemaF32(v.y), SchemaF32(v.z)]
-}
-
 /// RustBridge — 持有core crate组件的raw pointer引用
 ///
 /// 独立运行时通过new_empty()创建(只有stub能力)，
@@ -110,69 +105,15 @@ impl EngineBridge for RustBridge {
     // ============================================================
 
     fn get_scene_tree(&self) -> Result<Vec<SceneTreeNode>> {
-        let scene = self.scene_ref()?;
-        
-        build_scene_tree(scene.root_entities.iter().map(|root| root.id), |id| {
-            let name = scene.entity_names.get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("Entity_{id}"));
-            let children = scene.world.children(Entity::new(id)).iter().map(|child| child.id).collect();
-            (name, children)
-        })
+        crate::scene_query::tree(self.scene_ref()?)
     }
 
     fn list_entities(&self) -> Result<Vec<EntityInfo>> {
-        self.scene_ref()?.world.entities()
-            .map(|entity| self.get_entity_info(entity.id))
-            .collect()
+        Ok(crate::scene_query::list(self.scene_ref()?))
     }
 
     fn get_entity_info(&self, entity_id: u64) -> Result<EntityInfo> {
-        let scene = self.scene_ref()?;
-        let entity = Entity::new(entity_id);
-        
-        if !scene.world.entity_exists(entity) {
-            bail!("Entity {} not found", entity_id);
-        }
-        
-        let name = scene.entity_names.get(&entity_id)
-            .cloned()
-            .unwrap_or_else(|| format!("Entity_{}", entity_id));
-        let position = scene.get_entity_position(entity)
-            .map(vec3_to_schema)
-            .unwrap_or([SchemaF32(0.0), SchemaF32(0.0), SchemaF32(0.0)]);
-        let scale = scene.get_entity_scale(entity)
-            .map(vec3_to_schema)
-            .unwrap_or([SchemaF32(1.0), SchemaF32(1.0), SchemaF32(1.0)]);
-        
-        // rotation: 从Quaternion提取Y轴旋转角度(度数)
-        let rotation_y = scene.get_entity_rotation(entity)
-            .map(|q| q.to_euler_degrees()[1]) // [x, y, z] euler angles in degrees
-            .unwrap_or(0.0);
-        
-        // 判断entity_type: 从mesh component或名称推断
-        let entity_type = if scene.world.has_component::<hezhou_core::ecs::RenderableComponent>(entity) {
-            let mesh_path = scene.world.get_component::<hezhou_core::ecs::RenderableComponent>(entity)
-                .map(|r| r.mesh_path.clone())
-                .unwrap_or_default();
-            if mesh_path.contains("cube") { "Cube" }
-            else if mesh_path.contains("plane") { "Plane" }
-            else if mesh_path.contains("sphere") { "Sphere" }
-            else { "Mesh" }
-        } else if scene.world.has_component::<hezhou_core::ecs::DirectionalLightComponent>(entity) {
-            "Light"
-        } else {
-            "Empty"
-        };
-        
-        Ok(EntityInfo {
-            id: SchemaU64(entity_id),
-            name,
-            position,
-            scale,
-            rotation_y_degrees: SchemaF32(rotation_y),
-            entity_type: entity_type.to_string(),
-        })
+        crate::scene_query::one(self.scene_ref()?, entity_id)
     }
 
     fn voxel_command(&self, command: serde_json::Value) -> Result<serde_json::Value> {
@@ -188,9 +129,9 @@ impl EngineBridge for RustBridge {
 
     fn get_project_info(&self) -> Result<ProjectInfo> {
         self.ensure_owner()?;
-        if self.project.is_null() { self.scene_ref()?; }
+        let count = self.scene_ref()?.entity_count();
         crate::workspace::with_project(unsafe { self.project.as_mut() }, |project| {
-            Ok(crate::workspace::info(project))
+            Ok(ProjectInfo { entity_count: SchemaUsize(count), ..crate::workspace::info(project) })
         })
     }
 
