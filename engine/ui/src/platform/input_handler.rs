@@ -180,28 +180,25 @@ impl UIInputHandler {
     }
 
     pub fn on_key_event(&mut self, key: &KeyEvent, timestamp: u64) {
-        // volatile read + log 强制使用 action_val 防止编译器优化
-        let action_ptr = &key.action as *const KeyAction as *const u32;
-        let action_val = unsafe { std::ptr::read_volatile(action_ptr) };
-        dfx_debug!("InputHandler", "keycode={} action={}", key.keycode as u32, action_val);
-        
-        // 追踪 Shift 和 Ctrl 键状态
-        if key.keycode == KeyCode::Shift {
-            if action_val == 0 || action_val == 2 { self.shift_pressed = true; }
-            if action_val == 1 { self.shift_pressed = false; }
+        let pressed = matches!(key.action, KeyAction::Press | KeyAction::Repeat);
+        dfx_debug!("InputHandler", "keycode={} action={}", key.keycode as u32, key.action as u32);
+        match key.keycode {
+            KeyCode::Shift => self.shift_pressed = pressed,
+            KeyCode::Ctrl => self.ctrl_pressed = pressed,
+            _ => {}
         }
-        if key.keycode == KeyCode::Ctrl {
-            if action_val == 0 || action_val == 2 { self.ctrl_pressed = true; }
-            if action_val == 1 { self.ctrl_pressed = false; }
-        }
-
         let modifiers = convert_key_modifiers(&key.modifiers);
 
-        // 触发C#键盘回调 - 使用 volatile read 的值
-        let pressed = action_val == 0 || action_val == 2;  // Press=0, Repeat=2
-        crate::thunk::ui_trigger_key_event(key.keycode as u32, pressed, modifiers);
+        // 文本编辑期间，字符、删除和方向键只交给输入控件。始终转发释放，避免相机卡住。
+        let local_key = matches!(key.keycode, KeyCode::F | KeyCode::G | KeyCode::Delete
+            | KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down);
+        let owned_by_input = pressed && local_key && crate::thunk::ui_get_focused_input_field() != 0;
+        let repeat_toggle = key.action == KeyAction::Repeat && matches!(key.keycode, KeyCode::F | KeyCode::G);
+        if !owned_by_input && !repeat_toggle {
+            crate::thunk::ui_trigger_key_event(key.keycode as u32, pressed, modifiers);
+        }
 
-        let mut event = if action_val == 0 || action_val == 2 {
+        let mut event = if pressed {
             Event::new(EventType::KeyDown, timestamp)
                 .with_data(EventData::Key(KeyData::new(key.keycode as u32, modifiers)))
         } else {

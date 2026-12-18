@@ -66,7 +66,14 @@ void main() {
     mat4 view = viewMatrix();
     mat4 proj = projectionMatrix(pc.viewport_size.x / pc.viewport_size.y);
     
+    if (pc.is_selected > 1.5) {
+        // 编辑器辅助轴的长度约为视口高度的 35%，与 Gizmo 命中测试使用同一投影。
+        vec4 origin = pc.model[3];
+        float scale = 0.35 * max(0.0, -(view * origin).z) / abs(proj[1][1]);
+        worldPos = origin + vec4(inPosition * scale, 0);
+    }
     gl_Position = proj * view * worldPos;
+    if (pc.is_selected > 1.5 && gl_Position.w > 0.1) gl_Position.z = 0.0;
     
     // Face colors based on normal direction
     vec3 absN = abs(inNormal);

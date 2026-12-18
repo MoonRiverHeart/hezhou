@@ -8,11 +8,12 @@ layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
 
-// push constant: PbrPushConstant (96 bytes)
+// push constant: PbrPushConstant (112 bytes)
 layout(push_constant) uniform PbrPushConstants {
     mat4 model;
     vec4 base_color;
     vec4 material_params;
+    vec4 emissive;  // rgb=线性自发光颜色，w=强度
 } pc;
 
 // 每帧 UBO: PbrFrameUbo (480 bytes, std140)

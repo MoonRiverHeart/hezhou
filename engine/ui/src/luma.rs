@@ -1,5 +1,5 @@
-//! Luma 控件在 Hezhou 上的绘制后端。颜色和 DPI 在这里转换，文字仍走
-//! Hezhou 字体图集。无需额外的窗口、离屏位图或纹理上传。
+//! Luma 控件在 Hezhou 上的绘制后端。颜色和 DPI 在这里转换。
+//! Luma 负责文字布局和字形，Hezhou 共用一张图集批量提交到 Vulkan。
 
 use crate::{Canvas, Color, Layout, Point, Rect, Style};
 use luma_ui::{controls::ControlPainter, Rect as LumaRect, Theme};
@@ -48,6 +48,10 @@ impl<'a> ScaledCanvas<'a> {
 
     pub fn text(&mut self, r: LumaRect, text: &str, style: &crate::TextStyle) {
         self.canvas.draw_text(self.rect(r), text, style);
+    }
+
+    pub fn caption(&mut self, r: LumaRect, text: &str, style: &crate::TextStyle) {
+        self.canvas.draw_caption(self.rect(r), text, style);
     }
 
     pub fn rect(&self, r: LumaRect) -> Rect {

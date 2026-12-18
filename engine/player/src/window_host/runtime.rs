@@ -160,7 +160,7 @@ impl Runtime {
             let scene_ref = &*context.start_scene;
             match self.camera.pose_for(scene_ref) {
                 Some(pose) => {
-                    renderer.set_camera_params(pose.yaw, pose.pitch, pose.x, pose.y, pose.z);
+                    renderer.set_camera_params(pose.yaw, pose.renderer_pitch(), pose.x, pose.y, pose.z);
                     if !self.camera_pose_logged {
                         self.camera_pose_logged = true;
                         context.log.host_log(

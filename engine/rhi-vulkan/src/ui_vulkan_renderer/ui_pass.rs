@@ -7,8 +7,7 @@ use hezhou_ui::{render_plan::UiTexture, AtlasRegion, FontAtlas};
 pub(super) const VERTEX_BYTES: vk::DeviceSize = 32 * 1024 * 1024;
 
 impl UIVulkanRenderer {
-    pub(super) unsafe fn record_ui_pass(&mut self, image: usize) -> Result<(), String> {
-        let cmd = self.command_buffers[image];
+    pub(super) fn prepare_ui_pass(&mut self) {
         let (tree, atlas) = {
             let ui = self.ui_system.lock();
             (ui.get_widget_tree(), ui.get_font_atlas())
@@ -16,17 +15,17 @@ impl UIVulkanRenderer {
         let mut tree = tree.lock();
         let mut atlas = atlas.lock();
         let extent = [self.extent.width, self.extent.height];
-        let preview = self.ui_plan.prepare(&mut tree, &mut atlas, extent);
-        drop(tree);
-
-        if let Some([width, height]) = preview {
+        if let Some([width, height]) = self.ui_plan.prepare(&mut tree, &mut atlas, extent) {
             let size = vk::Extent2D { width, height };
-            if size != self.offscreen_extent {
-                self.pending_offscreen_resize = Some(size);
-            }
+            self.pending_offscreen_resize = (size != self.offscreen_extent).then_some(size);
         }
+    }
+
+    pub(super) unsafe fn record_ui_pass(&mut self, image: usize) -> Result<(), String> {
+        let cmd = self.command_buffers[image];
+        let mut atlas = self.ui_system.lock().get_font_atlas().lock();
         if let Some(region) = atlas.changes_since(self.atlas_revision) {
-            self.upload_atlas(cmd, &atlas, region)?;
+            self.upload_atlas(cmd, &atlas, region.with_filter_border())?;
             self.atlas_revision = Some(atlas.revision());
             atlas.clear_atlas_dirty();
         }

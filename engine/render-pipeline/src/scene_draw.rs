@@ -3,6 +3,9 @@
 use crate::{LightUboData, PbrLight};
 use hezhou_core::{DirectionalLightComponent, Entity, Mat4, RenderableComponent, Scene, Vec3};
 
+/// 轴的两片交叉箭头各有三组三角形，双面渲染。
+pub const GIZMO_VERTICES_PER_AXIS: u32 = 2 * 3 * 3 * 2;
+
 pub struct SceneMesh<'a> {
     pub entity: Entity,
     pub model: Mat4,
@@ -73,6 +76,85 @@ impl From<PbrLight> for LightUboData {
             _pad0: 0.,
         }
     }
+}
+
+/// 加载全部 OBJ 对象，保持每个对象独立的顶点属性与索引范围。
+/// 光栅、拾取、光追共享同一份只读网格。
+pub fn load_obj_mesh(
+    path: &str,
+) -> Result<
+    (
+        String,
+        std::sync::Arc<hezhou_core::ecs::primitives::IndexedMesh>,
+    ),
+    String,
+> {
+    use hezhou_core::ecs::primitives::{IndexedMesh, MeshVertex};
+    let options = tobj::LoadOptions {
+        single_index: true,
+        triangulate: true,
+        ignore_lines: true,
+        ignore_points: true,
+    };
+    let (models, _) =
+        tobj::load_obj(path, &options).map_err(|error| format!("加载 OBJ {path} 失败：{error}"))?;
+    let name = models.first().map(|m| m.name.clone()).unwrap_or_default();
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for model in models {
+        let mesh = model.mesh;
+        let count = mesh.positions.len() / 3;
+        let base = vertices.len();
+        if base + count > u32::MAX as usize
+            || mesh.indices.iter().any(|&id| id as usize >= count)
+            || mesh.indices.len() % 3 != 0
+            || mesh.positions.iter().any(|f| !f.is_finite())
+        {
+            return Err(format!("OBJ {path} 的位置或索引无效"));
+        }
+        let has_normals = mesh.normals.len() == count * 3;
+        vertices.extend(
+            mesh.positions
+                .chunks_exact(3)
+                .enumerate()
+                .map(|(i, p)| MeshVertex {
+                    position: [p[0], p[1], p[2]],
+                    normal: if has_normals {
+                        [
+                            mesh.normals[i * 3],
+                            mesh.normals[i * 3 + 1],
+                            mesh.normals[i * 3 + 2],
+                        ]
+                    } else {
+                        [0.; 3]
+                    },
+                    uv: if mesh.texcoords.len() == count * 2 {
+                        [mesh.texcoords[i * 2], mesh.texcoords[i * 2 + 1]]
+                    } else {
+                        [0.; 2]
+                    },
+                }),
+        );
+        if !has_normals {
+            let part = &mut vertices[base..];
+            for triangle in mesh.indices.chunks_exact(3) {
+                let point = |n: usize| Vec3::from(part[triangle[n] as usize].position);
+                let cross = Vec3::cross(&(point(1) - point(0)), &(point(2) - point(0)));
+                for &i in triangle {
+                    let normal = &mut part[i as usize].normal;
+                    *normal = (Vec3::from(*normal) + cross).into();
+                }
+            }
+            for v in part {
+                v.normal = Vec3::from(v.normal).normalized().into();
+            }
+        }
+        indices.extend(mesh.indices.into_iter().map(|id| id + base as u32));
+    }
+    if indices.is_empty() {
+        return Err(format!("OBJ {path} 缺少三角形"));
+    }
+    Ok((name, std::sync::Arc::new(IndexedMesh { vertices, indices })))
 }
 
 #[cfg(test)]

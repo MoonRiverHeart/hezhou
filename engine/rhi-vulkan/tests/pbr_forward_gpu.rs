@@ -238,17 +238,11 @@ fn camera() -> CameraParams {
     }
 }
 
-/// 录制一帧：Shadow（可选）→ HDR pass（天空/实体/outline/Gizmo/合成蒙皮）→ Bloom/Tonemap
-unsafe fn record_frame(
-    headless: &HeadlessVulkan,
+unsafe fn prepare_frame_data(
     pass: &PbrForwardPass,
-    skinned: &SkinnedPipelineState,
     settings: &RenderSettings,
     extent: ViewportExtent,
-    vertex_buffer: vk::Buffer,
-    gizmo_buffer: vk::Buffer,
-    ldr_target: &GpuTarget,
-) -> Result<(), String> {
+) -> Result<Option<ShadowFrameData>, String> {
     let camera = camera();
     let aspect = extent.width as f32 / extent.height as f32;
     let light_direction = [-0.4f32, -1.0, -0.3];
@@ -272,7 +266,22 @@ unsafe fn record_frame(
         ..Default::default()
     };
     pass.update_frame_ubo(&light, view, proj, camera.position, shadow.as_ref())?;
+    Ok(shadow)
+}
 
+/// 录制一帧：Shadow（可选）→ HDR pass（天空/实体/outline/Gizmo/合成蒙皮）→ Bloom/Tonemap
+unsafe fn record_frame(
+    headless: &HeadlessVulkan,
+    pass: &PbrForwardPass,
+    skinned: &SkinnedPipelineState,
+    settings: &RenderSettings,
+    extent: ViewportExtent,
+    vertex_buffer: vk::Buffer,
+    gizmo_buffer: vk::Buffer,
+    ldr_target: &GpuTarget,
+) -> Result<(), String> {
+    let camera = camera();
+    let shadow = prepare_frame_data(pass, settings, extent)?;
     let model = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -677,15 +686,25 @@ fn pbr_forward_gpu_two_real_skinned_meshes() {
                 }],
             );
 
-            // 背景实体（可选）+ 两个真实蒙皮网格
-            pass.begin_scene(cmd, [0.05, 0.05, 0.1, 1.0]);
-            pass.record_sky(cmd, [0.16, 0.32, 0.62], [0.72, 0.82, 0.92]);
             let mesh = MeshDraw::primitive(0, 3, [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 1.0, 0.0],
                 [0.0, 0.0, 0.0, 1.0],
             ]);
+            let shadow = prepare_frame_data(&pass, &settings, DEFAULT_EXTENT)?;
+            if let Some(frame) = &shadow {
+                pass.record_shadow(
+                    cmd,
+                    frame,
+                    resources.vertex_buffer,
+                    resources.vertex_buffer,
+                    &[mesh],
+                );
+            }
+            // 背景实体（可选）+ 两个真实蒙皮网格
+            pass.begin_scene(cmd, [0.05, 0.05, 0.1, 1.0]);
+            pass.record_sky(cmd, [0.16, 0.32, 0.62], [0.72, 0.82, 0.92]);
             pass.record_scene_draws_with_materials(
                 cmd,
                 resources.vertex_buffer,

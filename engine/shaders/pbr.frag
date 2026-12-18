@@ -15,11 +15,12 @@ layout(location = 2) in vec2 inUV;
 
 layout(location = 0) out vec4 out_color;
 
-// push constant: PbrPushConstant (96 bytes)
+// push constant: PbrPushConstant (112 bytes)
 layout(push_constant) uniform PbrPushConstants {
     mat4 model;
     vec4 base_color;
     vec4 material_params;
+    vec4 emissive;  // rgb=线性自发光颜色，w=强度
 } pc;
 
 // 每帧 UBO: PbrFrameUbo (480 bytes, std140)
@@ -82,7 +83,7 @@ mat3 cotangent_frame(vec3 n, vec3 p, vec2 uv) {
     vec3 dp1perp = cross(n, dp1);
     vec3 t = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-    float inv_max = inversesqrt(max(dot(t, t), dot(b, b)));
+    float inv_max = inversesqrt(max(1e-12, max(dot(t, t), dot(b, b))));
     return mat3(t * inv_max, b * inv_max, n);
 }
 
@@ -132,7 +133,8 @@ float sample_shadow(vec3 world_pos, vec3 normal) {
 
 void main() {
     // === 材质解包 ===
-    vec3 albedo = pc.base_color.rgb * texture(albedo_map, inUV).rgb;
+    vec4 base = texture(albedo_map, inUV);
+    vec3 albedo = pc.base_color.rgb * base.rgb;
     vec4 mr = texture(metallic_roughness_map, inUV);
     float metallic = clamp(pc.material_params.x * mr.b, 0.0, 1.0);
     float roughness = clamp(pc.material_params.y * mr.g, MIN_ROUGHNESS, 1.0);
@@ -165,5 +167,23 @@ void main() {
     // === 环境项（0.2 无 IBL，仅常量环境光 + AO） ===
     vec3 ambient = frame.ambient * albedo * ao;
 
-    out_color = vec4(direct + ambient, pc.base_color.a);
+    // 透明实体只混合朝向相机的表面。导入网格和内置网格的绕序可能不同，
+    // 使用世界法线识别背面，避免封闭网格的前后两面叠加成过高的不透明度。
+    float opacity = pc.base_color.a;
+    if (opacity < 1.0) {
+        if (dot(n_geom, v) <= 0.0) discard;
+        opacity *= base.a;
+    }
+    // 非预乘颜色。硬件在 HDR 线性空间执行 source-over，随后统一做色调映射。
+    vec3 emission = pc.emissive.rgb * pc.emissive.w;
+    vec3 result = direct + ambient + emission;
+    // 仅编辑态设置非零视图模式。全部视图遵循同一遮挡、透明度和材质采样。
+    switch (int(frame.camera_pos.w)) {
+        case 1: result = albedo; break;
+        case 2: result = n * 0.5 + 0.5; break;
+        case 3: result = vec3(metallic); break;
+        case 4: result = vec3(roughness); break;
+        case 5: result = vec3(shadow); break;
+    }
+    out_color = vec4(result, opacity);
 }

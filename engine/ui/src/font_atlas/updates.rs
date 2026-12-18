@@ -11,12 +11,24 @@ pub struct AtlasRegion {
 }
 
 impl AtlasRegion {
-    const FULL: Self = Self {
+    const INITIAL: Self = Self {
         x: 0,
         y: 0,
-        width: FontAtlas::SIZE,
-        height: FontAtlas::SIZE,
+        width: 1,
+        height: 1,
     };
+
+    /// 双线性采样也会读取边缘外侧的像素。新图集未使用的区域没有上传。
+    pub fn with_filter_border(self) -> Self {
+        let x = self.x.saturating_sub(1);
+        let y = self.y.saturating_sub(1);
+        Self {
+            x,
+            y,
+            width: (self.x + self.width + 1).min(FontAtlas::SIZE) - x,
+            height: (self.y + self.height + 1).min(FontAtlas::SIZE) - y,
+        }
+    }
 
     fn union(self, other: Self) -> Self {
         let x = self.x.min(other.x);
@@ -34,6 +46,8 @@ pub(super) struct Updates {
     revision: u64,
     uploaded: u64,
     region: Option<AtlasRegion>,
+    // 图集只追加。首次上传及跨窗口追帧只需覆盖曾写入的矩形。
+    occupied: AtlasRegion,
 }
 
 impl Updates {
@@ -41,13 +55,15 @@ impl Updates {
         Self {
             revision: 1,
             uploaded: 0,
-            region: Some(AtlasRegion::FULL),
+            region: Some(AtlasRegion::INITIAL),
+            occupied: AtlasRegion::INITIAL,
         }
     }
 
     fn write(&mut self, region: AtlasRegion) {
         if region.width != 0 && region.height != 0 {
             self.revision += 1;
+            self.occupied = self.occupied.union(region);
             self.region = Some(self.region.map_or(region, |old| old.union(region)));
         }
     }
@@ -57,7 +73,7 @@ impl Updates {
             Some(v) if v == self.revision => None,
             Some(v) if v == self.uploaded => self.region,
             // 新设备或其他窗口已提交过中间版本，不能遗漏上次增量。
-            _ => Some(AtlasRegion::FULL),
+            _ => Some(self.occupied),
         }
     }
 
@@ -101,9 +117,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_devices_get_full_atlas_and_existing_ones_get_changed_pixels() {
+    fn new_devices_get_occupied_pixels_and_existing_ones_get_changes() {
         let mut changes = Updates::new();
-        assert_eq!(changes.since(None), Some(AtlasRegion::FULL));
+        assert_eq!(changes.since(None), Some(AtlasRegion::INITIAL));
         changes.clear();
         let previous = Some(changes.revision);
         changes.write(AtlasRegion {
@@ -136,6 +152,42 @@ mod tests {
         );
         changes.clear();
         assert_eq!(changes.since(Some(changes.revision)), None);
-        assert_eq!(changes.since(previous), Some(AtlasRegion::FULL));
+        let occupied = AtlasRegion {
+            x: 0,
+            y: 0,
+            width: 23,
+            height: 21,
+        };
+        assert_eq!(changes.since(previous), Some(occupied));
+        assert_eq!(changes.since(None), Some(occupied));
+        assert_eq!(
+            occupied.with_filter_border(),
+            AtlasRegion {
+                x: 0,
+                y: 0,
+                width: 24,
+                height: 22
+            }
+        );
+    }
+
+    #[test]
+    fn upload_filter_border_is_clamped_at_texture_edges() {
+        let end = FontAtlas::SIZE;
+        let last = AtlasRegion {
+            x: end - 1,
+            y: end - 1,
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(
+            last.with_filter_border(),
+            AtlasRegion {
+                x: end - 2,
+                y: end - 2,
+                width: 2,
+                height: 2
+            }
+        );
     }
 }

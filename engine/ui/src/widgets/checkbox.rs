@@ -182,7 +182,7 @@ impl Widget for Checkbox {
             u8::from(self.checked) as f32,
         );
         let rect = painter.rect(label);
-        canvas.draw_text(rect, &self.text, &self.text_style);
+        canvas.draw_caption(rect, &self.text, &self.text_style);
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {

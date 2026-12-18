@@ -81,6 +81,13 @@ namespace Hezhou
             plan.Capture("31_texture_bmp", () => EditorScript.TestSelectAssetTab(2), 10);
             plan.Capture("32_drag_dock_right", EditorScript.TestDragTextureTabToRight, 10);
             plan.Capture("33_drag_dock_back", EditorScript.TestDragTextureTabBack, 10);
+            plan.Capture("34_pbr_scene", RenderingTestCases.PrepareScene, 10, RenderingTestCases.VerifyPbrFrame);
+            plan.Capture("35_viewport_4_3", RenderingTestCases.UseFourThree, 10, RenderingTestCases.VerifyFourThreeFrame);
+            plan.Capture("36_material_color", RenderingTestCases.ApplyOrange, 10, RenderingTestCases.VerifyFourThreeFrame);
+            plan.Capture("37_pbr_no_grid", () => EditorScript.TestSetGridVisible(false), 10, RenderingTestCases.VerifyFourThreeFrame);
+            plan.Capture("38_world_normals", () =>
+                TestCheck.Require(EditorScript.TestSetSceneViewMode(2), "切换世界法线失败"),
+                10, RenderingTestCases.VerifyFourThreeFrame);
             return plan;
         }
 
@@ -131,7 +138,7 @@ namespace Hezhou
                 return false;
             }
 
-            _pending.Capture(Path.Combine(_directory, _pending.WidgetPath + ".png"));
+            _pending.Capture(Path.Combine(_directory, _pending.WidgetPath + ".png"), _plan[_next - 1].VerifyFrame);
             UITestRunner.RecordCase(_pending);
             StartNext();
             return _pending == null;

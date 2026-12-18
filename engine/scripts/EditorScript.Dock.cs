@@ -78,7 +78,6 @@ namespace Hezhou
         private static readonly DockPane _assets = new DockPane(0.70f, 0.3f, 0.85f, true);
         private static readonly DockPane _project = new DockPane(0.38f, 0.15f, 0.5f, false);
         private static readonly UI.SplitViewRatioChangeCallbackDelegate _dockRatioChanged = OnDockRatioChanged;
-        private static ulong _textureStack;
 
         public static void LoadDockLayout()
         {
@@ -101,6 +100,10 @@ namespace Hezhou
                         case "rightMax": _workspace.Collapsed = value == "1"; break;
                         case "projectCollapsed": _project.Collapsed = value == "1"; break;
                         case "assetCollapsed": _assets.Collapsed = value == "1"; break;
+                        case "grid": _gridVisible = value == "1"; break;
+                        case "aspect":
+                            if (ulong.TryParse(value, out tab) && tab < (ulong)AspectLabels.Length) _aspectMode = (int)tab;
+                            break;
                         case "textureDocked": _textureDockedRight = value == "1"; break;
                     }
                 }
@@ -118,6 +121,11 @@ namespace Hezhou
                 MoveTexture(_textureDockedRight);
                 if (_dockPropTab < _propsTabWidget.GetTabCount()) _propsTabWidget.SetActive(_dockPropTab);
                 if (_dockAssetTab < _assetTabWidget.GetTabCount()) _assetTabWidget.SetActive(_dockAssetTab);
+            }
+            if (_previewWindowId != 0)
+            {
+                SetViewportAspect(_aspectMode);
+                SetGridVisible(_gridVisible);
             }
             RefreshDock();
         }
@@ -139,6 +147,7 @@ namespace Hezhou
                     "rightMax=" + (_workspace.Collapsed ? "1" : "0"),
                     "projectCollapsed=" + (_project.Collapsed ? "1" : "0"),
                     "assetCollapsed=" + (_assets.Collapsed ? "1" : "0"),
+                    "grid=" + (_gridVisible ? "1" : "0"), "aspect=" + _aspectMode,
                     "textureDocked=" + (_textureDockedRight ? "1" : "0")
                 });
             }
@@ -149,7 +158,8 @@ namespace Hezhou
         {
             if (_rightMaxButtonId != 0) UI.SetText(_rightMaxButtonId, _workspace.Collapsed ? "◱" : "□");
             UpdateRightMaxButtonPosition();
-            UpdatePreviewExtent();
+            UpdateProjectHeader();
+            LayoutViewportTools();
         }
 
         private static void OnDockRatioChanged(ulong id, float ratio)
@@ -204,9 +214,6 @@ namespace Hezhou
             int at = right ? (int)target.GetTabCount() : 2;
             if (!UI.DockTransfer(source, target.Id, _assetTextureTabContentId, at)) return false;
             _textureDockedRight = right;
-            float width = right ? 320f : 880f;
-            UI.SetWidgetLayout(_textureStack, 5f, 5f, width, 300f);
-            UI.SetWidgetLayout(_assetTextureGridViewId, 0f, 0f, width - 20f, 240f);
             target.SetActive((ulong)at);
             return true;
         }
@@ -244,6 +251,8 @@ namespace Hezhou
             _project.Reset();
             _textureDockedRight = false;
             _dockPropTab = _dockAssetTab = 0;
+            _aspectMode = 0;
+            _gridVisible = true;
             ApplyDockLayout();
             SaveDockLayout();
         }
@@ -253,6 +262,8 @@ namespace Hezhou
             if (_rightMaxButtonId == 0 || _outerSplitViewId == 0) return;
             float rightWidth = _screenWidth * (1f - UI.SplitViewGetSplitRatio(_outerSplitViewId));
             UI.SetWidgetLayout(_rightMaxButtonId, Math.Max(0f, rightWidth - 34f), 8f, 26f, 22f);
+            if (_inspectorTitleId != 0)
+                UI.SetWidgetLayout(_inspectorTitleId, 38f, 6f, Math.Max(0f, rightWidth - 82f), 28f);
         }
 
         public static void TestSaveDockLayout() { SaveDockLayout(); }

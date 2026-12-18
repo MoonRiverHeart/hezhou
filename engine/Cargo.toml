@@ -31,7 +31,14 @@ version = "1.0.2"
 edition = "2021"
 
 [workspace.dependencies]
-luma-ui = { git = "https://github.com/MoonRiverHeart/luma-ui.git", rev = "361cdef7dd8256232031d7f323f9497661a84670", default-features = false }
+luma-ui = { git = "https://github.com/MoonRiverHeart/luma-ui.git", rev = "ef7288167b216e141d6332ebb207519fc63912a4", default-features = false }
 parking_lot = "0.12"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 wrapped_mono = "0.3.1"
+
+# 可视化回归同步保存 PNG。优化滤波和压缩，避免调试模式编码阻塞下一帧。
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2

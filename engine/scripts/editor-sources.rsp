@@ -17,14 +17,17 @@ EditorScript.WidgetGallery.cs
 EditorScript.Dock.cs
 EditorScript.CommandPalette.cs
 EditorScript.Gizmo.cs
+EditorScript.Viewport.cs
 EditorScript.FloatingPanel.cs
 EditorScript.TextureThumb.cs
+EditorScript.Assets.cs
 AssetProjectTest.cs
 UITestPlan.cs
 UITestRunner.cs
 UITestRunner.Report.cs
 IntentTestRunner.cs
 WidgetTestCases.cs
+RenderingTestCases.cs
 VisualTestRunner.cs
 TestTelemetry.cs
 ExposeAttribute.cs

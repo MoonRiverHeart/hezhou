@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ import time
 SCRIPTS = Path(__file__).resolve().parent
 ENGINE = SCRIPTS.parent
 MODES = {"intent": "Intent Test", "visual": "Visual Check"}
-SUITES = ("contract", "rust", "luma", "gpu", *MODES)
+SUITES = ("contract", "rust", "luma", "text", "gpu", *MODES)
 PAYLOAD = ("scripts", "assets", "fonts", "plugins", "packages", "templates", "shaders")
 
 
@@ -29,7 +30,7 @@ def plan(requested: list[str]) -> list[str]:
         selected.update(SUITES)
     if selected.intersection(MODES):
         selected.update(("contract", "build"))
-    return [key for key in ("contract", "luma", "rust", "gpu", "build", *MODES)
+    return [key for key in ("contract", "luma", "rust", "text", "gpu", "build", *MODES)
             if key in selected]
 
 
@@ -92,8 +93,23 @@ class Verification:
                       "--", "-D", "warnings"]):
             self.run(["cargo", *args], cwd=root)
 
+    def text(self):
+        self.run(self.cargo + ["run", "-p", "hezhou-ui", "--example", "text_profile"])
+        raw = (self.out / "text.log").read_text(encoding="utf-8", errors="replace")
+        result = re.search(r"^cold_ms=([\d.]+) median_us=([\d.]+) p95_us=([\d.]+) "
+                           r"vertices=(\d+) batches=(\d+) first_upload_bytes=(\d+)$", raw, re.M)
+        if not result:
+            raise ValueError("文本基准缺少采样结果")
+        metrics = dict(zip(("cold_ms", "median_us", "p95_us", "vertices", "batches", "first_upload_bytes"),
+                           [float(x) for x in result.groups()[:3]] + [int(x) for x in result.groups()[3:]]))
+        budget = self.options.text_budget_us
+        if budget is not None and metrics["p95_us"] > budget:
+            raise ValueError(f"100 条文本 P95 为 {metrics['p95_us']} µs，超出预算 {budget} µs")
+        return metrics
+
     def gpu(self):
-        self.run(self.cargo + ["test", "-p", "hezhou-rhi-vulkan", "--lib", "--tests", "--",
+        self.run(self.cargo + ["test", "-p", "hezhou-rhi-vulkan", "-p", "hezhou-render-pipeline",
+                               "--lib", "--tests", "--",
                                "--ignored", "--test-threads=1"])
         self.run(self.cargo + ["test", "-p", "hezhou-player", "--features", "mono-host", "--test",
                                "window_host", "--", "--ignored", "--test-threads=1"])
@@ -155,10 +171,16 @@ def main() -> int:
     parser.add_argument("--luma", type=Path, default=ENGINE.parent.parent / "luma-ui")
     parser.add_argument("--mcs")
     parser.add_argument("--cargo-config", type=Path)
+    parser.add_argument("--text-budget-us", type=float,
+                        help="启用 text 测试，限制 100 条标签测量和顶点生成的 P95 微秒数")
     parser.add_argument("--timeout", type=int, default=1800, help="每条命令允许的秒数")
     args = parser.parse_args()
     if set(args.suites).difference(SUITES, {"all"}) or args.timeout <= 0:
         parser.error("请检查套件名和超时参数")
+    if args.text_budget_us is not None:
+        if not math.isfinite(args.text_budget_us) or args.text_budget_us <= 0:
+            parser.error("文本耗时预算必须是正数")
+        args.suites.append("text")
     args.out.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="run-", dir=args.out.resolve()))
     print(out, flush=True)

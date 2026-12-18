@@ -103,6 +103,7 @@ impl FileBrowser {
         
         let path = Path::new(&self.current_path);
         if !path.exists() || !path.is_dir() {
+            self.rebuild_all_text();
             dfx_warn!("FileBrowser", "Path does not exist or is not a directory: {}", self.current_path);
             return;
         }
@@ -335,7 +336,6 @@ impl Widget for FileBrowser {
         let height = self.layout.height;
         let scaled_path_height = self.path_bar_height * self.content_scale;
         let scaled_search_height = self.search_bar_height * self.content_scale;
-        let scaled_item_height = self.item_height * self.content_scale;
         
         canvas.draw_rect(Rect::new(0.0, 0.0, width, height), &self.style);
         
@@ -372,13 +372,21 @@ impl Widget for FileBrowser {
             scaled_path_height,
         );
         
-        let display_path = if self.current_path.len() > 50 {
-            format!("...{}", &self.current_path[self.current_path.len() - 47..])
+        // 路径保留末尾目录名，只在完整字素簇之间省略。
+        if let Some(atlas) = canvas.get_font_atlas() {
+            let path = luma_ui::typography::ellipsize_start(
+                &self.current_path,
+                path_text_rect.width,
+                "...",
+                &mut atlas.metrics(0, path_style.font_size),
+            );
+            if !path.is_empty() {
+                canvas.draw_text(path_text_rect, &path, &path_style);
+            }
         } else {
-            self.current_path.clone()
-        };
-        canvas.draw_text(path_text_rect, &display_path, &path_style);
-        
+            canvas.draw_text(path_text_rect, &self.current_path, &path_style);
+        }
+
         let content_style = Style::new()
             .with_background(Color::new(0.12, 0.12, 0.12, 1.0));
         let content_rect = self.get_content_rect();
@@ -428,7 +436,7 @@ impl Widget for FileBrowser {
                     horizontal: HorizontalAlignment::Left,
                     vertical: VerticalAlignment::Center,
                 });
-            canvas.draw_text(
+            canvas.draw_caption(
                 Rect::new(
                     25.0 * self.content_scale,
                     item_rect.y,
@@ -449,8 +457,8 @@ impl Widget for FileBrowser {
         let search_label_style = TextStyle::new()
             .with_size(11.0 * self.content_scale)
             .with_color(Color::new(0.6, 0.6, 0.6, 1.0));
-        canvas.draw_text(
-            Rect::new(5.0 * self.content_scale, search_rect.y, 40.0 * self.content_scale, search_rect.height),
+        canvas.draw_caption(
+            Rect::new(5.0 * self.content_scale, search_rect.y, (width - 10. * self.content_scale).max(0.), search_rect.height),
             "搜索:",
             &search_label_style,
         );

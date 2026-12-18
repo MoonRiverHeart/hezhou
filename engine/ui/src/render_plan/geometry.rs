@@ -2,6 +2,7 @@
 
 use super::UiVertex;
 use crate::{Color, DrawCommand, FontAtlas, HorizontalAlignment, Point, Rect, VerticalAlignment};
+use luma_ui::typography::{Align, LayoutOptions};
 use std::f32::consts::FRAC_PI_2;
 
 fn vertex(x: f32, y: f32, color: Color, u: f32, v: f32) -> UiVertex {
@@ -160,30 +161,32 @@ pub(super) fn emit(out: &mut Vec<UiVertex>, command: &DrawCommand, atlas: &FontA
             let Ok(text) = std::str::from_utf8(text) else {
                 return;
             };
-            let glyphs = if alignment.horizontal == HorizontalAlignment::Left {
-                atlas.layout_text_left(
-                    0,
-                    text,
-                    font_size,
-                    bounds.x,
-                    bounds.y,
-                    height,
-                    alignment.vertical == VerticalAlignment::Center,
-                )
-            } else {
-                atlas.layout_text_centered(0, text, font_size, bounds.x, bounds.y, width, height)
+            let options = LayoutOptions {
+                bounds: luma_ui::Rect::new(bounds.x, bounds.y, width, height),
+                horizontal: match alignment.horizontal {
+                    HorizontalAlignment::Left => Align::Start,
+                    HorizontalAlignment::Center => Align::Center,
+                    HorizontalAlignment::Right => Align::End,
+                },
+                vertical: match alignment.vertical {
+                    VerticalAlignment::Top => Align::Start,
+                    VerticalAlignment::Center => Align::Center,
+                    VerticalAlignment::Bottom => Align::End,
+                },
+                ..Default::default()
             };
-            for (x, y, w, h, u, v, uw, vh, is_color) in glyphs {
-                let color = if is_color {
+            let layout = atlas.layout_text(0, text, font_size, options);
+            for glyph in &layout.glyphs {
+                let color = if glyph.is_color {
                     Color::white().with_alpha(font_color.a)
                 } else {
                     font_color
                 };
                 quad(
                     out,
-                    Rect::new(x, y, w as f32, h as f32),
+                    Rect::new(glyph.x, glyph.y, glyph.width, glyph.height),
                     color,
-                    Rect::new(u, v, uw, vh),
+                    Rect::new(glyph.uv_x, glyph.uv_y, glyph.uv_w, glyph.uv_h),
                 );
             }
         }

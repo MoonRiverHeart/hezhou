@@ -3,7 +3,7 @@
 //! 本模块把 task-4 的 CPU 能力真正落到 Vulkan GPU 资源与 draw path:
 //! - **HDR 目标** `R16G16B16A16_SFLOAT`（深度复用 renderer 的 D32 depth view）
 //! - **PBR forward pipeline**（`pbr.vert/frag`：set0 = FrameUbo + 阴影 array sampler，
-//!   set1 = albedo/normal/MR/AO，96 bytes push constant）
+//!   set1 = albedo/normal/MR/AO，112 bytes push constant）
 //! - **Shadow pass**（`shadow_depth.vert/frag`：1~3 级 cascade、D32 array 深度图、128B push constant）
 //! - **Bloom prefilter pass**（`bloom_prefilter.frag`：半分辨率 HDR 第 0 级）
 //! - **Tonemap pass**（`post_tonemap.frag`：HDR → renderer 的 LDR offscreen image，
@@ -15,12 +15,11 @@
 //! `RenderSettings::shading == ShadingModel::Pbr` 时创建/录制；默认设置仍是
 //! Blinn-Phong legacy 路径，不会触碰本模块任何资源。
 //!
-//! 本轮已知限制（详见 `render-pipeline/docs/RENDER_0_2.md`）:
-//! - PBR 模式暂不绘制天空盒、选中 outline、3D gizmo（legacy 模式保留）
-//! - PBR 材质固定使用 `RenderSettings.default_material` + 中性默认贴图
-//!   （per-entity 材质需要 core/asset + C# 接入）
-//! - Bloom 只有单级 prefilter + 合成（无多级模糊上采样链）
-//! - 蒙皮 pipeline 已创建且 palette 可上传，但 Scene 侧暂无蒙皮 mesh 数据源，尚未进入 draw 循环
+//! 不透明材质和蒙皮写入深度后再混合半透明网格。透明队列以实体原点
+//! 的相机空间深度稳定排序。对于交叉曲面，这仍然是按实体排序的近似。
+
+mod draw_queue;
+pub(crate) use draw_queue::DrawQueue;
 
 use ash::vk;
 use bytemuck::cast_slice;
@@ -40,7 +39,7 @@ use crate::skinning_plan::{joint_palette_bytes, SkinnedVertexInput};
 pub const MAX_SKIN_JOINTS: usize = 256;
 /// palette buffer 字节数
 pub const JOINT_PALETTE_BUFFER_BYTES: usize = joint_palette_bytes(MAX_SKIN_JOINTS);
-/// PBR push constant 字节数（= 96）
+/// PBR push constant 字节数（= 112）
 pub const PBR_PUSH_CONSTANT_BYTES: u32 = std::mem::size_of::<PbrPushConstant>() as u32;
 /// PbrFrameUbo 字节数（= 480）
 pub const PBR_FRAME_UBO_BYTES: u64 = std::mem::size_of::<PbrFrameUbo>() as u64;
@@ -60,9 +59,8 @@ pub const LEGACY_FAR: f32 = 100.0;
 /// legacy 静态着色 push constant 字节数（`rotation.vert/frag` 布局，144B）
 pub const LEGACY_PUSH_CONSTANT_BYTES: u32 = std::mem::size_of::<PushConstantData>() as u32;
 /// 天空盒 push constant 字节数（top/bottom 两个 vec4，32B）
-pub const SKY_PUSH_CONSTANT_BYTES: u32 = 32;
-/// Gizmo 单轴顶点数（build_gizmo_vertices: 2 平面 × 4 三角形 × 3 顶点 = 24）
-pub const GIZMO_VERTICES_PER_AXIS: u32 = 24;
+pub const SKY_PUSH_CONSTANT_BYTES: u32 = std::mem::size_of::<SkyPushConstant>() as u32;
+pub use hezhou_render_pipeline::scene_draw::GIZMO_VERTICES_PER_AXIS;
 /// Gizmo 轴数（X/Y/Z）
 pub const GIZMO_AXIS_COUNT: u32 = 3;
 /// Gizmo 顶点缓冲字节数（3 轴 × 24 顶点 × 32B）
@@ -75,25 +73,7 @@ pub const GIZMO_AXIS_COLORS: [[f32; 3]; 3] = [
     [0.3, 0.55, 1.0],
 ];
 
-/// 天空盒 push constant（与 `shaders/sky.vert/frag` 一致）
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct SkyPushConstant {
-    /// 顶部颜色（w=保留）
-    pub top: [f32; 4],
-    /// 底部颜色（w=保留）
-    pub bottom: [f32; 4],
-}
-
-impl SkyPushConstant {
-    /// 从场景天空颜色构造
-    pub fn new(top: [f32; 3], bottom: [f32; 3]) -> Self {
-        Self {
-            top: [top[0], top[1], top[2], 1.0],
-            bottom: [bottom[0], bottom[1], bottom[2], 1.0],
-        }
-    }
-}
+pub use hezhou_render_pipeline::environment::SkyPushConstant;
 
 /// outline / gizmo 共用的 legacy 相机 push 数据（`rotation.vert/frag` 144B 布局）
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +96,7 @@ impl LegacyPushBase {
 
     /// 构造 gizmo 轴线的 push constant（选中色作为轴线颜色，无纹理/无高光）
     pub fn gizmo_push(&self, model: [[f32; 4]; 4], color: [f32; 3]) -> PushConstantData {
-        self.build(model, color, 1.0, 0.0)
+        self.build(model, color, 2.0, 0.0)
     }
 
     /// 构造普通 mesh 的 push constant（is_selected=0，非 outline；蒙皮合成 mesh 用）
@@ -305,6 +285,8 @@ pub struct PbrForwardPass {
     shadow: Option<ShadowTarget>,
 
     pbr_pipeline: vk::Pipeline,
+    blended_pipeline: vk::Pipeline,
+    view_z: Mutex<[f32; 4]>,
     pbr_layout: vk::PipelineLayout,
     pbr_set0_layout: vk::DescriptorSetLayout,
     pbr_set1_layout: vk::DescriptorSetLayout,
@@ -597,29 +579,34 @@ impl PbrForwardPass {
             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
             &[pbr_set0_layout, pbr_set1_layout],
         )?;
-        let pbr_pipeline = create_pipeline(
-            &device,
-            hdr_render_pass,
-            pbr_layout,
-            PipelineShaders {
-                vert: include_bytes!("../../shaders/pbr.vert.spv"),
-                frag: include_bytes!("../../shaders/pbr.frag.spv"),
-            },
-            &PipelineOptions {
-                vertex_stride: 32,
-                vertex_attributes: &[
-                    (0, vk::Format::R32G32B32_SFLOAT, 0),
-                    (1, vk::Format::R32G32B32_SFLOAT, 12),
-                    (2, vk::Format::R32G32_SFLOAT, 24),
-                ],
-                depth_test: true,
-                depth_write: true,
-                depth_compare: vk::CompareOp::LESS,
-                color_attachment: true,
-                alpha_blend: false,
-                cull_mode: vk::CullModeFlags::NONE,
-            },
-        )?;
+        // 两条管线共用着色器和布局，只改变深度写入与混合状态。
+        let create_surface_pipeline = |blend: bool| {
+            create_pipeline(
+                &device,
+                hdr_render_pass,
+                pbr_layout,
+                PipelineShaders {
+                    vert: include_bytes!("../../shaders/pbr.vert.spv"),
+                    frag: include_bytes!("../../shaders/pbr.frag.spv"),
+                },
+                &PipelineOptions {
+                    vertex_stride: 32,
+                    vertex_attributes: &[
+                        (0, vk::Format::R32G32B32_SFLOAT, 0),
+                        (1, vk::Format::R32G32B32_SFLOAT, 12),
+                        (2, vk::Format::R32G32_SFLOAT, 24),
+                    ],
+                    depth_test: true,
+                    depth_write: !blend,
+                    depth_compare: vk::CompareOp::LESS,
+                    color_attachment: true,
+                    alpha_blend: blend,
+                    cull_mode: vk::CullModeFlags::NONE,
+                },
+            )
+        };
+        let pbr_pipeline = create_surface_pipeline(false)?;
+        let blended_pipeline = create_surface_pipeline(true)?;
 
         // === 9.1 天空盒 pipeline（复用 sky.vert/frag，HDR 目标，全屏三角形） ===
         let sky_layout = create_pipeline_layout(
@@ -639,11 +626,11 @@ impl PbrForwardPass {
             &PipelineOptions {
                 vertex_stride: 0,
                 vertex_attributes: &[],
-                depth_test: false,
+                depth_test: true,
                 depth_write: false,
-                depth_compare: vk::CompareOp::ALWAYS,
+                depth_compare: vk::CompareOp::LESS_OR_EQUAL,
                 color_attachment: true,
-                alpha_blend: false,
+                alpha_blend: true,
                 cull_mode: vk::CullModeFlags::NONE,
             },
         )?;
@@ -941,6 +928,8 @@ impl PbrForwardPass {
             bloom,
             shadow,
             pbr_pipeline,
+            blended_pipeline,
+            view_z: Mutex::new([0., 0., 1., 0.]),
             pbr_layout,
             pbr_set0_layout,
             pbr_set1_layout,
@@ -1030,7 +1019,20 @@ impl PbrForwardPass {
         camera_pos: [f32; 3],
         shadow: Option<&ShadowFrameData>,
     ) -> Result<PbrFrameUbo, String> {
+        self.update_view_ubo(light, view, proj, camera_pos, shadow, 0)
+    }
+
+    pub(crate) unsafe fn update_view_ubo(
+        &self,
+        light: &PbrLight,
+        view: [[f32; 4]; 4],
+        proj: [[f32; 4]; 4],
+        camera_pos: [f32; 3],
+        shadow: Option<&ShadowFrameData>,
+        mode: u32,
+    ) -> Result<PbrFrameUbo, String> {
         let mut ubo = PbrFrameUbo::from_light(light, view, proj, camera_pos);
+        ubo.camera_pos[3] = mode as f32;
         if let (Some(frame), Some(config)) = (shadow, self.settings.shadow_config()) {
             frame.write_into_ubo(&config, &mut ubo);
         }
@@ -1049,6 +1051,7 @@ impl PbrForwardPass {
             PBR_FRAME_UBO_BYTES as usize,
         );
         self.device.unmap_memory(self.pbr_frame_ubo_memory);
+        *self.view_z.lock() = view.map(|column| column[2]);
         Ok(ubo)
     }
 
@@ -1063,6 +1066,17 @@ impl PbrForwardPass {
         vertex_buffer: vk::Buffer,
         index_buffer: vk::Buffer,
         draws: &[MeshDraw],
+    ) {
+        self.record_shadow_meshes(cmd, frame, vertex_buffer, index_buffer, draws.iter());
+    }
+
+    pub(crate) unsafe fn record_shadow_meshes<'a>(
+        &self,
+        cmd: vk::CommandBuffer,
+        frame: &ShadowFrameData,
+        vertex_buffer: vk::Buffer,
+        index_buffer: vk::Buffer,
+        draws: impl Iterator<Item = &'a MeshDraw> + Clone,
     ) {
         let Some(shadow) = &self.shadow else {
             return;
@@ -1093,7 +1107,7 @@ impl PbrForwardPass {
             );
             self.device
                 .cmd_bind_vertex_buffers(cmd, 0, &[vertex_buffer], &[0]);
-            for draw in draws {
+            for draw in draws.clone() {
                 let push = ShadowPushConstant {
                     light_view_proj: frame.light_view_proj[cascade as usize],
                     model: draw.model,
@@ -1167,9 +1181,13 @@ impl PbrForwardPass {
     /// # Safety
     /// 必须已调用 [`PbrForwardPass::begin_scene`]
     pub unsafe fn record_sky(&self, cmd: vk::CommandBuffer, top: [f32; 3], bottom: [f32; 3]) {
+        self.record_environment(cmd, SkyPushConstant::new(top, bottom));
+    }
+
+    /// 在同一 HDR pass 中，天空先于实体，网格晚于不透明物体。
+    pub(crate) unsafe fn record_environment(&self, cmd: vk::CommandBuffer, push: SkyPushConstant) {
         self.device
             .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
-        let push = SkyPushConstant::new(top, bottom);
         self.device.cmd_push_constants(
             cmd,
             self.sky_layout,
@@ -1192,29 +1210,8 @@ impl PbrForwardPass {
         draws: &[MeshDraw],
         material: &PbrMaterial,
     ) {
-        self.device
-            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pbr_pipeline);
-        self.device.cmd_bind_descriptor_sets(
-            cmd,
-            vk::PipelineBindPoint::GRAPHICS,
-            self.pbr_layout,
-            0,
-            &[self.pbr_set0, self.pbr_set1],
-            &[],
-        );
-        self.device
-            .cmd_bind_vertex_buffers(cmd, 0, &[vertex_buffer], &[0]);
-        for draw in draws {
-            let push = PbrPushConstant::from_material(draw.model, material);
-            self.device.cmd_push_constants(
-                cmd,
-                self.pbr_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                cast_slice(&[push]),
-            );
-            self.draw_mesh(cmd, index_buffer, draw);
-        }
+        let items = draws.iter().map(|&mesh| PbrDrawItem::new(mesh, *material));
+        self.record_materials(cmd, vertex_buffer, index_buffer, items);
     }
 
     /// 获取/创建每实体纹理的 PBR set1 descriptor set（内部缓存）
@@ -1295,8 +1292,61 @@ impl PbrForwardPass {
         index_buffer: vk::Buffer,
         items: &[PbrDrawItem],
     ) {
-        self.device
-            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pbr_pipeline);
+        self.record_materials(cmd, vertex_buffer, index_buffer, items.iter().copied());
+    }
+
+    unsafe fn record_materials(
+        &self,
+        cmd: vk::CommandBuffer,
+        vertex_buffer: vk::Buffer,
+        index_buffer: vk::Buffer,
+        items: impl Iterator<Item = PbrDrawItem>,
+    ) {
+        let mut queue = DrawQueue::default();
+        for item in items {
+            queue.push(item);
+        }
+        self.record_opaque(cmd, vertex_buffer, index_buffer, &queue);
+        self.record_blended(cmd, vertex_buffer, index_buffer, &mut queue);
+    }
+
+    pub(crate) unsafe fn record_opaque(
+        &self,
+        cmd: vk::CommandBuffer,
+        vertex_buffer: vk::Buffer,
+        index_buffer: vk::Buffer,
+        queue: &DrawQueue,
+    ) {
+        self.record_items(cmd, vertex_buffer, index_buffer, self.pbr_pipeline, &queue.opaque);
+    }
+
+    pub(crate) unsafe fn record_blended(
+        &self,
+        cmd: vk::CommandBuffer,
+        vertex_buffer: vk::Buffer,
+        index_buffer: vk::Buffer,
+        queue: &mut DrawQueue,
+    ) {
+        if queue.blended.is_empty() {
+            return;
+        }
+        // 与已上传的 UBO 使用完全相同的视图矩阵。
+        queue.sort(*self.view_z.lock());
+        self.record_items(cmd, vertex_buffer, index_buffer, self.blended_pipeline, &queue.blended);
+    }
+
+    unsafe fn record_items(
+        &self,
+        cmd: vk::CommandBuffer,
+        vertex_buffer: vk::Buffer,
+        index_buffer: vk::Buffer,
+        pipeline: vk::Pipeline,
+        items: &[PbrDrawItem],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
         self.device.cmd_bind_descriptor_sets(
             cmd,
             vk::PipelineBindPoint::GRAPHICS,
@@ -1555,6 +1605,7 @@ impl PbrForwardPass {
         let device = self.device.clone();
         let pipelines = [
             self.pbr_pipeline,
+            self.blended_pipeline,
             self.tonemap_pipeline,
             self.sky_pipeline,
             self.outline_pipeline,
@@ -1585,8 +1636,9 @@ impl PbrForwardPass {
             device.destroy_pipeline(bloom.pipeline, None);
             device.destroy_pipeline_layout(bloom.layout, None);
             device.destroy_descriptor_pool(bloom.pool, None);
-            device.destroy_render_pass(bloom.render_pass, None);
+            device.destroy_descriptor_set_layout(bloom.set_layout, None);
             device.destroy_framebuffer(bloom.framebuffer, None);
+            device.destroy_render_pass(bloom.render_pass, None);
             destroy_gpu_target(&device, bloom.target);
         }
         device.destroy_pipeline_layout(self.pbr_layout, None);
@@ -1599,10 +1651,10 @@ impl PbrForwardPass {
         device.destroy_descriptor_set_layout(self.pbr_set0_layout, None);
         device.destroy_descriptor_set_layout(self.pbr_set1_layout, None);
         device.destroy_descriptor_set_layout(self.tonemap_set0_layout, None);
-        device.destroy_render_pass(self.tonemap_render_pass, None);
         device.destroy_framebuffer(self.tonemap_framebuffer, None);
-        device.destroy_render_pass(self.hdr.render_pass, None);
+        device.destroy_render_pass(self.tonemap_render_pass, None);
         device.destroy_framebuffer(self.hdr.framebuffer, None);
+        device.destroy_render_pass(self.hdr.render_pass, None);
         device.destroy_sampler(self.hdr_sampler, None);
         device.destroy_sampler(self.material_sampler, None);
         device.destroy_buffer(self.pbr_frame_ubo, None);
@@ -2364,7 +2416,7 @@ pub fn translation_matrix(position: [f32; 3]) -> [[f32; 4]; 4] {
     ]
 }
 
-/// 3D Gizmo 顶点数据（3 轴 × 24 顶点 × 8 floats，与 renderer `build_gizmo_vertices` 一致）
+/// 三轴箭头，模型长 2 单位。rotation.vert 将长度换成当前相机的屏幕比例。
 ///
 /// 每轴两条交叉薄四边形（双面），顶点格式 `x,y,z, nx,ny,nz, u,v`（stride 32B）。
 pub fn gizmo_vertex_data() -> Vec<f32> {
@@ -2373,8 +2425,8 @@ pub fn gizmo_vertex_data() -> Vec<f32> {
         ([0.0f32, 1.0, 0.0], [1.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]),
         ([0.0f32, 0.0, 1.0], [1.0f32, 0.0, 0.0], [0.0f32, 1.0, 0.0]),
     ];
-    let len = 2.0f32;
-    let w = 0.05f32;
+    let len = 1.77f32;
+    let w = 0.022f32;
     let mut out = Vec::with_capacity(
         GIZMO_AXIS_COUNT as usize * GIZMO_VERTICES_PER_AXIS as usize * 8,
     );
@@ -2400,6 +2452,12 @@ pub fn gizmo_vertex_data() -> Vec<f32> {
             push(c);
             push(e);
             push(b);
+            let left = std::array::from_fn(|i| d[i] * len - plane[i] * 0.095);
+            let right = std::array::from_fn(|i| d[i] * len + plane[i] * 0.095);
+            let tip = d.map(|x| 2.0 * x);
+            for point in [left, right, tip, right, left, tip] {
+                push(point);
+            }
         }
     }
     out
@@ -3046,7 +3104,11 @@ unsafe fn create_pipeline(
         },
         color_blend_op: vk::BlendOp::ADD,
         src_alpha_blend_factor: vk::BlendFactor::ONE,
-        dst_alpha_blend_factor: vk::BlendFactor::ZERO,
+        dst_alpha_blend_factor: if options.alpha_blend {
+            vk::BlendFactor::ONE_MINUS_SRC_ALPHA
+        } else {
+            vk::BlendFactor::ZERO
+        },
         alpha_blend_op: vk::BlendOp::ADD,
     };
     let color_blend = vk::PipelineColorBlendStateCreateInfo {
@@ -3114,7 +3176,7 @@ unsafe fn create_pipeline(
 }
 
 /// 执行一次性命令（纹理上传/布局转换）
-unsafe fn run_one_shot(
+pub(crate) unsafe fn run_one_shot(
     device: &ash::Device,
     command_pool: vk::CommandPool,
     queue: vk::Queue,
@@ -3153,7 +3215,7 @@ unsafe fn run_one_shot(
     Ok(())
 }
 
-unsafe fn transition_image(
+pub(crate) unsafe fn transition_image(
     device: &ash::Device,
     command_buffer: vk::CommandBuffer,
     image: vk::Image,
@@ -3392,7 +3454,7 @@ mod tests {
 
     #[test]
     fn push_constant_sizes_match_contracts() {
-        assert_eq!(PBR_PUSH_CONSTANT_BYTES, 96);
+        assert_eq!(PBR_PUSH_CONSTANT_BYTES, 112);
         assert_eq!(PBR_FRAME_UBO_BYTES, 480);
         assert_eq!(SHADOW_PUSH_CONSTANT_BYTES, 128);
         assert_eq!(TONEMAP_PUSH_CONSTANT_BYTES, 16);
@@ -3448,8 +3510,8 @@ mod tests {
 
     #[test]
     fn sky_and_legacy_push_layouts_match_shaders() {
-        assert_eq!(SKY_PUSH_CONSTANT_BYTES, 32);
-        assert_eq!(std::mem::size_of::<SkyPushConstant>(), 32);
+        assert_eq!(SKY_PUSH_CONSTANT_BYTES, 64);
+        assert_eq!(std::mem::size_of::<SkyPushConstant>(), 64);
         assert_eq!(LEGACY_PUSH_CONSTANT_BYTES, 144);
         let sky = SkyPushConstant::new([0.1, 0.2, 0.3], [0.4, 0.5, 0.6]);
         assert_eq!(sky.top, [0.1, 0.2, 0.3, 1.0]);
@@ -3485,8 +3547,8 @@ mod tests {
             GIZMO_VERTEX_BUFFER_BYTES,
             "gizmo 顶点数据字节数应与常量一致"
         );
-        // 前 24 个顶点是 X 轴（法线 = (1,0,0)，位于第 3..5 个 float）
-        for vertex in 0..24 {
+        // 第一组顶点是 X 轴（法线 = (1,0,0)，位于第 3..5 个 float）
+        for vertex in 0..GIZMO_VERTICES_PER_AXIS as usize {
             let offset = vertex * 8;
             assert_eq!(vertices[offset + 3], 1.0);
             assert_eq!(vertices[offset + 4], 0.0);

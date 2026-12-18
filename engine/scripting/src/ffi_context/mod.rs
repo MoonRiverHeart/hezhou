@@ -393,6 +393,17 @@ pub project_add_entity: ProjectAddEntityFn,
         pub ui_dock_transfer: DockTransferFn,
         pub ui_tree_view_hit_test: TreeViewHitTestFn,
         pub ui_tree_view_range: TreeViewRangeFn,
+        pub ui_set_preview_aspect: SetPreviewAspectFn,
+        pub ui_preview_bounds: PreviewBoundsFn,
+        pub ui_preview_pick: PreviewPickFn,
+        pub set_editor_grid_visible: SetEditorGridVisibleFn,
+        pub scene_world_bounds: SceneWorldBoundsFn,
+        pub set_scene_view_mode: SetSceneViewModeFn,
+        pub ui_grid_view_set_cell_size: GridViewSetCellSizeFn,
+        pub ui_grid_view_hit_test: GridViewHitTestFn,
+        pub ui_tree_node_set_icon: TreeNodeSetIconFn,
+        pub ui_tab_widget_select_content: TabWidgetSelectContentFn,
+        pub editor_prepare_pbr_texture: EditorPreparePbrTextureFn,
     }
 
 // 兼容旧示例的线程本地注册。正式编辑器将上下文直接交给拥有它的会话。

@@ -144,51 +144,6 @@ impl TabWidget {
         self.tabs.bar_height
     }
 
-    /// 截断文字并添加省略号（如果超出最大宽度）
-    /// 当宽度不足以显示省略号截断时，仍然显示原始文字（溢出比消失好）
-    fn truncate_text(text: &str, font_size: f32, text_width: f32) -> String {
-        if text_width <= 0.0 {
-            return text.to_string();
-        }
-        // 先判断完整文字是否放得下。原实现无条件预留省略号宽度，
-        // 导致“几何/位置”这类两字标签在还有空间时也被截成“几...”。
-        let full_width: f32 = text
-            .chars()
-            .map(|ch| {
-                if ch.len_utf8() > 1 {
-                    font_size
-                } else {
-                    font_size * 0.6
-                }
-            })
-            .sum();
-        if full_width <= text_width {
-            return text.to_string();
-        }
-
-        let ellipsis_width = font_size * 1.5;
-        let max_text_width = text_width - ellipsis_width;
-        if max_text_width <= 0.0 {
-            return text.to_string();
-        }
-        let mut result = String::new();
-        let mut current_width = 0.0;
-        for ch in text.chars() {
-            let ch_width = if ch.len_utf8() > 1 {
-                font_size
-            } else {
-                font_size * 0.6
-            };
-            if current_width + ch_width > max_text_width {
-                result.push_str("...");
-                return result;
-            }
-            current_width += ch_width;
-            result.push(ch);
-        }
-        result
-    }
-
     fn apply_action(&mut self, action: TabAction) {
         let widget_id = self.id.id;
         let callback = match action {
@@ -336,7 +291,7 @@ impl Widget for TabWidget {
             self.hovered,
             |p, r, title, active| {
                 let style = TextStyle::new()
-                    .with_size(15.0 * s)
+                    .with_size(luma_ui::dock::tab_text_size(r) * s)
                     .with_color(if active {
                         t.tab_active_fg
                     } else {
@@ -346,7 +301,7 @@ impl Widget for TabWidget {
                         horizontal: HorizontalAlignment::Center,
                         vertical: VerticalAlignment::Center,
                     });
-                p.text(r, &Self::truncate_text(title, 15., r.w), &style);
+                p.caption(r, title, &style);
             },
         );
     }

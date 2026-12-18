@@ -17,6 +17,7 @@
 
 pub mod pipeline;
 pub mod context;
+pub mod environment;
 pub mod resource;
 pub mod registry;
 pub mod scene_draw;

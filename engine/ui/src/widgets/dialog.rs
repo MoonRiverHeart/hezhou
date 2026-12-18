@@ -20,6 +20,7 @@ pub struct DialogButton {
     text: String,
     action: DialogAction,
     id: WidgetId,
+    bounds: Rect,
 }
 
 impl DialogButton {
@@ -28,6 +29,7 @@ impl DialogButton {
             text: text.to_string(),
             action,
             id: WidgetId::new(),
+            bounds: Rect::zero(),
         }
     }
     
@@ -152,6 +154,7 @@ impl Dialog {
     pub fn show(&mut self) {
         self.is_visible = true;
         self.result = None;
+        self.arrange_buttons(None);
         self.flags.dirty_render = true;
         dfx_info!("Dialog", "Show: id={}, title={}", self.id.id, self.title);
     }
@@ -186,63 +189,44 @@ impl Dialog {
         )
     }
     
-    fn get_button_rect(&self, index: usize) -> Rect {
-        let scaled_button_height = self.button_height * self.content_scale;
-        let button_count = self.buttons.len();
-        if button_count == 0 || index >= button_count {
-            return Rect::new(0.0, 0.0, 0.0, 0.0);
+    // 绘制时测量一次，后续点击直接复用屏幕上显示的按钮范围。
+    fn arrange_buttons(&mut self, atlas: Option<&crate::FontAtlas>) {
+        if self.buttons.is_empty() {
+            return;
         }
-        
-        let font_size = 14.0 * self.content_scale;
-        let min_button_width = 80.0 * self.content_scale;
-        let padding = 20.0 * self.content_scale;
-        let spacing = 10.0 * self.content_scale;
-        
-        // Compute per-button widths based on text content
-        let button_widths: Vec<f32> = self.buttons.iter().map(|b| {
-            let char_width: f32 = b.text.chars().map(|c| {
-                if c.is_ascii() { font_size * 0.6 } else { font_size }
-            }).sum();
-            let text_width = char_width;
-            f32::max(text_width + padding, min_button_width)
-        }).collect();
-        
-        let total_width = button_widths.iter().sum::<f32>() + (button_count - 1) as f32 * spacing;
-        let start_x = (self.layout.width - total_width) / 2.0;
-        let y = self.layout.height - scaled_button_height - 10.0 * self.content_scale;
-        
-        // Compute x offset by summing widths of previous buttons
-        let x_offset = if index == 0 {
-            0.0
+        let s = self.content_scale;
+        let height = self.button_height * s;
+        let y = self.layout.height - height - 10. * s;
+        let count = self.buttons.len() as f32;
+        let gap = (10. * s).min(self.layout.width.max(0.) / (2. * count));
+        let available = (self.layout.width - gap * (count + 1.)).max(0.);
+        let mut total = 0.;
+        for button in &mut self.buttons {
+            let width = atlas.map_or(0., |atlas| atlas.measure_text(0, &button.text, 14. * s).0);
+            button.bounds.width = (width + 20. * s).max(80. * s);
+            total += button.bounds.width;
+        }
+        // 先保证短按钮有最小宽度，再按各按钮的额外需求分配余量。
+        let minimum = (80. * s).min(available / count);
+        let base = minimum * count;
+        let ratio = if total > available {
+            ((available - base) / (total - base)).clamp(0., 1.)
         } else {
-            button_widths[..index].iter().sum::<f32>() + index as f32 * spacing
+            1.
         };
-        
-        Rect::new(
-            start_x + x_offset,
-            y,
-            button_widths[index],
-            scaled_button_height,
-        )
+        let mut x = (self.layout.width - total.min(available) - gap * (count - 1.)) * 0.5;
+        for button in &mut self.buttons {
+            let width = minimum + (button.bounds.width - minimum) * ratio;
+            button.bounds = Rect::new(x, y, width, height);
+            x += width + gap;
+        }
     }
-    
+
     fn hit_test_button(&self, local_x: f32, local_y: f32) -> Option<usize> {
-        let scaled_button_height = self.button_height * self.content_scale;
-        let y_start = self.layout.height - scaled_button_height - 10.0 * self.content_scale;
-        
-        if local_y < y_start || local_y >= self.layout.height {
-            return None;
-        }
-        
-        for i in 0..self.buttons.len() {
-            let rect = self.get_button_rect(i);
-            if rect.contains(&Point::new(local_x, local_y)) {
-                return Some(i);
-            }
-        }
-        None
+        let point = Point::new(local_x, local_y);
+        self.buttons.iter().position(|b| b.bounds.width > 0. && b.bounds.contains(&point))
     }
-    
+
     fn trigger_button_callback(&mut self, index: usize) {
         if index < self.buttons.len() {
             let action_value = self.buttons[index].action_value();
@@ -346,6 +330,7 @@ impl Widget for Dialog {
             return;
         }
         
+        self.arrange_buttons(canvas.get_font_atlas());
         let width = self.layout.width;
         let height = self.layout.height;
         let scaled_title_height = self.title_bar_height * self.content_scale;
@@ -368,8 +353,9 @@ impl Widget for Dialog {
                 horizontal: HorizontalAlignment::Center,
                 vertical: VerticalAlignment::Center,
             });
-        canvas.draw_text(
-            Rect::new(0.0, 0.0, width, scaled_title_height),
+        let inset = self.content_padding * self.content_scale;
+        canvas.draw_caption(
+            Rect::new(inset, 0., (width - inset * 2.).max(0.), scaled_title_height),
             &self.title,
             &title_style,
         );
@@ -385,7 +371,7 @@ impl Widget for Dialog {
         );
         
         for (i, button) in self.buttons.iter().enumerate() {
-            let rect = self.get_button_rect(i);
+            let rect = button.bounds;
             
             let bg_color = if self.pressed_button_index == Some(i) {
                 t.button_secondary_pressed
@@ -408,7 +394,9 @@ impl Widget for Dialog {
                     horizontal: HorizontalAlignment::Center,
                     vertical: VerticalAlignment::Center,
                 });
-            canvas.draw_text(rect, &button.text, &text_style);
+            let pad = (10. * self.content_scale).min(rect.width * 0.15);
+            let caption = Rect::new(rect.x + pad, rect.y, rect.width - 2. * pad, rect.height);
+            canvas.draw_caption(caption, &button.text, &text_style);
         }
     }
     

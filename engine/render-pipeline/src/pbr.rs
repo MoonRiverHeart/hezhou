@@ -5,7 +5,7 @@
 //! - [`PbrMaterialOverride`] / [`PbrMaterialOverrides`]: 每实体材质覆盖（EntityId → 材质 + 可选纹理槽）
 //! - [`PbrLight`]: 方向光参数（方向 + 颜色 + 强度 + 环境项）
 //! - CPU 参考 BRDF（GGX + Smith + Schlick），用于单元测试、编辑器预览与离线校验
-//! - GPU 数据布局: [`PbrPushConstant`]（96 bytes）与 [`PbrFrameUbo`]（480 bytes）
+//! - GPU 数据布局: [`PbrPushConstant`]（112 bytes）与 [`PbrFrameUbo`]（480 bytes）
 //!
 //! **与 legacy 路径的关系**:
 //! 着色模型由 [`ShadingModel`] 显式选择，默认 `BlinnPhong`（0.1 行为）。
@@ -16,7 +16,7 @@
 //! PBR draw 时按实体查覆盖，命中则每 draw 写 PushConstant（base_color + metallic/
 //! roughness/normal_scale/ao）+ 可选每实体纹理 descriptor；未命中回退
 //! `PbrMaterialOverrides::default_material`（默认 `RenderSettings.default_material`）。
-//! 不支持透明/多 UV 法线贴图，见 [`PbrMaterialOverride`] 文档 TODO。
+//! [`PbrMaterial::alpha_mode`] 从材质 alpha 决定实体的绘制阶段。
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,10 +65,21 @@ impl ShadingModel {
     }
 }
 
+/// 从材质的线性 RGBA 值派生，不增加场景格式或 GPU 常量字段。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AlphaMode {
+    /// 完全透明，不提交颜色、深度或阴影。
+    Invisible,
+    /// 不透明，参与深度写入和投影。
+    Opaque,
+    /// 半透明，在 HDR 目标中按照深度从远到近混合。
+    Blend,
+}
+
 /// PBR 材质参数
 ///
 /// 字段语义:
-/// - `base_color`: 线性空间 albedo（RGBA，alpha 供透明材质扩展，0.2 不使用）
+/// - `base_color`: 线性空间 albedo（RGBA，alpha 为不透明度）
 /// - `metallic`: 0=介电质，1=金属
 /// - `roughness`: 0=镜面，1=完全粗糙
 /// - `normal_scale`: 法线贴图强度系数
@@ -107,7 +118,34 @@ impl Default for PbrMaterial {
     }
 }
 
+impl From<&hezhou_core::PbrMaterial> for PbrMaterial {
+    fn from(source: &hezhou_core::PbrMaterial) -> Self {
+        Self {
+            base_color: source.albedo,
+            metallic: source.metallic,
+            roughness: source.roughness,
+            normal_scale: source.normal_scale,
+            ao: source.ao,
+            emissive: source.emissive,
+            emissive_strength: source.emissive_strength,
+        }
+        .sanitized()
+    }
+}
+
 impl PbrMaterial {
+    /// 和上传到 GPU 的 PbrPushConstant 使用相同的边界处理。
+    pub fn alpha_mode(&self) -> AlphaMode {
+        let alpha = clamp_or(self.base_color[3], 0., 1., Self::default().base_color[3]);
+        if alpha == 0. {
+            AlphaMode::Invisible
+        } else if alpha == 1. {
+            AlphaMode::Opaque
+        } else {
+            AlphaMode::Blend
+        }
+    }
+
     /// 便捷构造: 给定 albedo 的介电质材质
     pub fn dielectric(albedo: [f32; 3], roughness: f32) -> Self {
         Self {
@@ -182,7 +220,7 @@ fn clamp_or(value: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
 /// - 未命中 → 回退 [`PbrMaterialOverrides::default_material`]
 ///
 /// **0.2 不支持（TODO）**:
-/// - 透明/alpha 混合材质（PBR pass 当前无 blend）
+/// - 相交透明网格的逐像素排序（目前按网格原点排序）
 /// - 多 UV 通道法线贴图（shader 只用 UV0）
 /// - 材质资源 AssetId/材质资产（当前 texture 槽为路径字符串）
 #[derive(Clone, Debug, PartialEq)]
@@ -253,15 +291,7 @@ impl PbrMaterialOverrides {
         });
         for (entity, render) in scene.world.query::<RenderableComponent>() {
             let Some(source) = &render.pbr_material else { continue };
-            let material = PbrMaterial {
-                base_color: source.albedo,
-                metallic: source.metallic,
-                roughness: source.roughness,
-                normal_scale: source.normal_scale,
-                ao: source.ao,
-                emissive: source.emissive,
-                emissive_strength: source.emissive_strength,
-            }.sanitized();
+            let material = PbrMaterial::from(source);
             self.scene_ids.insert(entity.id);
             if entries.get(&entity.id).is_some_and(|old| {
                 old.material == material && old.texture_path == source.albedo_texture_path
@@ -329,6 +359,26 @@ impl PbrMaterialOverrides {
         self.resolve_with_default(entity_id, &self.default_material)
     }
 
+    /// 光栅化和光追共用的场景材质解析。显式覆盖优先，未同步的场景也能直接读取 ECS。
+    pub fn resolve_renderable<'a>(
+        &'a self,
+        entity_id: EntityId,
+        renderable: &'a hezhou_core::RenderableComponent,
+        fallback: PbrMaterial,
+    ) -> (PbrMaterial, Option<&'a str>) {
+        let entry = self.get(entity_id);
+        let scene = renderable.pbr_material.as_ref();
+        let material = match entry {
+            Some(entry) => entry.material,
+            None => scene.map(PbrMaterial::from).unwrap_or(fallback),
+        };
+        let texture = entry
+            .and_then(|value| value.texture_path.as_deref())
+            .or_else(|| scene.and_then(|source| source.albedo_texture_path.as_deref()))
+            .or(renderable.texture_path.as_deref());
+        (material, texture)
+    }
+
     /// 查询实体材质，显式指定未覆盖时的回退材质
     ///
     /// 渲染侧通常传入 `RenderSettings::default_material`，从而让"未覆盖实体"
@@ -392,7 +442,7 @@ impl PbrLight {
     }
 }
 
-/// PBR 顶点/片元共用 push constant（96 bytes，匹配 `shaders/pbr.vert`）
+/// PBR 顶点/片元共用 push constant（112 bytes，匹配 `shaders/pbr.vert`）
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct PbrPushConstant {
@@ -402,6 +452,8 @@ pub struct PbrPushConstant {
     pub base_color: [f32; 4],
     /// x=metallic, y=roughness, z=normal_scale, w=ao
     pub material_params: [f32; 4],
+    /// 线性自发光 RGB 和强度，在 HDR 阶段叠加。
+    pub emissive: [f32; 4],
 }
 
 impl PbrPushConstant {
@@ -412,6 +464,7 @@ impl PbrPushConstant {
             model,
             base_color: m.base_color,
             material_params: [m.metallic, m.roughness, m.normal_scale, m.ao],
+            emissive: [m.emissive[0], m.emissive[1], m.emissive[2], m.emissive_strength],
         }
     }
 }
@@ -455,7 +508,7 @@ pub struct PbrFrameUbo {
     pub proj: [[f32; 4]; 4],
     /// 各级 cascade 的光源 view-projection 矩阵
     pub light_view_proj: [[[f32; 4]; 4]; 4],
-    /// 摄像机世界坐标（w=保留）
+    /// 摄像机世界坐标（w=编辑器调试视图编号，0 为正常着色）
     pub camera_pos: [f32; 4],
 }
 
@@ -868,12 +921,19 @@ mod tests {
     }
 
     #[test]
-    fn push_constant_layout_is_96_bytes() {
-        assert_eq!(size_of::<PbrPushConstant>(), 96);
+    fn push_constant_layout_is_112_bytes() {
+        assert_eq!(size_of::<PbrPushConstant>(), 112);
         assert_eq!(std::mem::offset_of!(PbrPushConstant, model), 0);
         assert_eq!(std::mem::offset_of!(PbrPushConstant, base_color), 64);
         assert_eq!(std::mem::offset_of!(PbrPushConstant, material_params), 80);
-        let pc = PbrPushConstant::from_material([[1.0; 4]; 4], &PbrMaterial::metal([0.1, 0.2, 0.3], 0.4));
+        assert_eq!(std::mem::offset_of!(PbrPushConstant, emissive), 96);
+        let m = PbrMaterial {
+            emissive: [1., 0.5, 0.25],
+            emissive_strength: 3.,
+            ..PbrMaterial::metal([0.1, 0.2, 0.3], 0.4)
+        };
+        let pc = PbrPushConstant::from_material([[1.0; 4]; 4], &m);
+        assert_eq!(pc.emissive, [1., 0.5, 0.25, 3.]);
         assert_eq!(pc.material_params, [1.0, 0.4, 1.0, 1.0]);
         assert_eq!(pc.base_color, [0.1, 0.2, 0.3, 1.0]);
     }

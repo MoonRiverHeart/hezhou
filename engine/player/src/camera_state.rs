@@ -55,6 +55,26 @@ pub struct CameraPose {
     pub z: f32,
 }
 
+impl CameraPose {
+    /// 对准新建场景主物体，与 EditorScript.Viewport 的复位视角同源约定。
+    pub fn starter() -> Self {
+        let (yaw, pitch, distance) = (0.64_f32, -0.40_f32, 3.35_f32);
+        let horizontal = distance * pitch.cos();
+        Self {
+            yaw,
+            pitch,
+            x: -horizontal * yaw.sin(),
+            y: 0.48 - distance * pitch.sin(),
+            z: horizontal * yaw.cos(),
+        }
+    }
+
+    /// 脚本 ABI 使用负值俯视，渲染器使用正值俯视。
+    pub fn renderer_pitch(&self) -> f32 {
+        -self.pitch
+    }
+}
+
 /// 第三人称跟随相机状态。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerCameraState {
@@ -164,7 +184,9 @@ impl PlayerCameraState {
             .get_all_entities()
             .into_iter()
             .find(|entity| entity.id == target)?;
-        let feet: Vec3 = scene.get_entity_position(entity)?;
+        let feet = scene
+            .world_matrix(entity)?
+            .transform_point(Vec3::new(0., 0., 0.));
         let forward = Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos());
         let pivot = Vec3::new(feet.x, feet.y + self.height, feet.z);
         let camera = Vec3::new(
@@ -205,6 +227,18 @@ mod tests {
     }
 
     #[test]
+    fn starter_looks_at_the_editor_pivot() {
+        let pose = CameraPose::starter();
+        let pitch = pose.renderer_pitch();
+        let distance = 3.35;
+        let horizontal = distance * pitch.cos();
+        assert!(pose.pitch < 0.0);
+        assert!((pose.x + horizontal * pose.yaw.sin()).abs() < 1e-5);
+        assert!((pose.y - distance * pitch.sin() - 0.48).abs() < 1e-5);
+        assert!((pose.z - horizontal * pose.yaw.cos()).abs() < 1e-5);
+    }
+
+    #[test]
     fn follow_computes_behind_and_above_pose() {
         let (scene, entity) = scene_with_entity(Vec3::new(0.0, 0.0, 0.0));
         let mut camera = PlayerCameraState::new();
@@ -219,6 +253,20 @@ mod tests {
         assert!((pose.y - 2.5).abs() < 1e-5);
         assert!((pose.yaw - 0.0).abs() < 1e-6);
         assert!((pose.pitch - DEFAULT_CAMERA_PITCH).abs() < 1e-6);
+    }
+
+    #[test]
+    fn follow_uses_world_pivot_and_converts_script_pitch() {
+        let mut scene = Scene::new();
+        let child = scene.create_cube();
+        let parent = scene.create_entity();
+        scene.set_entity_position(parent, Vec3::new(12., 3., 6.));
+        scene.set_parent(child, Some(parent));
+        let mut camera = PlayerCameraState::new();
+        camera.follow(child.id, 4., 1., 0., -0.3).unwrap();
+        let pose = camera.pose_for(&scene).unwrap();
+        assert_eq!([pose.x, pose.y, pose.z], [12., 4., 10.]);
+        assert_eq!(pose.renderer_pitch(), 0.3);
     }
 
     #[test]

@@ -20,7 +20,8 @@ namespace Hezhou
 
         private static bool GizmoEnabled()
         {
-            return _gameScene != null && _selectedEntityId != 0 && _previewWindowId != 0
+            return _gameScene != null && _gameScene.GetGameState() == GameState.Editing
+                && _selectedEntityId != 0 && _previewWindowId != 0
                 && !_workspace.Collapsed && !_scriptEditorVisible;
         }
 
@@ -53,7 +54,7 @@ namespace Hezhou
         private static int HitTestGizmo(float x, float y)
         {
             if (!GizmoEnabled()) return 0;
-            float[] viewport = UI.WidgetGetAbsoluteLayout(_previewWindowId);
+            float[] viewport = UI.PreviewBounds(_previewWindowId);
             if (viewport == null || viewport.Length < 4 || viewport[2] <= 0f || viewport[3] <= 0f
                 || x < viewport[0] || y < viewport[1]
                 || x >= viewport[0] + viewport[2] || y >= viewport[1] + viewport[3]) return 0;
@@ -63,7 +64,9 @@ namespace Hezhou
             int nearest = 0;
             float tolerance = 8f * _contentScale;
             float best = tolerance * tolerance;
-            const float axisLength = 2f; // 与 gizmo_vertex_data 一致
+            camera.Offset(0f, 0f, 1f, out float fx, out float fy, out float fz);
+            float depth = (ex - camera.X) * fx + (ey - camera.Y) * fy + (ez - camera.Z) * fz;
+            float axisLength = 0.7f * depth * UI.PreviewCamera.TanHalfFov;
             for (int axis = 1; axis <= 3; axis++)
             {
                 float endX = ex + (axis == 1 ? axisLength : 0f);
@@ -147,17 +150,7 @@ namespace Hezhou
 
         public static int TestGetGizmoMode() { return _gizmoMode; }
 
-        public static void TestFocusGizmoEntity()
-        {
-            if (_gameScene == null || _selectedEntityId == 0) return;
-            GizmoOrigin(out float x, out float y, out float z);
-            _orbitTargetX = x; _orbitTargetY = y; _orbitTargetZ = z;
-            _orbitYaw = _orbitPitch = 0f;
-            _orbitDistance = 3f;
-            _cameraX = x; _cameraY = y; _cameraZ = z + 3f;
-            _cameraYaw = 0f; _cameraPitch = 0f;
-            UI.SetCameraParams(_cameraYaw, _cameraPitch, _cameraX, _cameraY, _cameraZ);
-        }
+        public static void TestFocusGizmoEntity() { FrameSelection(); }
 
         public static void TestGizmoNudge(float dx, float dy)
         {

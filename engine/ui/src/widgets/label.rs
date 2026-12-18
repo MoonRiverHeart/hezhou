@@ -7,7 +7,7 @@ use crate::widget::*;
 
 /// Label换行模式
 /// None=0: 单行，原有行为
-/// Wrap=1: 自动换行，接入TextLayoutModel
+/// Wrap=1: 按 Luma 字素布局自动换行
 /// Truncate=2: 截断+省略号
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WrapMode {
@@ -96,6 +96,13 @@ impl Label {
         self.text_style.font_size
     }
 
+    fn wrapped_layout(&self, atlas: &crate::FontAtlas) -> std::sync::Arc<luma_ui::typography::TextLayout> {
+        atlas.layout_text(0, &self.text, self.text_style.font_size, luma_ui::typography::LayoutOptions {
+            wrap_width: (self.layout.width > 0.).then_some(self.layout.width),
+            ..Default::default()
+        })
+    }
+
     pub fn get_text(&self) -> &str {
         &self.text
     }
@@ -181,7 +188,7 @@ impl Widget for Label {
         self.flags.dirty_render = true;
     }
 
-fn draw(&mut self, canvas: &mut Canvas) {
+    fn draw(&mut self, canvas: &mut Canvas) {
         let width = self.layout.width;
         let height = self.layout.height;
 
@@ -189,34 +196,55 @@ fn draw(&mut self, canvas: &mut Canvas) {
             canvas.draw_rect(Rect::new(0.0, 0.0, width, height), &self.style);
         }
 
-        let text_style = TextStyle::new()
-            .with_size(self.text_style.font_size)
-            .with_color(self.text_style.font_color)
-            .with_alignment(TextAlignment {
-                horizontal: HorizontalAlignment::Left,
-                vertical: VerticalAlignment::Center,
-            });
-
+        let text_style = self.text_style.with_alignment(TextAlignment {
+            horizontal: self.text_style.alignment.horizontal,
+            vertical: VerticalAlignment::Center,
+        });
         let bounds = Rect::new(0.0, 0.0, width, height);
-        if self.wrap_mode == WrapMode::Truncate {
-            canvas.set_clip_rect(bounds);
-        }
-        canvas.draw_text(bounds, &self.text, &text_style);
-        if self.wrap_mode == WrapMode::Truncate {
-            canvas.clear_clip();
+        match self.wrap_mode {
+            WrapMode::None => canvas.draw_text(bounds, &self.text, &text_style),
+            WrapMode::Truncate => {
+                canvas.set_clip_rect(bounds);
+                canvas.draw_caption(bounds, &self.text, &text_style);
+                canvas.clear_clip();
+            }
+            WrapMode::Wrap => {
+                let Some(atlas) = canvas.get_font_atlas() else {
+                    return canvas.draw_text(bounds, &self.text, &text_style);
+                };
+                let layout = self.wrapped_layout(atlas);
+                if layout.lines.len() <= 1 {
+                    return canvas.draw_text(bounds, &self.text, &text_style);
+                }
+                // DrawCommand 以换行符表示多行文字，复用测量时的分行位置。
+                let mut wrapped = String::with_capacity(self.text.len() + layout.lines.len());
+                for (i, line) in layout.lines.iter().enumerate() {
+                    if i > 0 {
+                        wrapped.push('\n');
+                    }
+                    let start = layout.byte_at(line.start_grapheme);
+                    let end = layout.byte_at(line.end_grapheme);
+                    wrapped.push_str(&self.text[start..end]);
+                }
+                canvas.set_clip_rect(bounds);
+                canvas.draw_text(bounds, &wrapped, &text_style);
+                canvas.clear_clip();
+            }
         }
     }
 
     fn measure(&self, font_atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {
-        let (text_width, text_height) =
-            font_atlas.measure_text(0, &self.text, self.text_style.font_size);
-
-        let width = if self.layout.width > 0.0 {
-            self.layout.width.max(text_width)
+        let (text_width, text_height) = if self.wrap_mode == WrapMode::Wrap {
+            let layout = self.wrapped_layout(font_atlas);
+            (layout.width, layout.height)
         } else {
-            text_width
+            font_atlas.measure_text(0, &self.text, self.text_style.font_size)
         };
-        
+        let width = if self.wrap_mode != WrapMode::None && self.layout.width > 0. {
+            self.layout.width
+        } else {
+            self.layout.width.max(text_width)
+        };
         let height = if self.layout.height > 0.0 {
             self.layout.height.max(text_height)
         } else {

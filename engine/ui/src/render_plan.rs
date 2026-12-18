@@ -90,13 +90,25 @@ impl UiRenderPlan {
         atlas: &mut FontAtlas,
         extent: [u32; 2],
     ) -> Option<[u32; 2]> {
-        tree.ensure_text_rasterized(atlas);
         tree.perform_layout(atlas);
         let preview = tree
             .find_preview_window_extent()
             .map(|(w, h)| [w as u32, h as u32])
             .filter(|[w, h]| *w > 0 && *h > 0);
-        self.compile(&tree.generate_render_data(atlas), atlas, extent);
+        let data = tree.generate_render_data(atlas);
+        // 只预热本帧实际提交的文字和字号。标签、占位符、格式化参数及图标没有额外扫描。
+        for item in &data {
+            for command in &item.draw_commands {
+                if let DrawCommand::Text { text, font_size, .. } = command {
+                    if let Ok(label) = std::str::from_utf8(text) {
+                        for ch in label.chars() {
+                            atlas.rasterize_char_with_fallback(0, ch, *font_size);
+                        }
+                    }
+                }
+            }
+        }
+        self.compile(&data, atlas, extent);
         preview
     }
 

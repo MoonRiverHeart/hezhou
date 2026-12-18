@@ -1,7 +1,7 @@
 use crate::style::*;
 use crate::types::*;
 use crate::font_atlas::FontAtlas;
-use unicode_segmentation::UnicodeSegmentation;
+use luma_ui::typography::{ellipsize, LayoutOptions};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -57,50 +57,21 @@ impl Canvas {
     }
     
     pub fn layout_text_for_cursor_with_wrap(&self, text: &str, font_size: f32, container_x: f32, container_y: f32, wrap_width: Option<f32>) -> Vec<(f32, f32, f32, usize, usize, usize)> {
-        if let Some(atlas) = self.get_font_atlas() {
-            let max_bearing_y = atlas.get_font_ascent(self.font_index, font_size);
-            let line_height = atlas.get_font_line_height(self.font_index, font_size);
-            
-            let baseline_y = container_y + max_bearing_y;
-            
-            let mut cursor_x = container_x;
-            let mut current_baseline_y = baseline_y;
-            let mut results = Vec::new();
-            
-            for (grapheme_index, (byte_idx, grapheme)) in text.grapheme_indices(true).enumerate() {
-                if grapheme == "\n" {
-                    results.push((cursor_x, current_baseline_y, 0.0, grapheme_index, byte_idx, byte_idx + 1));
-                    cursor_x = container_x;
-                    current_baseline_y += line_height;
-                    continue;
-                }
-                
-                let mut grapheme_width = 0.0;
-                for c in grapheme.chars() {
-                    if let Some(info) = atlas.get_char_info(self.font_index, c, font_size) {
-                        grapheme_width += info.advance_x;
-                    }
-                }
-                
-                if let Some(max_width) = wrap_width {
-                    if cursor_x + grapheme_width > container_x + max_width && cursor_x > container_x {
-                        cursor_x = container_x;
-                        current_baseline_y += line_height;
-                    }
-                }
-                
-                let grapheme_end_byte = byte_idx + grapheme.len();
-                results.push((cursor_x, current_baseline_y, grapheme_width, grapheme_index, byte_idx, grapheme_end_byte));
-                cursor_x += grapheme_width;
-            }
-            
-            results
-        } else {
-            Vec::new()
-        }
+        let Some(atlas) = self.get_font_atlas() else {
+            return Vec::new();
+        };
+        let options = LayoutOptions {
+            bounds: luma_ui::Rect::new(container_x, container_y, 0., 0.),
+            wrap_width,
+            ..Default::default()
+        };
+        let layout = atlas.layout_text(self.font_index, text, font_size, options);
+        layout.graphemes.iter().enumerate().map(|(index, g)| {
+            (g.x, g.baseline_y, g.advance_x, index, g.byte_start, g.byte_end)
+        }).collect()
     }
-    
-    pub fn get_max_bearing_y(&self, text: &str, font_size: f32) -> f32 {
+
+    pub fn get_max_bearing_y(&self, _text: &str, font_size: f32) -> f32 {
         if let Some(atlas) = self.get_font_atlas() {
             atlas.get_font_ascent(self.font_index, font_size)
         } else {
@@ -156,20 +127,12 @@ impl Canvas {
         let Some(atlas) = self.get_font_atlas() else {
             return self.draw_text(bounds, text, style);
         };
-        let width = |s: &str| atlas.measure_text(self.font_index, s, style.font_size).0;
-        if width(text) <= bounds.width {
-            return self.draw_text(bounds, text, style);
+        let caption = ellipsize(
+            text, bounds.width, "...", &mut atlas.metrics(self.font_index, style.font_size),
+        );
+        if !caption.is_empty() {
+            self.draw_text(bounds, &caption, style);
         }
-        let mut remaining = bounds.width - width("...");
-        if remaining < 0.0 { return; }
-        let mut caption = String::new();
-        for ch in text.graphemes(true) {
-            remaining -= width(ch);
-            if remaining < 0.0 { break; }
-            caption.push_str(ch);
-        }
-        caption.push_str("...");
-        self.draw_text(bounds, &caption, style);
     }
 
     pub fn draw_text(&mut self, bounds: Rect, text: &str, style: &TextStyle) {

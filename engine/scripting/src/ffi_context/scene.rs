@@ -5,6 +5,7 @@ pub type SceneDestroyFn = extern "C" fn(*mut c_void);
 pub type SceneGetExistingPtrFn = extern "C" fn() -> *mut c_void;
 pub type SceneRootEntityCountFn = extern "C" fn(*mut c_void) -> u32;
 pub type SceneGetRootEntityIdAtFn = extern "C" fn(*mut c_void, u32) -> u64;
+pub type SceneWorldBoundsFn = unsafe extern "C" fn(*mut c_void, u64, *mut f32) -> bool;
 pub type SceneCreateCubeFn = extern "C" fn(*mut c_void) -> u64;
 pub type SceneCreatePlaneFn = extern "C" fn(*mut c_void) -> u64;
 pub type SceneCreateCornellBoxFn = extern "C" fn(*mut c_void) -> u64;

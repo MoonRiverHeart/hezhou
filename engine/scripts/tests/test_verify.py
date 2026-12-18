@@ -31,6 +31,21 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(plan(["visual", "intent", "intent"]), ["contract", "build", "intent", "visual"])
         self.assertEqual(plan([]), ["contract", "rust"])
 
+    def test_text_profile_reports_upload_bytes_and_requires_a_sample(self):
+        runner = Verification(self.root, argparse.Namespace(cargo_config=None, timeout=5, text_budget_us=507.50))
+        runner.run = lambda command: None
+        path = self.root / "text.log"
+        path.write_text("cold_ms=5.75 median_us=400.21 p95_us=507.50 vertices=5640 batches=1 first_upload_bytes=44676\n")
+        result = runner.text()
+        self.assertEqual(result["first_upload_bytes"], 44676)
+        self.assertEqual(result["median_us"], 400.21)
+        runner.options.text_budget_us = 507.49
+        with self.assertRaisesRegex(ValueError, "超出预算"):
+            runner.text()
+        path.write_text("no sample")
+        with self.assertRaises(ValueError):
+            runner.text()
+
     def test_checks_mode_and_details_independently_of_done(self):
         self.assertEqual(check_result(self.root, "intent")["startup"], 2)
         with self.assertRaises(ValueError):

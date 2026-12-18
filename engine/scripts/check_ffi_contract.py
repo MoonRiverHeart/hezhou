@@ -20,10 +20,10 @@ ASSEMBLIES = {
     "Mono thunk": EXAMPLES / "mono_ui_thunk_demo.rs",
 }
 
-# 当前 FfiContext 字段基线（343 + Luma 控件接口 5 = 348）。
+# 当前 FfiContext 字段基线（343 + 控件与渲染接口 16 = 359）。
 # 新增/删除 FFI 字段时必须同步更新此常量：强制字段变更被显式评审，
 # 避免只改了 Rust 或只改了 C# 导致运行时函数指针错位。
-EXPECTED_FIELD_COUNT = 348
+EXPECTED_FIELD_COUNT = 359
 
 
 def fields_between(text: str, start_pattern: str, field_pattern: str) -> list[str]:

@@ -5,7 +5,6 @@ use crate::style::*;
 use crate::types::*;
 use crate::widget::*;
 use hezhou_dfx::*;
-use std::sync::Mutex;
 
 pub struct Dropdown {
     id: WidgetId,
@@ -185,10 +184,22 @@ impl Widget for Dropdown {
         self.state = state;
     }
     
-    fn measure(&self, _font_atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {
-        (self.layout.width, self.layout.height)
+    fn measure(&self, atlas: &crate::font_atlas::FontAtlas) -> (f32, f32) {
+        let (width, height) = (self.layout.width, self.layout.height);
+        if width > 0. && height > 0. {
+            return (width, height);
+        }
+        let s = self.content_scale;
+        let (text_width, text_height) = self.options.iter().map(String::as_str)
+            .chain(self.options.is_empty().then_some("(empty)"))
+            .map(|text| atlas.measure_text(0, text, 14. * s))
+            .fold((0_f32, 0_f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+        (
+            if width > 0. { width } else { text_width + 30. * s },
+            if height > 0. { height } else { (text_height + 8. * s).max(28. * s) },
+        )
     }
-    
+
     fn widget_type(&self) -> &'static str {
         "Dropdown"
     }
@@ -217,12 +228,8 @@ impl Widget for Dropdown {
         dfx_debug!("Dropdown", "draw: id={}, layout=({:.0},{:.0},{:.0},{:.0}) is_open={} options={} selected={}", 
             self.id.id, self.layout.x, self.layout.y, self.layout.width, self.layout.height,
             self.is_open, self.options.len(), self.selected_index);
-        let selected_text: String = if self.options.is_empty() {
-            "(empty)".to_string()
-        } else {
-            self.options.get(self.selected_index).unwrap_or(&String::new()).to_string()
-        };
-        
+        let selected_text = self.selected_value().unwrap_or("(empty)");
+        let s = self.content_scale;
         let t = crate::theme::colors();
         let current_style = match self.state {
             WidgetState::Hovered => Style::new()
@@ -245,17 +252,16 @@ impl Widget for Dropdown {
                 vertical: VerticalAlignment::Center,
             });
         
-        let text_rect = Rect::new(10.0, 0.0, self.layout.width - 30.0, self.layout.height);
-        canvas.draw_text(text_rect, &selected_text, &text_style);
-        
-        // Draw dropdown arrow (▼) on the right side
-        let arrow_size = 10.0 * self.content_scale;
-        let arrow_x = self.layout.width - arrow_size - 8.0;
+        // 左右各留 8，箭头宽 10，文字与箭头间距 4，按物理像素测字。
+        let padding = 8. * s;
+        let text_rect = Rect::new(padding, 0., (rect.width - 30. * s).max(0.), rect.height);
+        canvas.draw_caption(text_rect, selected_text, &text_style);
+
+        let arrow_size = (10. * s).min(rect.width.max(0.));
+        let arrow_x = (rect.width - arrow_size - padding).max(0.);
         let arrow_y_center = self.layout.height / 2.0;
         let arrow_half = arrow_size / 2.0;
-        
-        // ▼ triangle using 3 lines
-        let arrow_style = Style::new().with_background(t.text_muted);
+
         canvas.draw_line(
             Point::new(arrow_x, arrow_y_center - arrow_half * 0.4),
             Point::new(arrow_x + arrow_size, arrow_y_center - arrow_half * 0.4),
@@ -280,7 +286,6 @@ impl Widget for Dropdown {
             let option_height = self.layout.height;
             let popup_y_start = self.layout.height;
             let popup_width = self.layout.width;
-            let font_size = 14.0 * self.content_scale;
             
             for (i, option) in self.options.iter().enumerate() {
                 let option_y = popup_y_start + i as f32 * option_height;
@@ -297,17 +302,8 @@ impl Widget for Dropdown {
                 let option_style = Style::new().with_background(bg_color);
                 canvas.draw_rect(Rect::new(0.0, option_y, popup_width, option_height), &option_style);
                 
-                // 选项文本
-                let text_style = TextStyle::new()
-                    .with_size(font_size)
-                    .with_color(t.text_primary)
-                    .with_alignment(TextAlignment {
-                        horizontal: HorizontalAlignment::Left,
-                        vertical: VerticalAlignment::Center,
-                    });
-                
-                canvas.draw_text(
-                    Rect::new(10.0, option_y, popup_width - 30.0, option_height),
+                canvas.draw_caption(
+                    Rect::new(padding, option_y, (popup_width - 2. * padding).max(0.), option_height),
                     option,
                     &text_style,
                 );

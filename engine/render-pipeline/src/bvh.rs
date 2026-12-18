@@ -148,9 +148,9 @@ impl Bvh {
     /// 使用MeshData的顶点和索引构建BVH树，
     /// 每个叶子节点包含一个三角形。
     ///
-    /// 构建算法: 自顶向下递归分割，使用中点分割策略。
+    /// 构建算法: 自顶向下递归分割，按三角形中心的中位数分割。
     /// 1. 计算所有三角形的bounding box
-    /// 2. 选择最长轴的中点作为分割点
+    /// 2. 在最长轴上按中心位置平分三角形
     /// 3. 递归构建左右子树
     /// 4. 叶子节点包含单个三角形
     pub fn build(mesh: &MeshData) -> Self {
@@ -201,13 +201,8 @@ impl Bvh {
         let mut object_indices: Vec<u32> = (0..triangle_bboxes.len() as u32).collect();
 
         // 递归构建BVH节点
-        let mut nodes = Vec::new();
-        Self::build_recursive(
-            &triangle_bboxes,
-            &mut object_indices,
-            &mut nodes,
-            &triangle_indices,
-        );
+        let mut nodes = Vec::with_capacity(2 * triangle_bboxes.len() - 1);
+        Self::build_recursive(&triangle_bboxes, &mut object_indices, &mut nodes);
 
         Self {
             nodes,
@@ -220,9 +215,8 @@ impl Bvh {
     /// 返回子树根节点的索引。
     fn build_recursive(
         triangle_bboxes: &[( [f32; 3], [f32; 3] )],
-        object_indices: &mut Vec<u32>,
+        object_indices: &mut [u32],
         nodes: &mut Vec<BvhNode>,
-        triangle_indices: &[u32],
     ) -> u32 {
         if object_indices.len() == 1 {
             // 叶子节点 — 单个三角形
@@ -249,54 +243,21 @@ impl Bvh {
                    else if extent[1] >= extent[2] { 1 }
                    else { 2 };
 
-        // 中点分割
-        let midpoint = parent_min[axis] + extent[axis] * 0.5;
-
-        // 按中点分割对象到左右两组
-        let mut left_indices = Vec::new();
-        let mut right_indices = Vec::new();
-
-        for &idx in object_indices.iter() {
-            let tri_idx = idx as usize;
-            let (bbox_min, _bbox_max) = triangle_bboxes[tri_idx];
-            let center = (bbox_min[axis] + _bbox_max[axis]) * 0.5;
-
-            if center < midpoint {
-                left_indices.push(idx);
-            } else {
-                right_indices.push(idx);
-            }
-        }
-
-        // 防止空分割 — 如果某侧为空，强制分配一个对象
-        if left_indices.is_empty() {
-            left_indices.push(object_indices[0]);
-            right_indices.retain(|&idx| idx != object_indices[0]);
-        }
-        if right_indices.is_empty() {
-            right_indices.push(object_indices[object_indices.len() - 1]);
-            left_indices.retain(|&idx| idx != object_indices[object_indices.len() - 1]);
-        }
-
-        // 先预留父节点位置（占位），然后递归构建子树
+        // 中心重合的三角形仍须平分，否则会退化为链表并溢出 GPU 遍历栈。
+        // 以原始三角形编号处理并列项，保证重复构建结果一致。
+        let midpoint = object_indices.len() / 2;
+        let center = |index: u32| {
+            let (min, max) = triangle_bboxes[index as usize];
+            min[axis] + max[axis]
+        };
+        object_indices.select_nth_unstable_by(midpoint, |&a, &b| {
+            center(a).total_cmp(&center(b)).then(a.cmp(&b))
+        });
+        let (left, right) = object_indices.split_at_mut(midpoint);
         let parent_node_index = nodes.len() as u32;
-        nodes.push(BvhNode::default()); // 占位节点
-
-        // 递归构建左子树
-        let left_child = Self::build_recursive(
-            triangle_bboxes,
-            &mut left_indices,
-            nodes,
-            triangle_indices,
-        );
-
-        // 递归构建右子树
-        let right_child = Self::build_recursive(
-            triangle_bboxes,
-            &mut right_indices,
-            nodes,
-            triangle_indices,
-        );
+        nodes.push(BvhNode::default());
+        let left_child = Self::build_recursive(triangle_bboxes, left, nodes);
+        let right_child = Self::build_recursive(triangle_bboxes, right, nodes);
 
         // 更新父节点
         nodes[parent_node_index as usize] = BvhNode::interior(

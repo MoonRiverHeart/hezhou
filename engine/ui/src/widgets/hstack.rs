@@ -17,7 +17,7 @@ pub struct HStack {
     flags: WidgetFlags,
     pub spacing: f32,
     pub padding: EdgeInsets,
-    pub(crate) inspector: Option<luma_ui::inspector::Field>,
+    pub(crate) inspector: Option<crate::inspector::InspectorRow>,
 }
 
 impl HStack {
@@ -121,6 +121,9 @@ impl Widget for HStack {
         let width = self.layout.width;
         let height = self.layout.height;
         canvas.draw_rect(Rect::new(0.0, 0.0, width, height), &self.style);
+        if let Some(row) = &self.inspector {
+            row.draw(canvas, &self.layout);
+        }
     }
 
     fn on_event(&mut self, _event: &Event) -> EventResult {

@@ -25,6 +25,7 @@ use crate::skinned_mesh::{
 
 
 mod game_pass;
+mod material_textures;
 mod ui_pass;
 use hezhou_ui::render_plan::{UiRenderPlan, UiVertex};
 
@@ -107,6 +108,52 @@ fn screenshot_rgba(format: vk::Format, bytes: &mut [u8]) {
             pixel.swap(0, 2);
         }
     }
+}
+
+use hezhou_render_pipeline::resource::PendingDestroyResources;
+
+/// 一次切换只保留上一代通道和附件。下一帧重新录制命令前回收。
+#[derive(Default)]
+struct RetiredPreview {
+    pass: Option<crate::pbr_forward::PbrForwardPass>,
+    skinned: Option<crate::pbr_forward::SkinnedPipelineState>,
+    targets: PendingDestroyResources,
+}
+
+impl RetiredPreview {
+    /// 调用方已等待 GPU 空闲，并释放命令缓冲对这些资源的引用。
+    unsafe fn destroy(self, device: &ash::Device) {
+        if let Some(skinned) = self.skinned {
+            skinned.destroy();
+        }
+        if let Some(pass) = self.pass {
+            pass.destroy();
+        }
+        destroy_targets(device, self.targets);
+    }
+}
+
+unsafe fn destroy_targets(device: &ash::Device, targets: PendingDestroyResources) {
+    for fb in targets.framebuffers {
+        device.destroy_framebuffer(fb, None);
+    }
+    for view in targets.image_views {
+        device.destroy_image_view(view, None);
+    }
+    for image in targets.images {
+        device.destroy_image(image, None);
+    }
+    for buffer in targets.buffers {
+        device.destroy_buffer(buffer, None);
+    }
+    for memory in targets.memories {
+        device.free_memory(memory, None);
+    }
+}
+
+fn swapchain_image_count(caps: &vk::SurfaceCapabilitiesKHR) -> u32 {
+    let count = caps.min_image_count.max(2);
+    if caps.max_image_count == 0 { count } else { count.min(caps.max_image_count) }
 }
 
 pub struct UIVulkanRenderer {
@@ -238,7 +285,10 @@ pub struct UIVulkanRenderer {
     
     // 动态mesh管理（自定义OBJ模型）
     custom_meshes: HashMap<String, CustomMeshInfo>,
+    // GPU 仅保留偏移，CPU 网格用于切换场景后恢复拾取和光追绑定。
+    mesh_sources: HashMap<String, Arc<primitive_meshes::IndexedMesh>>,
     texture_cache: HashMap<String, TextureCacheEntry>,
+    material_textures: material_textures::MaterialTextures,
     // 动态数据脏标记 — custom_meshes/texture_cache变更时设为true，
     // 仅在flag=true时重建管线同步HashMap，避免每帧无意义克隆
     dirty_dynamic_data: bool,
@@ -255,6 +305,8 @@ pub struct UIVulkanRenderer {
     gizmo_visible: bool,
     gizmo_position: [f32; 3],
     sky_enabled: bool,
+    editor_grid_visible: bool,
+    scene_view_mode: u32,
     sky_top: [f32; 3],
     sky_bottom: [f32; 3],
     
@@ -268,11 +320,7 @@ pub struct UIVulkanRenderer {
     // 0.2 PBR/Shadow/Post 实际绘制通道（仅 PBR 质量档创建；默认 None 走 legacy）
     pbr_forward: Option<crate::pbr_forward::PbrForwardPass>,
     pbr_skinned: Option<crate::pbr_forward::SkinnedPipelineState>,
-    // 延迟到 cleanup 销毁的旧 PBR 通道（运行期销毁 Vulkan 资源会触发驱动 HEAP_CORRUPTION）
-    retired_pbr: Vec<(
-        crate::pbr_forward::PbrForwardPass,
-        Option<crate::pbr_forward::SkinnedPipelineState>,
-    )>,
+    retired_preview: Option<Box<RetiredPreview>>,
 
     // === 0.2 真实蒙皮网格上传（task-28） ===
     // CPU 侧 EntityId → SkinnedMeshUpload 注册表
@@ -281,7 +329,7 @@ pub struct UIVulkanRenderer {
     skinned_gpu: HashMap<hezhou_core::ecs::EntityId, SkinnedMeshGpu>,
     // EntityId → 最近一次上传的 palette 字节（调试/重传保留用）
     skinned_palette_bytes: HashMap<hezhou_core::ecs::EntityId, Vec<u8>>,
-    // 延迟到 cleanup 销毁的蒙皮 buffer（避免运行期销毁 Vulkan 资源）
+    // 旧网格缓冲和预览通道在同一个帧边界回收。
     retired_skinned_buffers: Vec<(vk::Buffer, vk::DeviceMemory)>,
     
     // 截图源图像 — 记录当前帧实际渲染结果的image和extent
@@ -289,17 +337,6 @@ pub struct UIVulkanRenderer {
     // ray_tracing模式: RayTracePipeline.output_image
     screenshot_source_image: vk::Image,
     screenshot_source_extent: vk::Extent2D,
-    
-    // 延迟销毁列表 — resize时不能立即销毁的Vulkan资源（framebuffer等）
-    // GPU可能还在使用旧帧的command buffer引用这些资源，必须延迟到确认GPU空闲后再销毁
-    // 每项记录(退役帧号, handle) — 只销毁帧号 >= 当前帧-DEFERRED_DESTROY_FRAMES 的资源
-    deferred_destroy_framebuffers: Vec<(u64, vk::Framebuffer)>,
-    deferred_destroy_image_views: Vec<(u64, vk::ImageView)>,
-    deferred_destroy_images: Vec<(u64, vk::Image)>,
-    deferred_destroy_memories: Vec<(u64, vk::DeviceMemory)>,
-    
-    // 帧计数器 — 用于延迟销毁的帧号判断
-    frame_counter: u64,
     
     // Light UBO (directional light data for fragment shader)
     light_ubo: vk::Buffer,
@@ -430,7 +467,7 @@ impl UIVulkanRenderer {
             
             let swapchain = swapchain_loader.create_swapchain(&vk::SwapchainCreateInfoKHR {
                 surface,
-                min_image_count: 2,
+                min_image_count: swapchain_image_count(&surface_caps),
                 image_format: format,
                 image_color_space: color_space,
                 image_extent: extent,
@@ -490,6 +527,16 @@ impl UIVulkanRenderer {
                         attachment: 0,
                         layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     },
+                    ..Default::default()
+                },
+                // acquire 信号在 COLOR_ATTACHMENT_OUTPUT 等待，首次布局转换也必须等它。
+                dependency_count: 1,
+                p_dependencies: &vk::SubpassDependency {
+                    src_subpass: vk::SUBPASS_EXTERNAL,
+                    dst_subpass: 0,
+                    src_stage_mask: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    dst_stage_mask: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    dst_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1685,7 +1732,8 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("Failed to create semaphores: {}", e))?;
             
-            let render_finished_semaphores = (0..2)
+            // 呈现信号量随交换链图像复用，帧栅栏不保证呈现队列已消费信号。
+            let render_finished_semaphores = (0..swapchain_images.len())
                 .map(|_| device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("Failed to create semaphores: {}", e))?;
@@ -1820,7 +1868,9 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 game_mesh_buffer_memory,
                 primitive_ranges,
                 custom_meshes: HashMap::new(),
+                mesh_sources: HashMap::new(),
                 texture_cache: HashMap::new(),
+                material_textures: Default::default(),
                 dirty_dynamic_data: true,  // 首帧必须同步
                 first_frame: true,
                 game_index_buffer,
@@ -1840,6 +1890,8 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 gizmo_visible: false,
                 gizmo_position: [0.0, 0.0, 0.0],
                 sky_enabled: true,
+                editor_grid_visible: false,
+                scene_view_mode: 0,
                 sky_top: [0.16, 0.32, 0.62],
                 sky_bottom: [0.72, 0.82, 0.92],
                 // 默认 legacy 兼容（Blinn-Phong + FXAA），质量档由编辑器显式切换
@@ -1847,7 +1899,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 pbr_material_overrides: hezhou_render_pipeline::PbrMaterialOverrides::default(),
                 pbr_forward: None,
                 pbr_skinned: None,
-                retired_pbr: Vec::new(),
+                retired_preview: None,
                 skinned_meshes: SkinnedMeshRegistry::new(),
                 skinned_gpu: HashMap::new(),
                 skinned_palette_bytes: HashMap::new(),
@@ -1855,11 +1907,6 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 // 截图源初始为offscreen_image（初始化时尚未渲染，后续draw_frame会更新）
                 screenshot_source_image: offscreen_image,
                 screenshot_source_extent: offscreen_extent,
-            deferred_destroy_framebuffers: Vec::new(),
-            deferred_destroy_image_views: Vec::new(),
-            deferred_destroy_images: Vec::new(),
-            deferred_destroy_memories: Vec::new(),
-            frame_counter: 0,
             })
         }
     }
@@ -1868,6 +1915,19 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         self.sky_top = top;
         self.sky_bottom = bottom;
         self.sky_enabled = true;
+    }
+
+    /// 0 正常光照，1 基色，2 世界法线，3 金属度，4 粗糙度，5 阴影。
+    pub fn set_scene_view_mode(&mut self, mode: u32) -> bool {
+        if mode > 5 {
+            return false;
+        }
+        self.scene_view_mode = mode;
+        true
+    }
+
+    pub fn set_editor_grid_visible(&mut self, visible: bool) {
+        self.editor_grid_visible = visible;
     }
 
     pub fn set_gizmo_3d(&mut self, visible: bool, x: f32, y: f32, z: f32) {
@@ -2108,7 +2168,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         Ok(())
     }
 
-    /// 移除实体蒙皮网格（之后不再绘制、不再接受 palette；GPU buffer 延迟到 cleanup 销毁）
+    /// 移除实体蒙皮网格（之后不再绘制、不再接受 palette；GPU buffer 在下一帧开始前回收）
     pub fn remove_skinned_mesh(&mut self, entity_id: u64) -> bool {
         let removed = self.skinned_meshes.remove(entity_id).is_some();
         self.skinned_palette_bytes.remove(&entity_id);
@@ -2173,6 +2233,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
     /// 在脚本和世界更新后提取同一帧的材质，编辑器和 Player 走相同路径。
     pub fn sync_scene_materials(&mut self, scene: &hezhou_core::Scene) -> usize {
         self.pbr_material_overrides.sync_scene(scene);
+        self.sync_material_textures(scene);
         self.pbr_material_overrides.len()
     }
 
@@ -2340,11 +2401,12 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         Ok(())
     }
 
-    /// 把当前 PBR 通道移入延迟销毁列表（cleanup 时统一销毁）
     fn retire_pbr_forward(&mut self) {
         if let Some(pass) = self.pbr_forward.take() {
-            let skinned = self.pbr_skinned.take();
-            self.retired_pbr.push((pass, skinned));
+            let retired = self.retired_preview.get_or_insert_with(Default::default);
+            debug_assert!(retired.pass.is_none());
+            retired.pass = Some(pass);
+            retired.skinned = self.pbr_skinned.take();
         }
     }
 
@@ -2366,7 +2428,13 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         };
 
         let scene = self.scene_ptr.and_then(|ptr| unsafe { ptr.as_ref() });
-        let light = scene_draw::scene_light(scene);
+        let mut light = scene_draw::scene_light(scene);
+        // 缺少环境探针时，以天空平均辐照度补足背光面的漫反射。
+        if ctx.sky_enabled {
+            for i in 0..3 {
+                light.ambient[i] += 0.15 * (ctx.sky_top[i] + ctx.sky_bottom[i]);
+            }
+        }
         let camera = ctx.camera;
 
         // 3. 本帧 cascade 阴影数据
@@ -2404,89 +2472,58 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             LEGACY_FAR,
         );
         unsafe {
-            pass.update_frame_ubo(&light, view, proj, camera.position, shadow.as_ref())?;
+            let mode = if ctx.mode == hezhou_render_pipeline::RenderMode::Editing {
+                self.scene_view_mode
+            } else {
+                0
+            };
+            pass.update_view_ubo(&light, view, proj, camera.position, shadow.as_ref(), mode)?;
         }
 
-        // 4. 构建 draw list（primitive + 自定义 mesh，数据源与 legacy 一致）
-        //    同时收集选中实体的 outline（放大 1.05，与 legacy 一致）
-        let mut draws: Vec<MeshDraw> = Vec::new();
-        let mut outlines: Vec<MeshDraw> = Vec::new();
-        // 每实体材质/纹理的 PBR draw item（覆盖优先，缺省默认材质）
-        let mut pbr_items: Vec<PbrDrawItem> = Vec::new();
+        // 主体、阴影、选中轮廓共用同一份网格范围和世界矩阵。
+        let mut queue = crate::pbr_forward::DrawQueue::default();
+        let mut outlines = Vec::new();
         if let Some(scene) = scene {
             for item in scene_draw::visible_meshes(scene) {
-                let entity = item.entity;
-                if self.skinned_meshes.contains(entity.id) {
+                let id = item.entity.id;
+                if self.skinned_meshes.contains(id) {
                     continue;
                 }
                 let renderable = item.renderable;
-                let model = item.model.data;
-                let outline_model = scene.is_entity_selected(entity)
-                    .then(|| scene_draw::outline_model(item.model).data);
-                // 每实体材质解析：PbrMaterialOverride 优先，否则 render_settings.default_material
-                let entity_id = entity.id;
-                let material = self
-                    .pbr_material_overrides
-                    .resolve_with_default(entity_id, &settings.default_material)
-                    .clone();
-                // 纹理槽：覆盖配置优先，其次 renderable.texture_path（与 legacy 行为一致）
-                let texture_path = self
-                    .pbr_material_overrides
-                    .resolve_texture_path(entity_id)
-                    .or(renderable.texture_path.as_deref());
+                let (material, texture_path) = ctx.pbr_material_overrides.resolve_renderable(
+                    id, renderable, settings.default_material,
+                );
+                let path = &renderable.mesh_path;
+                let mesh = if hezhou_render_pipeline::is_custom_mesh(path) {
+                    let Some(info) = self.custom_meshes.get(path) else { continue };
+                    MeshDraw::indexed(
+                        info.vertex_offset,
+                        info.vertex_count,
+                        info.index_offset,
+                        info.index_count,
+                        item.model.data,
+                    )
+                } else {
+                    let kind = hezhou_render_pipeline::mesh_type_from_path(path);
+                    let Some(range) = self.primitive_ranges.get(&kind) else { continue };
+                    MeshDraw::primitive(range.vertex_offset, range.vertex_count, item.model.data)
+                };
                 let texture = texture_path
                     .and_then(|path| self.texture_cache.get(path))
                     .map(|entry| PbrTextureBinding {
-                        cache_key: entry.view.as_raw() as u64,
+                        cache_key: entry.view.as_raw(),
                         view: entry.view,
                         sampler: entry.sampler,
                     });
-                if hezhou_render_pipeline::is_custom_mesh(&renderable.mesh_path) {
-                    if let Some(info) = self.custom_meshes.get(&renderable.mesh_path) {
-                        let mesh = MeshDraw::indexed(
-                            info.vertex_offset,
-                            info.vertex_count,
-                            info.index_offset,
-                            info.index_count,
-                            model,
-                        );
-                        draws.push(mesh);
-                        pbr_items.push(match texture {
-                            Some(texture) => PbrDrawItem::with_texture(mesh, material, texture),
-                            None => PbrDrawItem::new(mesh, material),
-                        });
-                        if let Some(outline) = outline_model {
-                            outlines.push(MeshDraw::indexed(
-                                info.vertex_offset,
-                                info.vertex_count,
-                                info.index_offset,
-                                info.index_count,
-                                outline,
-                            ));
-                        }
-                    }
-                } else {
-                    let mesh_type =
-                        hezhou_render_pipeline::mesh_type_from_path(&renderable.mesh_path);
-                    if let Some(range) = self.primitive_ranges.get(&mesh_type) {
-                        let mesh = MeshDraw::primitive(
-                            range.vertex_offset,
-                            range.vertex_count,
-                            model,
-                        );
-                        draws.push(mesh);
-                        pbr_items.push(match texture {
-                            Some(texture) => PbrDrawItem::with_texture(mesh, material, texture),
-                            None => PbrDrawItem::new(mesh, material),
-                        });
-                        if let Some(outline) = outline_model {
-                            outlines.push(MeshDraw::primitive(
-                                range.vertex_offset,
-                                range.vertex_count,
-                                outline,
-                            ));
-                        }
-                    }
+                queue.push(PbrDrawItem { mesh, material, texture });
+                // 背面膨胀轮廓需要主体写入深度才能遮挡内部。透明实体仅显示操作轴。
+                if scene.is_entity_selected(item.entity)
+                    && material.alpha_mode() == hezhou_render_pipeline::pbr::AlphaMode::Opaque
+                {
+                    outlines.push(MeshDraw {
+                        model: scene_draw::outline_model(item.model).data,
+                        ..mesh
+                    });
                 }
             }
         }
@@ -2512,12 +2549,12 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         // 6. 录制 Shadow → Game(PBR) →（天空盒/实体/outline/gizmo/合成蒙皮）→ Bloom → Tonemap
         unsafe {
             if let Some(shadow) = &shadow {
-                pass.record_shadow(
+                pass.record_shadow_meshes(
                     cmd,
                     shadow,
                     self.game_mesh_buffer,
                     self.game_index_buffer,
-                    &draws,
+                    queue.shadow_casters(),
                 );
             }
             // 有天空盒时全屏天空覆盖，clear color 用天空底色保证过渡一致
@@ -2533,13 +2570,13 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             };
             pass.begin_scene(cmd, clear_color);
             if self.sky_enabled {
-                pass.record_sky(cmd, self.sky_top, self.sky_bottom);
+                pass.record_environment(cmd, crate::pbr_forward::SkyPushConstant::sky(ctx));
             }
-            pass.record_scene_draws_with_materials(
+            pass.record_opaque(
                 cmd,
                 self.game_mesh_buffer,
                 self.game_index_buffer,
-                &pbr_items,
+                &queue,
             );
             // 真实上传的蒙皮网格（按实体 transform + 每实体 palette）
             let skinned_entities = self.skinned_meshes.entity_ids();
@@ -2573,29 +2610,6 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                     }
                 }
             }
-            if !outlines.is_empty() {
-                pass.record_outline(
-                    cmd,
-                    Some(self.light_descriptor_set),
-                    Some(self.default_texture_descriptor_set),
-                    self.game_mesh_buffer,
-                    self.game_index_buffer,
-                    &outlines,
-                    &base,
-                );
-            }
-            if self.gizmo_visible {
-                if let Some(gizmo_buffer) = self.gizmo_vertex_buffer {
-                    pass.record_gizmo(
-                        cmd,
-                        Some(self.light_descriptor_set),
-                        Some(self.default_texture_descriptor_set),
-                        gizmo_buffer,
-                        ctx.gizmo_position,
-                        &base,
-                    );
-                }
-            }
             // 合成蒙皮只用于独立演示，避免在编辑器和 Player 的真实场景中插入测试网格。
             if scene.is_none() && self.skinned_meshes.is_empty() {
                 if let Some(skinned) = &self.pbr_skinned {
@@ -2610,6 +2624,34 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                     skinned.record_synthetic(cmd, skinned_model, &base);
                 }
             }
+            // 半透明读取实体和蒙皮共同写入的深度。编辑器覆盖层在混合完成后绘制。
+            if let Some(grid) = crate::pbr_forward::SkyPushConstant::grid(ctx) {
+                pass.record_environment(cmd, grid);
+            }
+            pass.record_blended(cmd, self.game_mesh_buffer, self.game_index_buffer, &mut queue);
+            if !outlines.is_empty() {
+                pass.record_outline(
+                    cmd,
+                    Some(self.light_descriptor_set),
+                    Some(self.default_texture_descriptor_set),
+                    self.game_mesh_buffer,
+                    self.game_index_buffer,
+                    &outlines,
+                    &base,
+                );
+            }
+            if ctx.gizmo_visible {
+                if let Some(gizmo_buffer) = self.gizmo_vertex_buffer {
+                    pass.record_gizmo(
+                        cmd,
+                        Some(self.light_descriptor_set),
+                        Some(self.default_texture_descriptor_set),
+                        gizmo_buffer,
+                        ctx.gizmo_position,
+                        &base,
+                    );
+                }
+            }
             pass.end_scene(cmd);
             pass.record_post(cmd);
         }
@@ -2619,12 +2661,13 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             LogLevel::Trace,
             "Vulkan",
             &format!(
-                "PBR draw path: {} draws={} outlines={} materials={} textured={} real_skinned={} synthetic_skinned={} sky={} gizmo={} shadow={} bloom={} tonemap={}",
+                "PBR draw path: {} draws={} blended={} outlines={} materials={} textured={} real_skinned={} synthetic_skinned={} sky={} gizmo={} shadow={} bloom={} tonemap={}",
                 settings.quality_label(),
-                draws.len(),
+                queue.len(),
+                queue.blended_count(),
                 outlines.len(),
                 self.pbr_material_overrides.len(),
-                pbr_items.iter().filter(|item| item.texture.is_some()).count(),
+                queue.items().filter(|item| item.texture.is_some()).count(),
                 self.skinned_meshes.len(),
                 scene.is_none() && self.skinned_meshes.is_empty() && self.pbr_skinned.is_some(),
                 self.sky_enabled,
@@ -2810,23 +2853,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
         // 7. take_pending_destroy() — 销毁旧管线资源（不含renderer自有资源）
         if success {
             let pending = registry.resource_manager_mut().take_pending_destroy();
-            unsafe {
-                for framebuffer in pending.framebuffers {
-                    self.device.destroy_framebuffer(framebuffer, None);
-                }
-                for view in pending.image_views {
-                    self.device.destroy_image_view(view, None);
-                }
-                for image in pending.images {
-                    self.device.destroy_image(image, None);
-                }
-                for buffer in pending.buffers {
-                    self.device.destroy_buffer(buffer, None);
-                }
-                for memory in pending.memories {
-                    self.device.free_memory(memory, None);
-                }
-            }
+            unsafe { destroy_targets(&self.device, pending) };
         }
 
         // 8. 把renderer自有资源填回新的active_resources
@@ -2892,10 +2919,16 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 allocation_size: mem_requirements.size,
                 memory_type_index,
                 ..Default::default()
-            }, None).map_err(|e| format!("Failed to allocate offscreen memory: {}", e))?;
-            
-            device.bind_image_memory(image, memory, 0)
-                .map_err(|e| format!("Failed to bind offscreen memory: {}", e))?;
+            }, None).map_err(|e| {
+                device.destroy_image(image, None);
+                format!("Failed to allocate offscreen memory: {}", e)
+            })?;
+
+            device.bind_image_memory(image, memory, 0).map_err(|e| {
+                device.destroy_image(image, None);
+                device.free_memory(memory, None);
+                format!("Failed to bind offscreen memory: {}", e)
+            })?;
             
             Ok((image, memory))
         }
@@ -2938,10 +2971,16 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 allocation_size: mem_requirements.size,
                 memory_type_index,
                 ..Default::default()
-            }, None).map_err(|e| format!("Failed to allocate depth memory: {}", e))?;
-            
-            device.bind_image_memory(image, memory, 0)
-                .map_err(|e| format!("Failed to bind depth memory: {}", e))?;
+            }, None).map_err(|e| {
+                device.destroy_image(image, None);
+                format!("Failed to allocate depth memory: {}", e)
+            })?;
+
+            device.bind_image_memory(image, memory, 0).map_err(|e| {
+                device.destroy_image(image, None);
+                device.free_memory(memory, None);
+                format!("Failed to bind depth memory: {}", e)
+            })?;
             
             Ok((image, memory))
         }
@@ -2956,7 +2995,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 p_push_constant_ranges: &vk::PushConstantRange {
                     stage_flags: vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                     offset: 0,
-                    size: 32,
+                    size: crate::pbr_forward::SKY_PUSH_CONSTANT_BYTES,
                 },
                 ..Default::default()
             }, None).map_err(|e| format!("sky layout: {}", e))?;
@@ -2989,10 +3028,20 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                         rasterization_samples: vk::SampleCountFlags::TYPE_1,
                         ..Default::default()
                     },
+                    p_depth_stencil_state: &vk::PipelineDepthStencilStateCreateInfo {
+                        depth_test_enable: vk::TRUE,
+                        depth_write_enable: vk::FALSE,
+                        depth_compare_op: vk::CompareOp::LESS_OR_EQUAL,
+                        ..Default::default()
+                    },
                     p_color_blend_state: &vk::PipelineColorBlendStateCreateInfo {
                         attachment_count: 1,
                         p_attachments: &vk::PipelineColorBlendAttachmentState {
-                            blend_enable: vk::FALSE,
+                            blend_enable: vk::TRUE,
+                            src_color_blend_factor: vk::BlendFactor::SRC_ALPHA,
+                            dst_color_blend_factor: vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
+                            src_alpha_blend_factor: vk::BlendFactor::ONE,
+                            dst_alpha_blend_factor: vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
                             color_write_mask: vk::ColorComponentFlags::RGBA,
                             ..Default::default()
                         },
@@ -3192,26 +3241,16 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             let data_ptr = device.map_memory(memory, 0, mem_requirements.size, vk::MemoryMapFlags::empty())
                 .map_err(|e| format!("Failed to map texture memory: {}", e))?;
             
-            // LINEAR tiling的image需要考虑row pitch对齐
-            // 对于1x1纹理，row pitch通常等于4字节（R8G8B8A8），但Vulkan可能要求更大对齐
-            // 安全做法：逐行拷贝，考虑可能的pitch差异
-            let row_pitch = mem_requirements.size / height as u64;  // Vulkan保证size >= height * row_pitch
-            if row_pitch == (width as u64 * 4) {
-                // 无对齐padding，直接拷贝
-                std::ptr::copy_nonoverlapping(data.as_ptr(), data_ptr as *mut u8, data.len());
-            } else {
-                // 有对齐padding，逐行拷贝
-                for y in 0..height as usize {
-                    let src_offset = y * width as usize * 4;
-                    let dst_offset = y * row_pitch as usize;
-                    std::ptr::copy_nonoverlapping(
-                        data.as_ptr().add(src_offset),
-                        (data_ptr as *mut u8).add(dst_offset),
-                        width as usize * 4,
-                    );
-                }
+            // LINEAR 图像按子资源的行距和起始偏移复制，显存分配尾部也可能有对齐填充。
+            let layout = device.get_image_subresource_layout(image, vk::ImageSubresource {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                ..Default::default()
+            });
+            let stride = width as usize * 4;
+            for (index, row) in data.chunks_exact(stride).take(height as usize).enumerate() {
+                let offset = layout.offset as usize + index * layout.row_pitch as usize;
+                std::ptr::copy_nonoverlapping(row.as_ptr(), data_ptr.cast::<u8>().add(offset), stride);
             }
-            
             device.unmap_memory(memory);
             
             Ok((image, memory))
@@ -3291,8 +3330,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             
             self.dfx.lock().get_logger().lock().log(LogLevel::Info, "UI", "VStack created with Button and Label", file!(), line!());
             
-            let mut atlas = ui.get_font_atlas().lock();
-            tree_guard.ensure_text_rasterized(&mut atlas);
+            let atlas = ui.get_font_atlas().lock();
             tree_guard.perform_layout(&atlas);
             tree_guard.recenter_widget(vstack_id, self.extent.width as f32, self.extent.height as f32);
             tree_guard.perform_layout(&atlas);
@@ -3411,7 +3449,7 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
         
         let swapchain = self.swapchain_loader.create_swapchain(&vk::SwapchainCreateInfoKHR {
             surface: self.surface,
-            min_image_count: 2,
+            min_image_count: swapchain_image_count(&surface_caps),
             image_format: self.swapchain_format,
             image_color_space: self.swapchain_color_space,
             image_extent: extent,
@@ -3466,6 +3504,22 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to create framebuffers: {}", e))?;
         
+        // 交换链重建后驱动可增加图像数，额外命令缓冲和呈现信号量按需补齐。
+        if swapchain_images.len() > self.command_buffers.len() {
+            let additional = swapchain_images.len() - self.command_buffers.len();
+            let more = self.device.allocate_command_buffers(&vk::CommandBufferAllocateInfo {
+                command_pool: self.command_pool,
+                level: vk::CommandBufferLevel::PRIMARY,
+                command_buffer_count: additional as u32,
+                ..Default::default()
+            }).map_err(|e| format!("分配交换链命令缓冲失败 {e}"))?;
+            self.command_buffers.extend(more);
+        }
+        while self.render_finished_semaphores.len() < swapchain_images.len() {
+            let semaphore = self.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(|e| format!("创建呈现信号量失败 {e}"))?;
+            self.render_finished_semaphores.push(semaphore);
+        }
         self.swapchain = swapchain;
         self.swapchain_images = swapchain_images;
         self.swapchain_image_views = swapchain_image_views;
@@ -3498,8 +3552,7 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
                     panel.set_layout(Layout::new(0., 0., w, h));
                 }
             }
-            let mut atlas = ui.get_font_atlas().lock();
-            tree.ensure_text_rasterized(&mut atlas);
+            let atlas = ui.get_font_atlas().lock();
             tree.perform_layout(&atlas);
         }
         hezhou_ui::ffi::ui_trigger_resize(w, h);
@@ -3560,6 +3613,8 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             }
         }
 
+        // 先确定本帧的视口尺寸，避免画幅切换时沿用上一帧的投影和离屏纹理。
+        self.prepare_ui_pass();
         unsafe {
             let Some(image_index) = self.begin_frame()? else {
                 return Ok(true);
@@ -3576,9 +3631,21 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
         let frame = self.current_frame;
         self.device.wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)
             .map_err(|e| format!("等待帧栅栏失败 {e}"))?;
-        if self.pending_offscreen_resize.is_some() {
+        let reclaim = self.retired_preview.is_some() || !self.retired_skinned_buffers.is_empty();
+        if self.pending_offscreen_resize.is_some() || reclaim {
             self.wait_for_other_frames()?;
-            self.apply_pending_offscreen_resize()?;
+            if reclaim {
+                // 旧 Windows 驱动曾在运行中释放仍被命令缓冲引用的附件时报告
+                // HEAP_CORRUPTION。等所有队列空闲并清除录制引用后，按依赖顺序释放。
+                self.device.device_wait_idle()
+                    .map_err(|e| format!("等待预览资源空闲失败 {e}"))?;
+                self.device.reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
+                    .map_err(|e| format!("重置预览命令池失败 {e}"))?;
+                self.flush_retired_preview();
+            }
+            if self.pending_offscreen_resize.is_some() {
+                self.apply_pending_offscreen_resize()?;
+            }
         }
         let (image, suboptimal) = match self.swapchain_loader.acquire_next_image(
             self.swapchain, u64::MAX, self.image_available_semaphores[frame], vk::Fence::null(),
@@ -3605,7 +3672,7 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
         self.device.end_command_buffer(cmd)
             .map_err(|e| format!("结束记录命令缓冲失败 {e}"))?;
         let wait = [self.image_available_semaphores[frame]];
-        let signal = [self.render_finished_semaphores[frame]];
+        let signal = [self.render_finished_semaphores[image as usize]];
         let fence = self.in_flight_fences[frame];
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(&wait)
@@ -3626,7 +3693,6 @@ unsafe fn recreate_swapchain(&mut self) -> Result<(), String> {
             Err(e) => return Err(format!("呈现交换链图像失败 {e}")),
         }
         self.current_frame = (frame + 1) % self.image_available_semaphores.len();
-        self.frame_counter += 1;
         self.frame_count += 1;
         self.first_frame = false;
         Ok(())
@@ -3856,19 +3922,11 @@ pub fn process_events(&mut self) {
             self.device.bind_buffer_memory(buffer, buffer_memory, 0)
                 .map_err(|e| format!("Failed to bind buffer memory: {}", e))?;
             
-            let command_buffer_allocate_info = vk::CommandBufferAllocateInfo {
-                command_pool: self.command_pool,
-                level: vk::CommandBufferLevel::PRIMARY,
-                command_buffer_count: 1,
-                p_next: std::ptr::null(),
-                s_type: vk::StructureType::COMMAND_BUFFER_ALLOCATE_INFO,
-                _marker: std::marker::PhantomData,
-            };
-            
-            let command_buffers = self.device.allocate_command_buffers(&command_buffer_allocate_info)
-                .map_err(|e| format!("Failed to allocate command buffers: {}", e))?;
-            let command_buffer = command_buffers[0];
-            
+            // 交换链可能返回几帧前的图像，重新合成本帧已准备好的 UI 与预览，
+            // 不推进场景、不触发脚本更新。此时已等待设备及图像栅栏。
+            let command_buffer = self.command_buffers[image_index_usize];
+            self.device.reset_command_buffer(command_buffer, vk::CommandBufferResetFlags::RELEASE_RESOURCES)
+                .map_err(|e| format!("重置截图命令缓冲失败 {e}"))?;
             let begin_info = vk::CommandBufferBeginInfo {
                 flags: vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
                 p_inheritance_info: std::ptr::null(),
@@ -3880,6 +3938,7 @@ pub fn process_events(&mut self) {
             self.device.begin_command_buffer(command_buffer, &begin_info)
                 .map_err(|e| format!("Failed to begin command buffer: {}", e))?;
             
+            self.record_ui_pass(image_index_usize)?;
             let image_barrier = vk::ImageMemoryBarrier {
                 old_layout: vk::ImageLayout::PRESENT_SRC_KHR,
                 new_layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -3893,7 +3952,7 @@ pub fn process_events(&mut self) {
                     base_array_layer: 0,
                     layer_count: 1,
                 },
-                src_access_mask: vk::AccessFlags::MEMORY_READ,
+                src_access_mask: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
                 dst_access_mask: vk::AccessFlags::TRANSFER_READ,
                 p_next: std::ptr::null(),
                 s_type: vk::StructureType::IMAGE_MEMORY_BARRIER,
@@ -3902,7 +3961,7 @@ pub fn process_events(&mut self) {
             
             self.device.cmd_pipeline_barrier(
                 command_buffer,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::DependencyFlags::empty(),
                 &[],
@@ -4004,10 +4063,7 @@ pub fn process_events(&mut self) {
                 image::ImageBuffer::from_raw(width, height, pixels)
                     .expect("Failed to create image buffer");
             
-            img_buffer.save(filepath)
-                .map_err(|e| format!("Failed to save image: {}", e))?;
             
-            self.device.free_command_buffers(self.command_pool, &command_buffers);
             self.device.destroy_buffer(buffer, None);
             self.device.free_memory(buffer_memory, None);
             
@@ -4026,7 +4082,10 @@ pub fn process_events(&mut self) {
                 _marker: std::marker::PhantomData,
             };
             
-            self.swapchain_loader.queue_present(self.queue, &present_info).ok();
+            self.swapchain_loader.queue_present(self.queue, &present_info)
+                .map_err(|e| format!("呈现截图图像失败 {e}"))?;
+            img_buffer.save(filepath)
+                .map_err(|e| format!("Failed to save image: {}", e))?;
             
             self.dfx.lock().get_logger().lock().log(
                 LogLevel::Info,
@@ -4288,7 +4347,8 @@ pub fn process_events(&mut self) {
             return Err("Invalid preview extent".to_string());
         }
         
-        if new_extent.width == self.offscreen_extent.width && new_extent.height == self.offscreen_extent.height {
+        if new_extent == self.offscreen_extent {
+            self.pending_offscreen_resize = None;
             self.dfx.lock().get_logger().lock().log(
                 LogLevel::Info,
                 "Vulkan",
@@ -4315,179 +4375,94 @@ pub fn process_events(&mut self) {
         Ok(())
     }
     
-    /// cleanup时调用的最终销毁 — device_wait_idle + 销毁所有剩余资源
-    unsafe fn flush_deferred_destroy(&mut self) {
-        if self.deferred_destroy_framebuffers.is_empty() 
-            && self.deferred_destroy_image_views.is_empty()
-            && self.deferred_destroy_images.is_empty()
-            && self.deferred_destroy_memories.is_empty() {
-            return;
+    /// 必须在设备空闲且命令缓冲不再引用旧资源时调用。
+    unsafe fn flush_retired_preview(&mut self) {
+        if let Some(retired) = self.retired_preview.take() {
+            retired.destroy(&self.device);
         }
-        
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", 
-            &format!("Final deferred destroy: destroying all remaining {} fbs, {} ivs, {} imgs, {} mems", 
-                self.deferred_destroy_framebuffers.len(),
-                self.deferred_destroy_image_views.len(),
-                self.deferred_destroy_images.len(),
-                self.deferred_destroy_memories.len()),
-            file!(), line!());
-        
-        // cleanup时确保GPU完全空闲再销毁所有资源
-        self.device.device_wait_idle()
-            .expect("Failed to wait for device idle before final deferred flush");
-        
-        // 销毁顺序: framebuffer → image_view → image → memory
-        for (_, fb) in &self.deferred_destroy_framebuffers {
-            self.device.destroy_framebuffer(*fb, None);
+        for (buffer, memory) in self.retired_skinned_buffers.drain(..) {
+            self.device.destroy_buffer(buffer, None);
+            self.device.free_memory(memory, None);
         }
-        for (_, iv) in &self.deferred_destroy_image_views {
-            self.device.destroy_image_view(*iv, None);
-        }
-        for (_, img) in &self.deferred_destroy_images {
-            self.device.destroy_image(*img, None);
-        }
-        for (_, mem) in &self.deferred_destroy_memories {
-            self.device.free_memory(*mem, None);
-        }
-        
-        self.deferred_destroy_framebuffers.clear();
-        self.deferred_destroy_image_views.clear();
-        self.deferred_destroy_images.clear();
-        self.deferred_destroy_memories.clear();
-}
-    
-    /// Recreate offscreen FBO resources with a pending extent.
-    /// Called at the start of draw_frame after acquiring the swapchain image and
-    /// waiting for the in-flight fence — at this point the GPU is idle for this frame
-    /// so we can safely destroy and recreate Vulkan objects without a full device_wait_idle.
+    }
+
+    /// 调用后必须替换活动附件，或结束渲染。两个 framebuffer 共用深度视图。
+    fn retire_preview_targets(&mut self) {
+        self.retire_pbr_forward();
+        let retired = self.retired_preview.get_or_insert_with(Default::default);
+        debug_assert!(retired.targets.framebuffers.is_empty());
+        retired.targets.framebuffers.extend([self.offscreen_framebuffer, self.offscreen_fxaa_framebuffer]);
+        retired.targets.image_views.extend([self.offscreen_image_view, self.depth_image_view, self.offscreen_fxaa_image_view]);
+        retired.targets.images.extend([self.offscreen_image, self.depth_image, self.offscreen_fxaa_image]);
+        retired.targets.memories.extend([self.offscreen_image_memory, self.depth_image_memory, self.offscreen_fxaa_image_memory]);
+    }
+
+    /// 在替换活动附件前先创建完整的新一组。部分失败时只释放新分配的资源。
     unsafe fn apply_pending_offscreen_resize(&mut self) -> Result<(), String> {
         let new_extent = self.pending_offscreen_resize.take()
             .expect("apply_pending_offscreen_resize called without pending extent");
+        let mut allocated = PendingDestroyResources::default();
+        let mut create = || -> Result<_, String> {
+            let mut attachment = |depth: bool| -> Result<_, String> {
+                let (image, memory) = if depth {
+                    Self::create_depth_image(&self.instance, &self.device, self.physical_device, new_extent)?
+                } else {
+                    Self::create_offscreen_image(
+                        &self.instance, &self.device, self.physical_device, new_extent, self.offscreen_format,
+                    )?
+                };
+                allocated.images.push(image);
+                allocated.memories.push(memory);
+                let info = vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(if depth { vk::Format::D32_SFLOAT } else { self.offscreen_format })
+                    .subresource_range(vk::ImageSubresourceRange {
+                        aspect_mask: if depth { vk::ImageAspectFlags::DEPTH } else { vk::ImageAspectFlags::COLOR },
+                        level_count: 1,
+                        layer_count: 1,
+                        ..Default::default()
+                    });
+                let view = self.device.create_image_view(&info, None)
+                    .map_err(|e| format!("创建预览图像视图失败 {e}"))?;
+                allocated.image_views.push(view);
+                Ok((image, memory, view))
+            };
+            let color = attachment(false)?;
+            let depth = attachment(true)?;
+            let fxaa = attachment(false)?;
+            let mut framebuffer = |view| -> Result<_, String> {
+                let views = [view, depth.2];
+                let info = vk::FramebufferCreateInfo::default()
+                    .render_pass(self.game_render_pass)
+                    .attachments(&views)
+                    .width(new_extent.width)
+                    .height(new_extent.height)
+                    .layers(1);
+                let fb = self.device.create_framebuffer(&info, None)
+                    .map_err(|e| format!("创建预览帧缓冲失败 {e}"))?;
+                allocated.framebuffers.push(fb);
+                Ok(fb)
+            };
+            Ok((color, depth, fxaa, framebuffer(color.2)?, framebuffer(fxaa.2)?))
+        };
+        let (
+            (offscreen_image, offscreen_image_memory, offscreen_image_view),
+            (depth_image, depth_image_memory, depth_image_view),
+            (offscreen_fxaa_image, offscreen_fxaa_image_memory, offscreen_fxaa_image_view),
+            offscreen_framebuffer,
+            offscreen_fxaa_framebuffer,
+        ) = match create() {
+            Ok(targets) => targets,
+            Err(error) => {
+                destroy_targets(&self.device, allocated);
+                return Err(error);
+            }
+        };
+        self.retire_preview_targets();
+        self.screenshot_source_image = offscreen_image;
+        self.screenshot_source_extent = new_extent;
 
-        // 0.2: PBR 通道引用了旧 depth/ldr view，先退役（cleanup 统一销毁），下一帧重建
-        self.retire_pbr_forward();
-        
-        // NOTE: 不在resize中调用flush_deferred_destroy() — 运行时销毁旧Vulkan资源
-        // 会触发HEAP_CORRUPTION（即使device_wait_idle后也崩溃）。
-        // 旧资源只累积在延迟列表中，在cleanup()时一次性销毁。
-        // GPU资源暂时累积但resize不频繁，不会无限增长。
-        
-        self.dfx.lock().get_logger().lock().log(
-            LogLevel::Info,
-            "Vulkan",
-            &format!("Applying deferred game preview resize: {}x{} -> {}x{}", 
-                self.offscreen_extent.width, self.offscreen_extent.height, 
-                new_extent.width, new_extent.height),
-            file!(),
-            line!()
-        );
-        
-        // 将旧offscreen资源推入延迟销毁列表 — 不能立即销毁，
-        // 因为Vulkan驱动在GPU使用完framebuffer后可能有延迟的内部清理操作，
-        // 立即销毁可能导致ACCESS_VIOLATION/HEAP_CORRUPTION。
-        // cleanup 时等待设备空闲，再按资源依赖关系销毁。
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Deferring old offscreen resources for later destruction...", file!(), line!());
-        let retire_frame = self.frame_counter;  // 资源在此帧退役，延迟DEFERRED_DESTROY_FRAMES帧后销毁
-        self.deferred_destroy_framebuffers.push((retire_frame, self.offscreen_framebuffer));
-        self.deferred_destroy_image_views.push((retire_frame, self.offscreen_image_view));
-        self.deferred_destroy_images.push((retire_frame, self.offscreen_image));
-        self.deferred_destroy_memories.push((retire_frame, self.offscreen_image_memory));
-        
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Deferring old depth resources for later destruction...", file!(), line!());
-        self.deferred_destroy_image_views.push((retire_frame, self.depth_image_view));
-        self.deferred_destroy_images.push((retire_frame, self.depth_image));
-        self.deferred_destroy_memories.push((retire_frame, self.depth_image_memory));
-        
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Deferring old FXAA resources for later destruction...", file!(), line!());
-        self.deferred_destroy_framebuffers.push((retire_frame, self.offscreen_fxaa_framebuffer));
-        self.deferred_destroy_image_views.push((retire_frame, self.offscreen_fxaa_image_view));
-        self.deferred_destroy_images.push((retire_frame, self.offscreen_fxaa_image));
-        self.deferred_destroy_memories.push((retire_frame, self.offscreen_fxaa_image_memory));
-        
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Old FBO resources deferred, creating new...", file!(), line!());
-        
-        // Create new offscreen image (game output)
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Creating new offscreen image...", file!(), line!());
-        let (offscreen_image, offscreen_image_memory) = Self::create_offscreen_image(
-            &self.instance, &self.device, self.physical_device, new_extent, self.offscreen_format
-        )?;
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Creating new offscreen image_view...", file!(), line!());
-        
-        let offscreen_image_view = self.device.create_image_view(&vk::ImageViewCreateInfo {
-            image: offscreen_image,
-            view_type: vk::ImageViewType::TYPE_2D,
-            format: self.offscreen_format,
-            subresource_range: vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            },
-            ..Default::default()
-        }, None).map_err(|e| format!("Failed to create offscreen image view: {}", e))?;
-        
-        // Create new depth image
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Creating new depth image...", file!(), line!());
-        let (depth_image, depth_image_memory) = Self::create_depth_image(
-            &self.instance, &self.device, self.physical_device, new_extent
-        )?;
-        
-        let depth_image_view = self.device.create_image_view(&vk::ImageViewCreateInfo {
-            image: depth_image,
-            view_type: vk::ImageViewType::TYPE_2D,
-            format: vk::Format::D32_SFLOAT,
-            subresource_range: vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::DEPTH,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            },
-            ..Default::default()
-        }, None).map_err(|e| format!("Failed to create depth image view: {}", e))?;
-        
-        let offscreen_framebuffer = self.device.create_framebuffer(&vk::FramebufferCreateInfo {
-            render_pass: self.game_render_pass,
-            attachment_count: 2,
-            p_attachments: &[offscreen_image_view, depth_image_view] as *const _,
-            width: new_extent.width,
-            height: new_extent.height,
-            layers: 1,
-            ..Default::default()
-        }, None).map_err(|e| format!("Failed to create offscreen framebuffer: {}", e))?;
-        
-        self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Creating FXAA resources...", file!(), line!());
-        
-        // Create new FXAA output image
-        let (offscreen_fxaa_image, offscreen_fxaa_image_memory) = Self::create_offscreen_image(
-            &self.instance, &self.device, self.physical_device, new_extent, self.offscreen_format
-        )?;
-        
-        let offscreen_fxaa_image_view = self.device.create_image_view(&vk::ImageViewCreateInfo {
-            image: offscreen_fxaa_image,
-            view_type: vk::ImageViewType::TYPE_2D,
-            format: self.offscreen_format,
-            subresource_range: vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            },
-            ..Default::default()
-        }, None).map_err(|e| format!("Failed to create FXAA image view: {}", e))?;
-        
-        let offscreen_fxaa_framebuffer = self.device.create_framebuffer(&vk::FramebufferCreateInfo {
-            render_pass: self.game_render_pass,
-            attachment_count: 2,
-            p_attachments: &[offscreen_fxaa_image_view, depth_image_view] as *const _,
-            width: new_extent.width,
-            height: new_extent.height,
-            layers: 1,
-            ..Default::default()
-        }, None).map_err(|e| format!("Failed to create FXAA framebuffer: {}", e))?;
-        
         // Update FXAA descriptor set to sample from new offscreen image
         self.device.update_descriptor_sets(
             &[vk::WriteDescriptorSet {
@@ -4557,39 +4532,17 @@ pub fn process_events(&mut self) {
             );
         }
         
-        // Resize pipeline专属资源（如raytrace的output image）
-        // 通过trait resize()方法调用，避免downcast_mut路径
-        // pipeline内部将旧资源推入自己的deferred列表（不再立即销毁）
-        // 此处drain转移到renderer的统一延迟销毁列表，在cleanup()时由flush_deferred_destroy()统一释放
-        let retire_frame = self.frame_counter;
-        if let Some(ref mut registry) = self.pipeline_registry {
-            self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Resizing pipeline output resources...", file!(), line!());
-            if let Some(pipeline) = registry.active_pipeline_mut() {
-                pipeline.resize(new_extent.width, new_extent.height);
-                
-                // 将pipeline的延迟销毁资源转移到renderer的统一延迟列表
-                // 使用as_any_mut()获取RayTracePipeline特有方法
-                let (deferred_ivs, deferred_imgs, deferred_mems) = {
-                    let any_ref = pipeline.as_any_mut();
-                    if let Some(rt_pipeline) = any_ref.downcast_mut::<hezhou_render_pipeline::RayTracePipeline>() {
-                        rt_pipeline.drain_deferred_destroys()
-                    } else {
-                        (Vec::new(), Vec::new(), Vec::new())
-                    }
-                };
-                for iv in deferred_ivs {
-                    self.deferred_destroy_image_views.push((retire_frame, iv));
-                }
-                for img in deferred_imgs {
-                    self.deferred_destroy_images.push((retire_frame, img));
-                }
-                for mem in deferred_mems {
-                    self.deferred_destroy_memories.push((retire_frame, mem));
-                }
+        if let Some(pipeline) = self.pipeline_registry.as_mut().and_then(|r| r.active_pipeline_mut()) {
+            pipeline.resize(new_extent.width, new_extent.height);
+            if let Some(rt) = pipeline.as_any_mut().downcast_mut::<hezhou_render_pipeline::RayTracePipeline>() {
+                let (views, images, memories) = rt.drain_deferred_destroys();
+                let retired = self.retired_preview.as_mut().unwrap();
+                retired.targets.image_views.extend(views);
+                retired.targets.images.extend(images);
+                retired.targets.memories.extend(memories);
             }
-            self.dfx.lock().get_logger().lock().log(LogLevel::Info, "Vulkan", "Pipeline output resources resized", file!(), line!());
         }
-        
+
         self.dfx.lock().get_logger().lock().log(
             LogLevel::Info,
             "Vulkan",
@@ -4611,17 +4564,9 @@ pub fn process_events(&mut self) {
         self.camera_y = y;
         self.camera_z = z;
 
-        // 相机移动时重置帧累积 — ray_tracing模式下accumulation buffer需要清空
-        if let Some(ref mut registry) = self.pipeline_registry {
-            if let Some(pipeline) = registry.active_pipeline_mut() {
-                let any_ref = pipeline.as_any_mut();
-                if let Some(rt_pipeline) = any_ref.downcast_mut::<hezhou_render_pipeline::RayTracePipeline>() {
-                    rt_pipeline.reset_accumulation();
-                }
-            }
-        }
+        // 光追在 prepare 比较实际相机与场景。重复提交同一相机仍保留累积。
     }
-    
+
     pub fn set_game_state(&mut self, state: i32) {
         self.game_state = state;
     }
@@ -4654,6 +4599,12 @@ pub fn process_events(&mut self) {
     
     pub fn set_scene(&mut self, scene: *mut hezhou_core::Scene) {
         self.scene_ptr = (!scene.is_null()).then_some(scene);
+        // 宿主在释放场景之前解除绑定，资源也可能早于场景加载。
+        if let Some(scene) = self.scene_ptr.and_then(|ptr| unsafe { ptr.as_ref() }) {
+            for (path, mesh) in &self.mesh_sources {
+                scene.register_mesh(path, mesh.clone());
+            }
+        }
     }
     
     /// 加载OBJ模型到GPU mesh buffer
@@ -4719,165 +4670,13 @@ pub fn process_events(&mut self) {
             ambient_strength: 0.15,    // 默认环境光强度
             shininess: 32.0,           // 默认高光指数
         });
+        if let Some(scene) = self.scene_ptr.and_then(|ptr| unsafe { ptr.as_ref() }) {
+            scene.register_mesh(&mesh_path, obj_data.mesh.clone());
+        }
+        self.mesh_sources.insert(mesh_path.clone(), obj_data.mesh);
         self.dirty_dynamic_data = true;
         
         Ok(mesh_path)
-    }
-    
-    /// 加载纹理文件到GPU，创建descriptor set并存入texture_cache
-    /// path: 纹理文件路径（PNG/JPEG等）
-    pub fn load_texture_from_file(&mut self, path: &str) -> Result<(), String> {
-        // 如果已缓存，直接返回
-        if self.texture_cache.contains_key(path) {
-            return Ok(());
-        }
-        
-        // 1. 使用image crate解码纹理文件
-        let img = image::open(path)
-            .map_err(|e| format!("Failed to load texture '{}': {}", path, e))?;
-        let rgba_img = img.to_rgba8();
-        let (width, height) = rgba_img.dimensions();
-        let data = rgba_img.as_raw();
-        
-        // 2. 创建Vulkan image (使用create_texture_2d_simple)
-        let (texture_image, texture_memory) = Self::create_texture_2d_simple(
-            &self.instance, &self.device, self.physical_device, 
-            width, height, data
-        )?;
-        
-        // 3. 转换image layout到SHADER_READ_ONLY_OPTIMAL
-        unsafe {
-            let transition_cmd = self.device.allocate_command_buffers(&vk::CommandBufferAllocateInfo {
-                command_pool: self.command_pool,
-                level: vk::CommandBufferLevel::PRIMARY,
-                command_buffer_count: 1,
-                ..Default::default()
-            }).map_err(|e| format!("Failed to allocate transition command buffer for '{}': {}", path, e))?[0];
-            
-            self.device.begin_command_buffer(transition_cmd, &vk::CommandBufferBeginInfo::default())
-                .map_err(|e| format!("Failed to begin transition command buffer for '{}': {}", path, e))?;
-            
-            let barrier = vk::ImageMemoryBarrier {
-                old_layout: vk::ImageLayout::PREINITIALIZED,
-                new_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                src_access_mask: vk::AccessFlags::HOST_WRITE,
-                dst_access_mask: vk::AccessFlags::SHADER_READ,
-                image: texture_image,
-                subresource_range: vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                src_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
-                dst_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
-                ..Default::default()
-            };
-            
-            self.device.cmd_pipeline_barrier(
-                transition_cmd,
-                vk::PipelineStageFlags::HOST,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
-                vk::DependencyFlags::empty(),
-                &[] as &[vk::MemoryBarrier],
-                &[] as &[vk::BufferMemoryBarrier],
-                &[barrier],
-            );
-            
-            self.device.end_command_buffer(transition_cmd)
-                .map_err(|e| format!("Failed to end transition command buffer for '{}': {}", path, e))?;
-            
-            self.device.queue_submit(self.queue, &[vk::SubmitInfo {
-                command_buffer_count: 1,
-                p_command_buffers: &transition_cmd,
-                ..Default::default()
-            }], vk::Fence::null())
-                .map_err(|e| format!("Failed to submit transition for '{}': {}", path, e))?;
-            
-            self.device.queue_wait_idle(self.queue)
-                .map_err(|e| format!("Failed to wait for transition for '{}': {}", path, e))?;
-            
-            self.device.free_command_buffers(self.command_pool, &[transition_cmd]);
-        }
-        
-        // 4. 创建image view
-        let texture_view = unsafe {
-            self.device.create_image_view(&vk::ImageViewCreateInfo {
-                view_type: vk::ImageViewType::TYPE_2D,
-                format: vk::Format::R8G8B8A8_UNORM,
-                image: texture_image,
-                subresource_range: vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-                ..Default::default()
-            }, None).map_err(|e| format!("Failed to create texture view for '{}': {}", path, e))?
-        };
-        
-        // 5. 创建sampler
-        let texture_sampler = unsafe {
-            self.device.create_sampler(&vk::SamplerCreateInfo {
-                mag_filter: vk::Filter::LINEAR,
-                min_filter: vk::Filter::LINEAR,
-                address_mode_u: vk::SamplerAddressMode::REPEAT,
-                address_mode_v: vk::SamplerAddressMode::REPEAT,
-                address_mode_w: vk::SamplerAddressMode::REPEAT,
-                mip_lod_bias: 0.0,
-                max_anisotropy: 1.0,
-                compare_op: vk::CompareOp::NEVER,
-                min_lod: 0.0,
-                max_lod: 0.0,
-                border_color: vk::BorderColor::FLOAT_TRANSPARENT_BLACK,
-                unnormalized_coordinates: 0,
-                ..Default::default()
-            }, None).map_err(|e| format!("Failed to create texture sampler for '{}': {}", path, e))?
-        };
-        
-        // 6. 分配descriptor set
-        let texture_descriptor_set = unsafe {
-            self.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo {
-                descriptor_pool: self.texture_descriptor_pool,
-                descriptor_set_count: 1,
-                p_set_layouts: &self.texture_descriptor_set_layout,
-                ..Default::default()
-            }).map_err(|e| format!("Failed to allocate texture descriptor set for '{}': {}", path, e))?[0]
-        };
-        
-        // 7. 更新descriptor set
-        unsafe {
-            self.device.update_descriptor_sets(
-                &[vk::WriteDescriptorSet {
-                    dst_set: texture_descriptor_set,
-                    dst_binding: 0,
-                    dst_array_element: 0,
-                    descriptor_count: 1,
-                    descriptor_type: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                    p_image_info: &vk::DescriptorImageInfo {
-                        image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                        image_view: texture_view,
-                        sampler: texture_sampler,
-                    },
-                    ..Default::default()
-                }],
-                &[] as &[vk::CopyDescriptorSet],
-            );
-        }
-        
-        // 8. 存入texture_cache
-        self.texture_cache.insert(path.to_string(), TextureCacheEntry {
-            image: texture_image,
-            memory: texture_memory,
-            view: texture_view,
-            sampler: texture_sampler,
-            descriptor_set: texture_descriptor_set,
-        });
-        self.dirty_dynamic_data = true;
-        
-        Ok(())
     }
     
     /// 计算下一个自定义mesh的vertex offset（primitive数据之后）
@@ -4909,17 +4708,10 @@ pub fn process_events(&mut self) {
             // 光追管线在 Drop 中释放其自有资源，必须先于设备销毁。
             drop(self.pipeline_registry.take());
 
-            // 0.2 PBR/Shadow/Post 通道（创建/切换时保留到 cleanup，避免运行期销毁驱动崩溃）
-            self.retire_pbr_forward();
-            for (pass, skinned) in self.retired_pbr.drain(..) {
-                pass.destroy();
-                if let Some(skinned) = skinned {
-                    skinned.destroy();
-                }
-            }
-
-            // PBR 的 framebuffer 引用旧图像视图，销毁通道之后才能回收视图。
-            self.flush_deferred_destroy();
+            self.device.reset_command_pool(self.command_pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
+                .expect("重置预览命令池失败");
+            self.flush_retired_preview();
+            self.retire_preview_targets();
 
             // 0.2 真实蒙皮网格 GPU buffer（active + retired，cleanup 时统一销毁）
             for gpu in self.skinned_gpu.values() {
@@ -4933,27 +4725,8 @@ pub fn process_events(&mut self) {
             self.skinned_gpu.clear();
             self.skinned_palette_bytes.clear();
             self.skinned_meshes.clear();
-            let skinned_buffers = std::mem::take(&mut self.retired_skinned_buffers);
-            for (buffer, memory) in skinned_buffers {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            
-            // Cleanup game preview resources
-            self.device.destroy_framebuffer(self.offscreen_framebuffer, None);
-            self.device.destroy_image_view(self.offscreen_image_view, None);
-            self.device.destroy_image(self.offscreen_image, None);
-            self.device.free_memory(self.offscreen_image_memory, None);
-            
-            self.device.destroy_image_view(self.depth_image_view, None);
-            self.device.destroy_image(self.depth_image, None);
-            self.device.free_memory(self.depth_image_memory, None);
-            
-            self.device.destroy_framebuffer(self.offscreen_fxaa_framebuffer, None);
-            self.device.destroy_image_view(self.offscreen_fxaa_image_view, None);
-            self.device.destroy_image(self.offscreen_fxaa_image, None);
-            self.device.free_memory(self.offscreen_fxaa_image_memory, None);
-            
+            self.flush_retired_preview();
+
             self.device.destroy_sampler(self.preview_sampler, None);
             
             self.device.destroy_pipeline(self.outline_pipeline, None);
@@ -4971,7 +4744,7 @@ pub fn process_events(&mut self) {
             
             // Cleanup texture descriptor resources
             // Cleanup texture cache resources (per-entity textures)
-            for entry in self.texture_cache.values() {
+            for entry in self.material_textures.uploads.values() {
                 self.device.destroy_sampler(entry.sampler, None);
                 self.device.destroy_image_view(entry.view, None);
                 self.device.destroy_image(entry.image, None);

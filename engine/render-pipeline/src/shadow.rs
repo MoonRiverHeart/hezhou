@@ -7,7 +7,7 @@
 //!
 //! 约定:
 //! - 光源方向使用 `DirectionalLightComponent.direction` 的语义（**光的传播方向**），
-//!   阴影相机放在 `center - to_light * radius`（`to_light = -direction`）。
+//!   阴影相机放在 `center + to_light * radius`（`to_light = -direction`）。
 //! - 深度范围使用 Vulkan 约定 `[0, 1]`（RH_ZO 正交投影）。
 //! - 阴影贴图格式 `D32_SFLOAT`、采样器 `LESS_OR_EQUAL` + `CLAMP_TO_BORDER`，
 //!   由 `hezhou-rhi-vulkan::render_quality::shadow_pass_desc` 生成（见该模块）。
@@ -25,7 +25,7 @@ use crate::pbr::PbrFrameUbo;
 /// 最大 cascade 级联数（受 `PbrFrameUbo.light_view_proj[4]` 限制）
 pub const MAX_CASCADES: usize = 4;
 /// 默认级联分割系数（0=均匀分割，1=对数分割）
-pub const DEFAULT_CASCADE_LAMBDA: f32 = 0.5;
+pub const DEFAULT_CASCADE_LAMBDA: f32 = 0.84;
 /// 默认深度偏移（归一化深度单位）
 pub const DEFAULT_DEPTH_BIAS: f32 = 0.0015;
 /// 默认法线偏移（世界单位，用于抑制斜面阴影痤疮）
@@ -282,7 +282,7 @@ impl ShadowFrameData {
 
             // 1. 先做不吸附的 look-at，取得光照空间基向量（用于纹素吸附）
             let up_axis = choose_up_axis(to_light);
-            let view_unsnapped = look_at_rh(sub3(center, scale3(to_light, radius)), center, up_axis);
+            let view_unsnapped = look_at_rh(add3(center, scale3(to_light, radius)), center, up_axis);
             let center_snapped = if config.stable {
                 let right_axis = [view_unsnapped[0][0], view_unsnapped[1][0], view_unsnapped[2][0]];
                 let up_axis_v = [view_unsnapped[0][1], view_unsnapped[1][1], view_unsnapped[2][1]];
@@ -292,7 +292,7 @@ impl ShadowFrameData {
             };
 
             // 2. 吸附后的光源相机与正交投影
-            let light_eye = sub3(center_snapped, scale3(to_light, radius));
+            let light_eye = add3(center_snapped, scale3(to_light, radius));
             let view = look_at_rh(light_eye, center_snapped, up_axis);
             let proj = orthographic_rh_zo(-radius, radius, -radius, radius, 0.0, 2.0 * radius);
             out.light_view_proj[i] = mul4(&proj, &view);
@@ -627,6 +627,21 @@ mod tests {
             fov: 60.0_f32.to_radians(),
             near: 0.1,
             far: 100.0,
+        }
+    }
+
+    #[test]
+    fn caster_is_closer_to_light_than_ground_receiver_in_each_cascade() {
+        // 光从右上方指向原点。二者投影应落在同一纹素，且遮挡物先通过 LESS 深度测试。
+        let frame = ShadowFrameData::from_camera(
+            &test_camera(), 1.25, [-0.5, -1.0, -0.5], ShadowConfig::default(),
+        ).unwrap();
+        for i in 0..frame.cascade_count {
+            let caster = frame.shadow_uv_depth(i, [0.5, 1.0, 0.5]).unwrap();
+            let ground = frame.shadow_uv_depth(i, [0.0; 3]).unwrap();
+            assert!((caster[0] - ground[0]).abs() < 1e-5);
+            assert!((caster[1] - ground[1]).abs() < 1e-5);
+            assert!(caster[2] < ground[2]);
         }
     }
 

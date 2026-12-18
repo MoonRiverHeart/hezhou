@@ -6,12 +6,9 @@ using HezhouScripts;
 namespace Hezhou
 {
     /// <summary>
-    /// 反射管线+写回+值保存测试 — TDD RED阶段
-    /// 验证ScriptEntityHelper.ReflectProperties、GetFieldValue/SetFieldValue、
-    /// ModifyScriptSourceFile、SaveAllScriptPropertyValues/RestoreAllScriptPropertyValues
-    /// 
-    /// mcs兼容: 无LINQ/async/.NET 8 API
-    /// 所有测试在Initialize()末尾运行，不影响编辑器正常操作
+    /// 自动化启动自检，覆盖脚本反射、场景、材质、资产和工程模板等接口。
+    /// 仅宿主的 --auto-test 或 HEZHOU_AUTOTEST 模式调用，普通启动、截图和热重载均跳过。
+    /// 自检可能创建临时工程、导出 Player 并切换画质，宿主与脚本在结束后恢复状态。
     /// </summary>
     public static class TestRunner
     {
@@ -25,59 +22,19 @@ namespace Hezhou
 
             Log.Info("TestRunner", "===== 开始运行反射管线测试 =====");
 
-            try { TestReflectProperties(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestReflectProperties异常: " + ex.Message); }
-
-            try { TestGetSetFieldValue(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestGetSetFieldValue异常: " + ex.Message); }
-
-            try { TestModifyScriptSourceFile(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestModifyScriptSourceFile异常: " + ex.Message); }
-
-            try { TestSaveRestorePropertyValues(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestSaveRestorePropertyValues异常: " + ex.Message); }
-
-            try { TestRendererQualityFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestRendererQualityFfi异常: " + ex.Message); }
-
-            try { TestAudioAssetFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestAudioAssetFfi异常: " + ex.Message); }
-
-            try { TestPrefabScenePlayerFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestPrefabScenePlayerFfi异常: " + ex.Message); }
-
-            try { TestPlayerBuildFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestPlayerBuildFfi异常: " + ex.Message); }
-
-            try { TestPbrMaterialFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestPbrMaterialFfi异常: " + ex.Message); }
-
-            try { TestProfilerFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestProfilerFfi异常: " + ex.Message); }
-
-            try { TestBuildSettingsFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestBuildSettingsFfi异常: " + ex.Message); }
-
-            try { TestAnimationFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestAnimationFfi异常: " + ex.Message); }
-
-            try { TestMaterialTextureFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestMaterialTextureFfi异常: " + ex.Message); }
-
-            try { TestAnimationStateMachineFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestAnimationStateMachineFfi异常: " + ex.Message); }
-
-            try { TestEngineApiFacade(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestEngineApiFacade异常: " + ex.Message); }
-
-            try { TestProjectTemplatesFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestProjectTemplatesFfi异常: " + ex.Message); }
-
-            try { TestPackageManagerFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestPackageManagerFfi异常: " + ex.Message); }
-
-            try { TestPluginFfi(); }
-            catch (Exception ex) { Log.Error("TestRunner", "TestPluginFfi异常: " + ex.Message); }
+            Action[] checks = {
+                TestReflectProperties, TestGetSetFieldValue, TestModifyScriptSourceFile,
+                TestSaveRestorePropertyValues, TestRendererQualityFfi, TestAudioAssetFfi,
+                TestPrefabScenePlayerFfi, TestPlayerBuildFfi, TestPbrMaterialFfi,
+                TestProfilerFfi, TestBuildSettingsFfi, TestAnimationFfi,
+                TestMaterialTextureFfi, TestAnimationStateMachineFfi, TestEngineApiFacade,
+                TestProjectTemplatesFfi, TestPackageManagerFfi, TestPluginFfi,
+            };
+            foreach (Action check in checks)
+            {
+                try { check(); }
+                catch (Exception ex) { AssertTrue(check.Method.Name, false, ex.ToString()); }
+            }
 
             Log.Info("TestRunner", "===== 测试完成: PASS=" + _passCount + ", FAIL=" + _failCount + " =====");
         }
@@ -1127,6 +1084,7 @@ namespace Hezhou
                     "启用插件的命令 JSON 含白名单 action");
 
                 bool knownAction = EditorScript.TestExecutePluginAction("console");
+                EditorScript.TestCloseConsole();
                 bool unknownAction = EditorScript.TestExecutePluginAction("exec_shell");
                 AssertTrue("Plugin", knownAction && !unknownAction,
                     "action 白名单执行（console=true, exec_shell=false）");

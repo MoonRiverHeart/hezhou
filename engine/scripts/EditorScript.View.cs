@@ -68,20 +68,14 @@ namespace Hezhou
                 {
                     Log.Error("Editor", "[CreateEditorLayout] 恢复Scene失败: " + ex.Message + " — 创建新Scene");
                     _gameScene = new Scene();
-                    ulong lightId = _gameScene.CreateDirectionalLight();
-                    UI.SceneSetEntityName(_gameScene.ScenePtr, lightId, "DirectionalLight");
-                    _gameScene.SetGameState(GameState.Editing);
+                    PopulateStarterScene();
                 }
             }
             else
             {
                 Log.Info("Editor", "[CreateEditorLayout] 首次初始化 — 创建新Scene");
                 _gameScene = new Scene();
-                
-                ulong lightId = _gameScene.CreateDirectionalLight();
-                UI.SceneSetEntityName(_gameScene.ScenePtr, lightId, "DirectionalLight");
-                
-                _gameScene.SetGameState(GameState.Editing);
+                PopulateStarterScene();
             }
             
             float toolbarY = 0f;
@@ -128,51 +122,44 @@ namespace Hezhou
             
             _pauseButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "暂停");
             UI.SetOnClick(_pauseButtonId, _pauseClickCallback);
-            UI.SetWidgetLayout(_pauseButtonId, -100f, -100f, 80f, 30f);
             UI.ThemeSetBackground(_pauseButtonId, ThemeRole.Warning);
             
             _toggleEditorBtn = new Button(_toolbar.Id, 100f, 30f, "编辑器");
-            UI.SetWidgetLayout(_toggleEditorBtn.Id, _screenWidth - 120f, 5f, 100f, 30f);
             _toggleEditorBtn.SetOnClick(_toggleEditorClickCallback);
             UI.ThemeSetBackground(_toggleEditorBtn.Id, ThemeRole.Accent);
 
             _undoButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "撤销");
-            UI.SetWidgetLayout(_undoButtonId, _screenWidth - 400f, 5f, 80f, 30f);
             UI.SetOnClick(_undoButtonId, _undoClickCallback);
             UI.ThemeSetBackground(_undoButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_undoButtonId, ThemeRole.TextPrimary);
 
             _redoButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "重做");
-            UI.SetWidgetLayout(_redoButtonId, _screenWidth - 310f, 5f, 80f, 30f);
             UI.SetOnClick(_redoButtonId, _redoClickCallback);
             UI.ThemeSetBackground(_redoButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_redoButtonId, ThemeRole.TextPrimary);
 
-            ulong consoleBtnId = UI.CreateButton(_toolbar.Id, 80f, 30f, "Console");
-            UI.SetWidgetLayout(consoleBtnId, _screenWidth - 220f, 5f, 80f, 30f);
-            UI.SetOnClick(consoleBtnId, _consoleClickCallback);
-            UI.ThemeSetBackground(consoleBtnId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(consoleBtnId, ThemeRole.TextPrimary);
+            _consoleButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "控制台");
+            UI.SetOnClick(_consoleButtonId, _consoleClickCallback);
+            UI.ThemeSetBackground(_consoleButtonId, ThemeRole.ButtonSecondaryBg);
+            UI.ThemeSetText(_consoleButtonId, ThemeRole.TextPrimary);
 
             _themeButtonId = UI.CreateButton(_toolbar.Id, 90f, 30f, Theme.IsDark ? "浅色" : "深色");
-            UI.SetWidgetLayout(_themeButtonId, _screenWidth - 500f, 5f, 90f, 30f);
             UI.SetOnClick(_themeButtonId, _themeClickCallback);
             UI.ThemeSetBackground(_themeButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_themeButtonId, ThemeRole.TextPrimary);
 
-            // 0.2 画质循环按钮：Legacy → Low → Medium → High → Legacy（默认 Legacy，零回归）
-            _qualityButtonId = UI.CreateButton(_toolbar.Id, 120f, 30f, "画质: Legacy");
-            UI.SetWidgetLayout(_qualityButtonId, _screenWidth - 640f, 5f, 120f, 30f);
+            _qualityButtonId = UI.CreateButton(_toolbar.Id, 120f, 30f, "画质: " + UI.RendererQualityName(_qualityPreset));
             UI.SetOnClick(_qualityButtonId, _qualityClickCallback);
             UI.ThemeSetBackground(_qualityButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_qualityButtonId, ThemeRole.TextPrimary);
 
             // 0.2 音频调试按钮：播放/停止工程内第一个音频资产（无资产时内置测试音）
             _audioTestButtonId = UI.CreateButton(_toolbar.Id, 90f, 30f, "音频测试");
-            UI.SetWidgetLayout(_audioTestButtonId, _screenWidth - 800f, 5f, 90f, 30f);
             UI.SetOnClick(_audioTestButtonId, _audioTestCallback);
             UI.ThemeSetBackground(_audioTestButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_audioTestButtonId, ThemeRole.TextPrimary);
+
+            LayoutToolbar();
 
             // 工作区由三个可嵌套分栏组成。先固定子面板顺序，再装配各自内容。
             _outerSplitViewId = _workspace.Attach(rootId, 0, mainY, _screenWidth, mainHeight);
@@ -193,89 +180,27 @@ namespace Hezhou
             _innerHorizontalSplitViewId = _project.Attach(_topPanel.Id, 0);
             _projectPanel = new Panel(_innerHorizontalSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
             _project.Bind(_projectPanel);
-            UI.CreateLabel(_projectPanel.Id, 10f, 10f, 200f, 25f, "项目结构");
             CreateProjectStructureTree();
 
             // Second pane of Inner SplitView: Preview panel
             _previewPanel = new Panel(_innerHorizontalSplitViewId, 0, 0, 0, 0, ThemeRole.Canvas);
-            ulong previewIcon = UI.CreateIcon(_previewPanel.Id, 10f, 10f, 18f, 18f, IconId.Play);
-            UI.ThemeSetIconColor(previewIcon, ThemeRole.Success);
-            UI.CreateLabel(_previewPanel.Id, 34f, 10f, 200f, 25f, "游戏预览");
-            
-            float initialPreviewWidth = _screenWidth * _workspace.Ratio * (_project.Collapsed ? 1f : 1f - _project.Ratio) - 20f;
-            float initialPreviewHeight = mainHeight * (_assets.Collapsed ? 1f : _assets.Ratio) - 50f;
-            if (initialPreviewWidth < 100f) initialPreviewWidth = 100f;
-            if (initialPreviewHeight < 100f) initialPreviewHeight = 100f;
-            
-            _previewWindowId = UI.CreatePreviewWindow(_previewPanel.Id, 10f, 40f, initialPreviewWidth, initialPreviewHeight, 1);
-            UI.SetWidgetLayer(_previewWindowId, 0);
-            UI.SetGamePreviewExtent((uint)(initialPreviewWidth * UI.GetContentScale()), (uint)(initialPreviewHeight * UI.GetContentScale()));
-            CreateGizmoOverlay();
+            CreateSceneViewport();
 
-            // === Asset Panel: TabWidget spanning left+center bottom ===
-            _assetTabWidget = new TabWidget(_assetPanel.Id, 5f, 5f, 0, 0);
-            
-            ulong modelTabContent = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
-            // ScrollView 会把直接子节点强制拉伸到整个视口；用 VStack 包一层，
-            // 让“搜索框 + 模型网格”保持自身尺寸，而不是输入框占满面板。
-            ulong modelContentStack = UI.CreateVStack(modelTabContent, 6f);
-            UI.SetWidgetLayout(modelContentStack, 5f, 5f, 880f, 300f);
-
-            _assetSearchInputId = UI.CreateInputField(modelContentStack, 320f, 24f);
-            UI.SetWidgetLayout(_assetSearchInputId, 0f, 0f, 320f, 24f);
-            UI.InputFieldSetPlaceholder(_assetSearchInputId, "搜索资产...");
-            UI.InputFieldSetOnChange(_assetSearchInputId, _assetSearchChangeCallback);
-
-            _assetModelGridViewId = UI.CreateGridView(modelContentStack, 0f, 0f, 860f, 240f, 64);
-            _assetGridViewId = _assetModelGridViewId; // Legacy alias
-            RefreshAssetGridView();
-            UI.GridViewSetOnClick(_assetModelGridViewId, _gridViewClickCallback);
-            
-            ulong materialTabContent = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
-            ulong materialContentStack = UI.CreateVStack(materialTabContent, 4f);
-            UI.SetWidgetLayout(materialContentStack, 5f, 5f, 880f, 300f);
-            UI.CreateLabel(materialContentStack, 300f, 22f, "材质库");
-            int materialTotal = 0;
-            int materialCategoryCount = AssetLibrary.GetCategoryCount();
-            for (int mc = 0; mc < materialCategoryCount; mc++)
-            {
-                string materialCategory = AssetLibrary.GetCategoryName(mc);
-                if (materialCategory == null) continue;
-                if (materialCategory.IndexOf("Material", StringComparison.OrdinalIgnoreCase) < 0
-                    && materialCategory.IndexOf("材质", StringComparison.Ordinal) < 0) continue;
-                int materialCount = AssetLibrary.GetAssetCount(mc);
-                for (int mi = 0; mi < materialCount; mi++)
-                {
-                    AssetInfo materialInfo = AssetLibrary.GetAssetInfo(mc, mi);
-                    string materialName = string.IsNullOrEmpty(materialInfo.Name) ? "(unnamed)" : materialInfo.Name;
-                    ulong materialButton = UI.CreateButton(materialContentStack, 300f, 26f, "🎨 " + materialName);
-                    UI.SetOnClick(materialButton, _materialClickCallback);
-                    _materialButtons[materialButton] = materialName;
-                    materialTotal++;
-                }
-            }
-            _materialTabItemCount = materialTotal;
-
-            // 0.3 材质纹理编辑（task-45）：PBR albedo 纹理资产列表
-            UI.CreateLabel(materialContentStack, 300f, 22f, "PBR albedo 纹理（AssetDatabase）");
-            _textureCurrentLabelId = UI.CreateLabel(materialContentStack, 660f, 22f, "当前纹理: （未选择实体）");
-            _textureAssetContainerId = UI.CreateVStack(materialContentStack, 3f);
-            ulong textureControlRow = UI.CreateHStack(materialContentStack, 6f);
-            ulong textureRefreshButton = UI.CreateButton(textureControlRow, 130f, 26f, "刷新纹理列表");
-            UI.SetOnClick(textureRefreshButton, _textureRefreshCallback);
-            ulong textureClearButton = UI.CreateButton(textureControlRow, 150f, 26f, "清除 albedo 纹理");
-            UI.SetOnClick(textureClearButton, _textureClearCallback);
-            _textureAssignStatusLabelId = UI.CreateLabel(materialContentStack, 680f, 22f, "纹理: 未加载");
-            RefreshMaterialTextureList();
-            
+            _assetTabWidget = new TabWidget(_assetPanel.Id, 0f, 0f, 0, 0);
+            ulong modelTabContent = BuildAssetBrowser(_assetTabWidget.Id, AssetType.EntityTemplate,
+                "模型", "点击模型添加到场景");
+            _modelTabContent = modelTabContent;
+            ulong materialTabContent = BuildAssetBrowser(_assetTabWidget.Id, AssetType.Material,
+                "材质", "点击应用到选中实体，或拖到场景中");
             ulong textureTabContent = 0;
             if (!_textureDockedRight)
             {
-                textureTabContent = BuildTextureTabContent(_assetTabWidget.Id, false);
+                textureTabContent = BuildTextureTabContent(_assetTabWidget.Id);
             }
 
             _assetScriptTreeId = UI.CreateTreeView(_assetTabWidget.Id, 0, 0, 0, 0);
-            _assetScriptRootId = UI.TreeViewAddNode(_assetScriptTreeId, 0, "scripts", 0, true);
+            _assetScriptRootId = UI.TreeViewAddNode(_assetScriptTreeId, 0, "项目脚本", 0, true);
+            UI.TreeNodeSetIcon(_assetScriptRootId, IconId.Console);
             _assetScriptNodes.Clear();
             RefreshScriptFiles(_assetScriptTreeId, _assetScriptRootId, _assetScriptNodes, "");
             UI.TreeViewSetOnSelect(_assetScriptTreeId, _treeNodeSelectCallback);
@@ -283,15 +208,17 @@ namespace Hezhou
 
             _assetSceneTreeId = UI.CreateTreeView(_assetTabWidget.Id, 0, 0, 0, 0);
             _assetSceneRootId = UI.TreeViewAddNode(_assetSceneTreeId, 0, "当前场景", 0, true);
+            UI.TreeNodeSetIcon(_assetSceneRootId, IconId.Folder);
             _sceneEntityNodes.Clear();
             UI.TreeViewSetOnSelect(_assetSceneTreeId, _treeNodeSelectCallback);
             UI.TreeViewSetOnToggle(_assetSceneTreeId, _treeNodeToggleCallback);
             UI.TreeViewExpandNode(_assetSceneTreeId, _assetSceneRootId);
-            RefreshProjectSearch();
+            RefreshProjectSearch(true);
 
             // 0.2 工程资产数据库面板：扫描/导入 glTF + 扫描结果摘要
-            ulong projectAssetTabContent = UI.CreateVStack(_assetTabWidget.Id, 6f);
-            UI.CreateLabel(projectAssetTabContent, 460f, 24f, "工程资产数据库（AssetDatabase）");
+            ulong projectAssetTabContentScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
+            ulong projectAssetTabContent = UI.CreateVStack(projectAssetTabContentScroll, 6f);
+            UI.CreateLabel(projectAssetTabContent, 460f, 24f, "工程资产");
             _assetScanButtonId = UI.CreateButton(projectAssetTabContent, 140f, 26f, "扫描工程资产");
             UI.SetOnClick(_assetScanButtonId, _assetScanCallback);
             _assetImportButtonId = UI.CreateButton(projectAssetTabContent, 140f, 26f, "导入 glTF/GLB");
@@ -300,7 +227,8 @@ namespace Hezhou
             UI.CreateLabel(projectAssetTabContent, 640f, 22f, "扫描结果同时输出到 Console；AssetId 可用 UI.AssetGetAsset(index) 查询");
 
             // 0.2 场景 / Prefab / Player 导出（task-21）
-            UI.CreateLabel(projectAssetTabContent, 520f, 24f, "场景 / Prefab / Player 导出（task-21）");            ulong sceneSaveButton = UI.CreateButton(projectAssetTabContent, 150f, 26f, "保存当前场景");
+            UI.CreateLabel(projectAssetTabContent, 520f, 24f, "场景与预制体");
+            ulong sceneSaveButton = UI.CreateButton(projectAssetTabContent, 150f, 26f, "保存当前场景");
             UI.SetOnClick(sceneSaveButton, _sceneSaveCallback);
             ulong sceneSwitchButton = UI.CreateButton(projectAssetTabContent, 130f, 26f, "切换场景");
             UI.SetOnClick(sceneSwitchButton, _sceneSwitchCallback);
@@ -321,14 +249,15 @@ namespace Hezhou
             UI.CreateLabel(projectAssetTabContent, 720f, 22f, "Dry-run 输出到 logs/player_dry_run（双平台 manifest/plan/file-list）");
 
             // 0.4 项目模板 / 新建工程（task-49）
-            UI.CreateLabel(projectAssetTabContent, 520f, 24f, "项目模板（0.4）");
+            UI.CreateLabel(projectAssetTabContent, 520f, 24f, "项目模板");
             ulong newProjectButton = UI.CreateButton(projectAssetTabContent, 180f, 26f, "新建项目（模板）");
             UI.SetOnClick(newProjectButton, _newProjectOpenCallback);
             UI.CreateLabel(projectAssetTabContent, 720f, 22f,
                 "模板目录: engine/templates（empty-3d / action-sandbox）");
 
             // 0.3 Profiler 面板（task-39）：CPU 帧时间 ring buffer/FPS/启动耗时/场景与资产统计
-            _profilerTabContentId = UI.CreateVStack(_assetTabWidget.Id, 5f);
+            ulong profilerTabContentIdScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
+            _profilerTabContentId = UI.CreateVStack(profilerTabContentIdScroll, 5f);
             UI.CreateLabel(_profilerTabContentId, 460f, 24f, "Profiler（CPU 帧，最近 120 帧）");
             _profilerListId = UI.CreateList(_profilerTabContentId, 4f, 1u);
             for (int i = 0; i < _profilerItemIds.Length; i++)
@@ -344,7 +273,8 @@ namespace Hezhou
                 "Profiler: 等待数据（每 30 帧刷新）");
 
             // 0.3 Build Settings（task-41）：项目级 build.settings.json 读取/编辑/保存/校验
-            ulong buildSettingsTabContent = UI.CreateVStack(_assetTabWidget.Id, 5f);
+            ulong buildSettingsTabContentScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
+            ulong buildSettingsTabContent = UI.CreateVStack(buildSettingsTabContentScroll, 5f);
             UI.CreateLabel(buildSettingsTabContent, 460f, 24f, "Build Settings（build.settings.json）");
             string[] buildSettingLabels = new string[] {
                 "产品名", "可执行名", "版本", "启动场景", "质量档",
@@ -371,7 +301,8 @@ namespace Hezhou
             LoadBuildSettingsIntoFields();
 
             // 0.3 动画时间轴（task-43）：glTF clip/骨骼浏览 + 时间轴播放（本轮无角色渲染）
-            ulong animationTabContent = UI.CreateVStack(_assetTabWidget.Id, 5f);
+            ulong animationTabContentScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
+            ulong animationTabContent = UI.CreateVStack(animationTabContentScroll, 5f);
             UI.CreateLabel(animationTabContent, 480f, 24f, "动画预览（glTF clip / skeleton）");
             ulong animPathRow = UI.CreateHStack(animationTabContent, 4f);
             UI.CreateLabel(animPathRow, 50f, 22f, "资产");
@@ -420,7 +351,8 @@ namespace Hezhou
                 "状态机: 选择 glTF 后点“初始化状态图”");
 
             // 0.4 包管理器（task-52）：本地 registry 列表 + 已安装（lock.json）
-            ulong packageTabContent = UI.CreateVStack(_assetTabWidget.Id, 5f);
+            ulong packageTabContentScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
+            ulong packageTabContent = UI.CreateVStack(packageTabContentScroll, 5f);
             UI.CreateLabel(packageTabContent, 460f, 24f, "本地包管理器（packages/registry）");
             ulong packageControlRow = UI.CreateHStack(packageTabContent, 6f);
             ulong packageRefreshButton = UI.CreateButton(packageControlRow, 130f, 26f, "刷新包列表");
@@ -435,7 +367,8 @@ namespace Hezhou
             RefreshPackageTab();
 
             // 0.4 声明式插件（task-55）：plugins/<id>/plugin.json + enabled.json
-            ulong pluginTabContent = UI.CreateVStack(_assetTabWidget.Id, 5f);
+            ulong pluginTabContentScroll = UI.CreateScrollView(_assetTabWidget.Id, 0, 0, 0, 0);
+            ulong pluginTabContent = UI.CreateVStack(pluginTabContentScroll, 5f);
             UI.CreateLabel(pluginTabContent, 460f, 24f, "声明式插件（plugins/）");
             ulong pluginControlRow = UI.CreateHStack(pluginTabContent, 6f);
             ulong pluginRefreshButton = UI.CreateButton(pluginControlRow, 130f, 26f, "刷新插件");
@@ -454,99 +387,79 @@ namespace Hezhou
             }
             _assetTabWidget.AddTab("脚本", _assetScriptTreeId, false);
             _assetTabWidget.AddTab("场景", _assetSceneTreeId, false);
-            _assetTabWidget.AddTab("工程", projectAssetTabContent, false);
-            _assetTabWidget.AddTab("Profiler", _profilerTabContentId, false);
-            _assetTabWidget.AddTab("Build", buildSettingsTabContent, false);
-            _assetTabWidget.AddTab("动画", animationTabContent, false);
-            _assetTabWidget.AddTab("包", packageTabContent, false);
-            _assetTabWidget.AddTab("插件", pluginTabContent, false);
+            _assetTabWidget.AddTab("工程", projectAssetTabContentScroll, false);
+            _assetTabWidget.AddTab("性能", profilerTabContentIdScroll, false);
+            _assetTabWidget.AddTab("构建", buildSettingsTabContentScroll, false);
+            _assetTabWidget.AddTab("动画", animationTabContentScroll, false);
+            _assetTabWidget.AddTab("包库", packageTabContentScroll, false);
+            _assetTabWidget.AddTab("插件", pluginTabContentScroll, false);
             _assetTabWidget.SetReorderable(true);
 
             // === Properties Panel: 5-tab TabWidget ===
-            ulong inspectorIcon = UI.CreateIcon(_rightPanel.Id, 10f, 10f, 18f, 18f, IconId.Settings);
-            UI.ThemeSetIconColor(inspectorIcon, ThemeRole.TextSecondary);
-            UI.CreateLabel(_rightPanel.Id, 34f, 10f, 200f, 25f, "属性编辑");
-            
-            float tabWidgetY = 40f;
-            float tabWidgetHeight = mainHeight - tabWidgetY - 10f;
-            
-            _propsTabWidget = new TabWidget(_rightPanel.Id, 5f, tabWidgetY, 0, tabWidgetHeight);
-            
-            // 由 ScrollView 根据实际行高计算滚动范围，适应窄停靠区和动态脚本列表。
-            ulong geometryVStack = CreateInspectorPage(out _geometryTabContentId);
-            ulong positionVStack = CreateInspectorPage(out _positionTabContentId);
-            ulong renderVStack = CreateInspectorPage(out _renderTabContentId);
+            ulong inspectorIcon = UI.CreateIcon(_rightPanel.Id, 12f, 11f, 18f, 18f, IconId.Settings);
+            UI.ThemeSetIconColor(inspectorIcon, ThemeRole.Accent);
+            _inspectorTitleId = UI.CreateLabel(_rightPanel.Id, 38f, 6f, 200f, 28f, "属性检查器");
+            UI.SetLabelWrapMode(_inspectorTitleId, 2);
+            UpdateRightMaxButtonPosition();
+            _inspectorPages.Clear();
+            _propsTabWidget = new TabWidget(_rightPanel.Id, 0, 40f, 0, mainHeight - 40f);
 
-            // === 管线选择区域 (渲染tab顶部) ===
-            UI.CreateLabel(renderVStack, RIGHT_PANEL_WIDTH - 40f, 20f, "管线选择:");
-            
-            ulong pipelineHStack = UI.CreateHStack(renderVStack, 5f);
-            _pipelineDropdownId = UI.CreateDropdown(pipelineHStack, RIGHT_PANEL_WIDTH - 70f, 25f);
-            
-// 设置Dropdown选项 — 通过FFI获取可用管线名
-            string[] names = UI.GetPipelineNames();
-            if (names.Length > 0)
-            {
-                _pipelineNames = names;
-            }
-            else
-            {
-                // Fallback: include both rasterization and ray_tracing even if not yet registered
-                _pipelineNames = new string[] { "rasterization", "ray_tracing" };
-            }
-            UI.DropdownSetOptions(_pipelineDropdownId, _pipelineNames);
-            
-            // 设置当前选中项 — 通过FFI获取当前活跃管线名
-            string current = UI.GetActivePipelineName();
-            _currentPipeline = current;
-            int selectedIndex = 0;
-            for (int i = 0; i < _pipelineNames.Length; i++)
-            {
-                if (_pipelineNames[i] == current) { selectedIndex = i; break; }
-            }
-            UI.DropdownSetSelected(_pipelineDropdownId, (ulong)selectedIndex);
-            
-            // 注册选择回调
-            _pipelineDropdownSelectCallback = new UI.DropdownSelectCallbackDelegate(OnPipelineSelected);
-            UI.DropdownSetOnSelect(_pipelineDropdownId, _pipelineDropdownSelectCallback);
-            
-            // 分隔Label
-            UI.CreateLabel(renderVStack, RIGHT_PANEL_WIDTH - 40f, 10f, "");
-            
-            // 当前管线信息Label
-            _pipelineInfoLabelId = UI.CreateLabel(renderVStack, RIGHT_PANEL_WIDTH - 40f, 20f, "当前管线: " + _currentPipeline);
+            ulong geometry = CreateInspectorPage(out _geometryTabContentId);
+            ulong transform = CreateInspectorPage(out _positionTabContentId);
+            ulong render = CreateInspectorPage(out _renderTabContentId);
+            ulong scripts = CreateInspectorPage(out _motionTabContentId);
+            ulong physics = CreateInspectorPage(out _physicsTabContentId);
+            ulong[] pages = { geometry, transform, render, scripts, physics };
 
-            // 0.2 per-entity PBR 材质编辑（task-26）
-            BuildPbrMaterialPanel(renderVStack);
-            
-            ulong motionVStack = CreateInspectorPage(out _motionTabContentId);
-            ulong physicsVStack = CreateInspectorPage(out _physicsTabContentId);
-            ulong[] pages = { geometryVStack, positionVStack, renderVStack, motionVStack, physicsVStack };
+            InspectorHeading(geometry, "实体信息");
+            InspectorHeading(transform, "局部变换", true);
+            InspectorHeading(physics, "物理组件");
+            _inspectorMaterialGroup = UI.CreateVStack(render, 8f);
+            InspectorHeading(_inspectorMaterialGroup, "网格渲染");
+            _inspectorLightGroup = UI.CreateVStack(render, 8f);
+            InspectorHeading(_inspectorLightGroup, "方向光");
+
+            bool hasPhysics = false;
             _propertyDescriptors.Clear();
             uint propCount = UI.EntityGetPropertyCount();
-            
-            // Categorize properties into tab content containers
             for (uint i = 0; i < propCount; i++)
             {
-                string name = UI.EntityGetPropertyName(i);
-                PropertyKind kind = (PropertyKind)UI.EntityGetPropertyType(i);
-                int tab = MapCategoryToTabIndex(UI.EntityGetPropertyCategory(i));
-                BuildSingleProperty(pages[tab], name, kind, UI.EntityGetPropertyReadOnly(i));
+                string category = UI.EntityGetPropertyCategory(i);
+                int tab = MapCategoryToTabIndex(category);
+                if (tab == 4) hasPhysics = true;
+                ulong parent = pages[tab];
+                if (category == "Light") parent = _inspectorLightGroup;
+                if (category == "Renderable") parent = _inspectorMaterialGroup;
+                BuildSingleProperty(parent, UI.EntityGetPropertyName(i),
+                    (PropertyKind)UI.EntityGetPropertyType(i), UI.EntityGetPropertyReadOnly(i));
             }
 
-            BuildMotionTab(motionVStack);
+            ulong resetRow = InspectorActions(transform);
+            InspectorNote(resetRow, "旋转单位为度");
+            ulong reset = UI.CreateButton(resetRow, 0, 0, "重置");
+            UI.SetOnClick(reset, _resetTransform);
+            UI.ThemeSetBackground(reset, ThemeRole.ButtonSecondaryBg);
+            UI.ThemeSetText(reset, ThemeRole.TextPrimary);
 
-            _propsTabWidget.AddTab("几何", _geometryTabContentId, false);
-            _propsTabWidget.AddTab("位置", _positionTabContentId, false);
+            BuildPbrMaterialPanel(_inspectorMaterialGroup);
+            UI.SetWidgetVisible(_inspectorLightGroup, false);
+            // 管线选择是全局操作，没有选择实体时仍可访问。
+            BuildPipelineSelector(UI.CreateVStack(_renderTabContentId, 8f));
+            BuildMotionTab(scripts);
+            if (!hasPhysics) InspectorNote(InspectorActions(physics), "当前没有可编辑的物理参数");
+
+            _propsTabWidget.AddTab("对象", _geometryTabContentId, false);
+            _propsTabWidget.AddTab("变换", _positionTabContentId, false);
             _propsTabWidget.AddTab("渲染", _renderTabContentId, false);
-            _propsTabWidget.AddTab("运动", _motionTabContentId, false);
+            _propsTabWidget.AddTab("脚本", _motionTabContentId, false);
             _propsTabWidget.AddTab("物理", _physicsTabContentId, false);
             if (_textureDockedRight)
             {
-                ulong rightTextureContent = BuildTextureTabContent(_propsTabWidget.Id, true);
+                ulong rightTextureContent = BuildTextureTabContent(_propsTabWidget.Id);
                 _propsTabWidget.AddTab("纹理", rightTextureContent, false);
             }
             _propsTabWidget.SetOnSelect(_tabSelectCallback);
+            UpdateInspectorTitle();
 
             CreateStatusBar(rootId, statusY);
 
@@ -589,30 +502,78 @@ namespace Hezhou
             UI.SetWidgetVisible(_scriptEditorPanel.Id, false);
         }
 
-        private static ulong BuildTextureTabContent(ulong parentId, bool compact)
+        private static ulong BuildTextureTabContent(ulong parentId)
         {
-            ulong textureTabContent = UI.CreateScrollView(parentId, 0, 0, 0, 0);
-            ulong textureContentStack = _textureStack = UI.CreateVStack(textureTabContent, 6f);
-            UI.SetWidgetLayout(textureContentStack, 5f, 5f, compact ? 320f : 880f, 300f);
-            UI.CreateLabel(textureContentStack, 300f, 22f, "纹理库");
-            _assetTextureGridViewId = UI.CreateGridView(textureContentStack, 0f, 0f, compact ? 300f : 860f, 240f, 56);
-            RefreshTextureGridView();
-            UI.GridViewSetOnClick(_assetTextureGridViewId, _textureGridClickCallback);
-            _assetTextureTabContentId = textureTabContent;
-            return textureTabContent;
+            _assetTextureTabContentId = BuildAssetBrowser(parentId, AssetType.Texture,
+                "纹理", "选择贴图应用到选中实体");
+            return _assetTextureTabContentId;
+        }
+
+        private static void BuildPipelineSelector(ulong parent)
+        {
+            InspectorHeading(parent, "渲染管线");
+            _pipelineDropdownId = UI.CreateDropdown(InspectorActions(parent), 0, 0);
+            _pipelineNames = UI.GetPipelineNames();
+            if (_pipelineNames.Length == 0) _pipelineNames = new string[] { "rasterization", "ray_tracing" };
+            UI.DropdownSetOptions(_pipelineDropdownId, _pipelineNames);
+            _currentPipeline = UI.GetActivePipelineName();
+            int index = Array.IndexOf(_pipelineNames, _currentPipeline);
+            UI.DropdownSetSelected(_pipelineDropdownId, (ulong)Math.Max(0, index));
+            _pipelineDropdownSelectCallback = OnPipelineSelected;
+            UI.DropdownSetOnSelect(_pipelineDropdownId, _pipelineDropdownSelectCallback);
+        }
+
+        private static void InspectorHeading(ulong parent, string name, bool axes = false)
+        {
+            PropertyKind kind = axes ? PropertyKind.Axes : PropertyKind.Heading;
+            UI.InspectorRow(parent, name, (uint)kind, false);
+        }
+
+        private static ulong InspectorActions(ulong parent)
+        {
+            return UI.InspectorRow(parent, "", (uint)PropertyKind.Actions, false);
+        }
+
+        private static ulong InspectorNote(ulong row, string text)
+        {
+            ulong note = UI.CreateLabel(row, 0, 0, text);
+            UI.SetLabelWrapMode(note, 2);
+            UI.ThemeSetText(note, ThemeRole.TextSecondary);
+            return note;
+        }
+
+        private static string PropertyTitle(string name)
+        {
+            switch (name)
+            {
+                case "name": return "名称";
+                case "id": return "实体 ID";
+                case "position": return "位置";
+                case "rotation": return "旋转";
+                case "scale": return "缩放";
+                case "mesh_path": return "网格";
+                case "visible": return "可见";
+                case "light_direction": return "方向";
+                case "light_color": return "颜色";
+                case "light_intensity": return "强度";
+                default: return name.Replace('_', ' ');
+            }
         }
 
         private static ulong CreateInspectorPage(out ulong contentId)
         {
             contentId = UI.CreateScrollView(_propsTabWidget.Id, 0, 0, 0, 0);
-            return UI.CreateVStack(contentId, 5f);
+            ulong empty = UI.InspectorRow(contentId, "未选择实体", (uint)PropertyKind.Empty, false);
+            UI.SetText(UI.WidgetGetChildId(empty, 1), "在场景或层级中点选实体");
+            UI.SetText(UI.WidgetGetChildId(empty, 2), "选中后按 F 聚焦");
+            ulong fields = UI.CreateVStack(contentId, 8f);
+            _inspectorPages[empty] = fields;
+            return fields;
         }
 
         private static void BuildSingleProperty(ulong parent, string name, PropertyKind kind, bool readOnly)
         {
-            string title = name.Replace('_', ' ');
-            if (title.Length > 0) title = char.ToUpperInvariant(title[0]) + title.Substring(1);
-            ulong row = UI.InspectorRow(parent, title, (uint)kind, readOnly);
+            ulong row = UI.InspectorRow(parent, PropertyTitle(name), (uint)kind, readOnly);
             if (row == 0) return;
 
             // 第一个子节点为属性名，后续节点与值的各分量一一对应。
@@ -677,14 +638,16 @@ namespace Hezhou
             }
 
             PropertyKind kind = descriptor.Widget == "slider" ? PropertyKind.Slider : PropertyKind.Float;
-            ulong row = UI.InspectorRow(parentId, displayName, (uint)kind, false);
+            InspectorHeading(parentId, displayName);
+            ulong row = UI.InspectorRow(parentId, "当前值", (uint)kind, false);
             ulong mainWidgetId = UI.WidgetGetChildId(row, 1);
             info.MainWidgetId = mainWidgetId;
+            info.ValueLabelId = UI.WidgetGetChildId(row, 0);
             if (kind == PropertyKind.Slider)
             {
                 UI.SliderSetRange(mainWidgetId, effectiveMin, effectiveMax);
                 UI.SliderSetStep(mainWidgetId, effectiveStep);
-                UI.SliderSetValue(mainWidgetId, currentRuntimeValue);
+                SetScriptSliderValue(info, currentRuntimeValue);
                 UI.SliderSetOnChange(mainWidgetId, _scriptSlider);
             }
             else
@@ -693,10 +656,10 @@ namespace Hezhou
                 UI.InputFieldSetOnChange(mainWidgetId, _scriptInput);
             }
 
-            info.MinInputId = BuildScriptConfigField(parentId, mainWidgetId, "Min", effectiveMin);
-            info.MaxInputId = BuildScriptConfigField(parentId, mainWidgetId, "Max", effectiveMax);
-            info.StepInputId = BuildScriptConfigField(parentId, mainWidgetId, "Step", effectiveStep);
-            info.InitialInputId = BuildScriptConfigField(parentId, mainWidgetId, "Init", effectiveInitial);
+            info.MinInputId = BuildScriptConfigField(parentId, mainWidgetId, "最小值", effectiveMin);
+            info.MaxInputId = BuildScriptConfigField(parentId, mainWidgetId, "最大值", effectiveMax);
+            info.StepInputId = BuildScriptConfigField(parentId, mainWidgetId, "步长", effectiveStep);
+            info.InitialInputId = BuildScriptConfigField(parentId, mainWidgetId, "初始值", effectiveInitial);
             info.CurrentMin = effectiveMin;
             info.CurrentMax = effectiveMax;
             info.CurrentStep = effectiveStep;
@@ -709,20 +672,18 @@ namespace Hezhou
         // === Build Motion tab: script dropdown + 绑定 button + binding list ===
         private static void BuildMotionTab(ulong motionTabContentId)
         {
-            // Script selection section
-            UI.CreateLabel(motionTabContentId, RIGHT_PANEL_WIDTH - 40f, 20f, "脚本绑定:");
-            
-            ulong scriptHStack = UI.CreateHStack(motionTabContentId, 5f);
-            _scriptDropdownId = UI.CreateDropdown(scriptHStack, 220f, 25f);
+            InspectorHeading(motionTabContentId, "绑定脚本");
+            ulong scriptHStack = InspectorActions(motionTabContentId);
+            _scriptDropdownId = UI.CreateDropdown(scriptHStack, 0, 0);
             string[] scriptOptions = _availableScripts.Count > 0 ? _availableScripts.ToArray() : new string[] { "无可用脚本" };
             UI.DropdownSetOptions(_scriptDropdownId, scriptOptions);
             UI.DropdownSetOnSelect(_scriptDropdownId, _scriptDropdownSelectCallback);
             
-            _bindScriptBtnId = UI.CreateButton(scriptHStack, 50f, 25f, "绑定");
+            _bindScriptBtnId = UI.CreateButton(scriptHStack, 0, 0, "绑定");
             UI.SetOnClick(_bindScriptBtnId, _bindScriptClickCallback);
             
             // Script bindings list container
-            _scriptsListContainerId = UI.CreateVStack(motionTabContentId, 5f);
+            _scriptsListContainerId = UI.CreateVStack(motionTabContentId, 8f);
         }
 
         // === Resize Handling ===
@@ -741,6 +702,39 @@ namespace Hezhou
             _audioItem = _statusItems.AddItem("音频: -", true);
             _errorItem = _statusItems.AddItem("错误: 0", true);
             LayoutStatusBar();
+        }
+
+        private static ulong _consoleButtonId;
+
+        // 工具栏两端从各自的边缘布局，优先保留运行控制和编辑器入口。
+        private static void LayoutToolbar()
+        {
+            if (_toggleEditorBtn == null || _audioTestButtonId == 0) return;
+            bool playing = _gameScene != null && _gameScene.GetGameState() != GameState.Editing;
+            bool compact = _screenWidth < 1150f;
+            float menu = compact ? 46f : 80f;
+            float run = compact ? 62f : 100f;
+            foreach (ulong label in _menuBarLabelIds) UI.SetWidgetLayout(label, 0, 0, menu, 30f);
+            UI.SetWidgetLayout(_runButtonId, 0, 0, run, 30f);
+            float left = 40f + (menu + 10f) * 3f + run + 10f;
+            UI.SetWidgetVisible(_pauseButtonId, playing);
+            if (playing)
+            {
+                UI.SetWidgetLayout(_pauseButtonId, left, 5f, 62f, 30f);
+                left += 72f;
+            }
+            float x = _screenWidth - 12f;
+            ulong[] items = { _toggleEditorBtn.Id, _consoleButtonId, _redoButtonId, _undoButtonId,
+                              _themeButtonId, _qualityButtonId, _audioTestButtonId };
+            float[] widths = compact ? new float[] { 72, 68, 54, 54, 54, 116, 80 }
+                                     : new float[] { 100, 80, 80, 80, 90, 120, 90 };
+            for (int i = 0; i < items.Length; ++i)
+            {
+                x -= widths[i];
+                UI.SetWidgetVisible(items[i], x >= left);
+                if (x >= left) UI.SetWidgetLayout(items[i], x, 5f, widths[i], 30f);
+                x -= compact ? 6f : 10f;
+            }
         }
 
         private static void LayoutStatusBar()
@@ -778,9 +772,8 @@ namespace Hezhou
             // Toolbar and status bar: fixed position panels
             if (_toolbar != null)
                 UI.SetWidgetLayout(_toolbar.Id, 0, toolbarY, _screenWidth, TOOLBAR_HEIGHT);
-            if (_toggleEditorBtn != null)
-                UI.SetWidgetLayout(_toggleEditorBtn.Id, _screenWidth - 100f, 5f, 80f, 30f);
-            
+            LayoutToolbar();
+
             // Outer SplitView: fills the main area between toolbar and status bar
             if (_outerSplitViewId != 0)
                 UI.SetWidgetLayout(_outerSplitViewId, 0, mainY, _screenWidth, mainHeight);
@@ -793,8 +786,9 @@ namespace Hezhou
             
             LayoutStatusBar();
             UpdateRightMaxButtonPosition();
-            // Update preview window extent after layout pass
-            UpdatePreviewExtent();
+            UpdateProjectHeader();
+            LayoutViewportTools();
+
             
             // Script editor overlay (if visible)
             if (_scriptEditorPanel != null && _scriptEditorVisible)
@@ -815,27 +809,6 @@ namespace Hezhou
                 {
                     UI.SetWidgetLayout(_scriptEditorLabel.Id, 120f, 10f, 300f, 25f);
                 }
-            }
-        }
-
-        // === Update preview window extent based on actual preview panel layout ===
-        private static void UpdatePreviewExtent()
-        {
-            if (_previewWindowId == 0 || _previewPanel == null || _scriptEditorVisible) return;
-            
-            float[] previewLayout = UI.WidgetGetLayout(_previewPanel.Id);
-            if (previewLayout != null && previewLayout.Length >= 4)
-            {
-                float previewWidth = previewLayout[2] - 20f;
-                float previewHeight = previewLayout[3] - 50f;
-                if (previewWidth < 50f) previewWidth = 50f;
-                if (previewHeight < 50f) previewHeight = 50f;
-                
-                UI.SetWidgetLayout(_previewWindowId, 10f, 40f, previewWidth, previewHeight);
-                // Scale logical dimensions by content_scale to match physical pixel FBO size
-                uint physWidth = (uint)(previewWidth * UI.GetContentScale());
-                uint physHeight = (uint)(previewHeight * UI.GetContentScale());
-                UI.SetGamePreviewExtent(physWidth, physHeight);
             }
         }
 
@@ -865,8 +838,7 @@ namespace Hezhou
                 UpdatePropertiesPanel(_selectedEntityId);
             }
             
-            // Restore preview extent after main layout is visible again
-            UpdatePreviewExtent();
+
         }
         
         private static void HideMainLayout()
@@ -922,46 +894,71 @@ namespace Hezhou
 
         // === Project Structure Tree UI Creation ===
 
+        private static ulong ProjectTool(string text)
+        {
+            ulong button = UI.CreateButton(_projectPanel.Id, 50f, 26f, text);
+            UI.SetOnClick(button, ProjectToolClick);
+            UI.ThemeSetBackground(button, ThemeRole.ButtonSecondaryBg);
+            UI.ThemeSetText(button, ThemeRole.TextPrimary);
+            return button;
+        }
+
+        // 调整分栏或窗口大小时只移动工具，搜索框和树的宽度由面板直接分配。
+        private static void UpdateProjectHeader()
+        {
+            if (_projectAction == 0 || _project.Collapsed) return;
+            float width = _screenWidth * UI.SplitViewGetSplitRatio(_outerSplitViewId)
+                * UI.SplitViewGetSplitRatio(_innerHorizontalSplitViewId);
+            bool shortcuts = width >= 250f;
+            bool fullTitle = shortcuts ? width >= 288f : width >= 176f;
+            UI.SetText(_projectTitle, fullTitle ? "项目层级" : "项目");
+            UI.SetWidgetVisible(_projectTitle, width >= 84f);
+            UI.SetWidgetVisible(_projectModels, shortcuts);
+            UI.SetWidgetVisible(_projectScene, shortcuts);
+            UI.SetWidgetVisible(_projectAction, width >= 136f);
+            float x = Math.Max(0f, width - 66f);
+            if (shortcuts)
+            {
+                UI.SetWidgetLayout(_projectModels, x - 112f, 7f, 50f, 26f);
+                UI.SetWidgetLayout(_projectScene, x - 56f, 7f, 50f, 26f);
+            }
+            UI.SetWidgetLayout(_projectAction, x, 7f, 50f, 26f);
+            UI.InputFieldSetPlaceholder(_projectSearchInputId, width < 150f ? "搜索" : "搜索实体或脚本");
+        }
+
         private static void CreateProjectStructureTree()
         {
-            float mainHeight = _screenHeight - TOOLBAR_HEIGHT - STATUS_BAR_HEIGHT;
-            float estimatedProjectHeight = mainHeight * 0.7f * 0.67f - 50f;
-            if (estimatedProjectHeight < 100f) estimatedProjectHeight = 100f;
-            
-            _projectSearchInputId = UI.CreateInputField(_projectPanel.Id, 240f, 26f);
-            UI.SetWidgetLayout(_projectSearchInputId, 10f, 8f, 240f, 26f);
-            UI.InputFieldSetPlaceholder(_projectSearchInputId, "搜索实体或脚本...");
+            ulong panel = _projectPanel.Id;
+            ulong icon = UI.CreateIcon(panel, 10f, 11f, 18f, 18f, IconId.List);
+            UI.ThemeSetIconColor(icon, ThemeRole.Accent);
+            _projectTitle = UI.CreateLabel(panel, 34f, 8f, 72f, 24f, "项目层级");
+            _projectModels = ProjectTool("资产");
+            _projectScene = ProjectTool("场景");
+            _projectAction = ProjectTool("收起");
+
+            _projectSearchInputId = UI.CreateInputField(panel, 1f, 28f);
+            UI.SetWidgetLayout(_projectSearchInputId, 10f, 40f, 1f, 28f);
+            UI.SetCrossAxisFill(_projectSearchInputId, true);
             UI.InputFieldSetOnChange(_projectSearchInputId, _projectSearchChangeCallback);
+            UpdateProjectHeader();
+            LayoutViewportTools();
 
-            _projectTreeViewId = UI.CreateTreeView(_projectPanel.Id, 10, 40, 340f, estimatedProjectHeight);
-            
-            _assetsNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "📦 Assets", 0, true);
-            _scenesNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "🎬 Scenes", 0, true);
-            _entitiesNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "🧩 Entities", 0, true);
-            _scriptsNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "📜 Scripts", 0, true);
-
+            _projectTreeViewId = UI.CreateTreeView(panel, 8f, 76f, 1f, 1f);
+            _entitiesNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "场景实体", 0, true);
+            _scriptsNodeId = UI.TreeViewAddNode(_projectTreeViewId, 0, "项目脚本", 0, true);
+            UI.TreeNodeSetIcon(_entitiesNodeId, IconId.Folder);
+            UI.TreeNodeSetIcon(_scriptsNodeId, IconId.Console);
             UI.TreeViewSetOnSelect(_projectTreeViewId, _treeNodeSelectCallback);
             UI.TreeViewSetOnToggle(_projectTreeViewId, _treeNodeToggleCallback);
-            if (_expandedNodeNames.Contains("Assets")) UI.TreeViewExpandNode(_projectTreeViewId, _assetsNodeId);
-            if (_expandedNodeNames.Contains("Scenes")) UI.TreeViewExpandNode(_projectTreeViewId, _scenesNodeId);
+            _projectNoResults = UI.CreateLabel(panel, 12f, 84f, 1f, 24f, "没有匹配项");
+            UI.ThemeSetText(_projectNoResults, ThemeRole.TextSecondary);
+            UI.SetCrossAxisFill(_projectNoResults, true);
+            UI.SetWidgetVisible(_projectNoResults, false);
 
             _projectScriptNodes.Clear();
             _entityNodeMap.Clear();
             if (!string.IsNullOrEmpty(_projectSearchQuery))
                 UI.InputFieldSetText(_projectSearchInputId, _projectSearchQuery);
-        }
-
-        // === Asset Grid View UI Creation ===
-
-        private static void CreateAssetGridView()
-        {
-            // Legacy method - now assets are in TabWidget
-            // This method is kept for backward compatibility but creates in the model tab
-            if (_assetModelGridViewId != 0) return;
-            
-            _assetModelGridViewId = UI.CreateGridView(_assetPanel.Id, 10, 40, 200f, 150f, 64);
-            RefreshAssetGridView();
-            UI.GridViewSetOnClick(_assetModelGridViewId, _gridViewClickCallback);
         }
 
         // === Toolbar Menus UI Creation ===
@@ -1024,11 +1021,13 @@ namespace Hezhou
             float treeHeight = _scriptEditorVisible ? mainHeight - 40f : mainHeight - 50f;
             _directoryTreeViewId = UI.CreateTreeView(parentPanelId, 10, 10, 200f, treeHeight);
             
-            _directoryRootNodeId = UI.TreeViewAddNode(_directoryTreeViewId, 0, "📁 " + _currentDirectory, 0, true);
+            _directoryRootNodeId = UI.TreeViewAddNode(_directoryTreeViewId, 0, _currentDirectory, 0, true);
+            UI.TreeNodeSetIcon(_directoryRootNodeId, IconId.Folder);
             
             if (_currentDirectory != "scripts" && Directory.GetParent(_currentDirectory) != null)
             {
-                _directoryBackNodeId = UI.TreeViewAddNode(_directoryTreeViewId, _directoryRootNodeId, "⬆️ 返回上级", 0, false);
+                _directoryBackNodeId = UI.TreeViewAddNode(_directoryTreeViewId, _directoryRootNodeId, "返回上级", 0, false);
+                UI.TreeNodeSetIcon(_directoryBackNodeId, IconId.Undo);
                 _dirItemPaths[_directoryBackNodeId] = Directory.GetParent(_currentDirectory).FullName;
             }
             
@@ -1057,7 +1056,8 @@ namespace Hezhou
                 foreach (string dir in dirs)
                 {
                     string name = Path.GetFileName(dir);
-                    ulong nodeId = UI.TreeViewAddNode(treeViewId, parentNodeId, "📁 " + name, 0, true);
+                    ulong nodeId = UI.TreeViewAddNode(treeViewId, parentNodeId, name, 0, true);
+                    UI.TreeNodeSetIcon(nodeId, IconId.Folder);
                     _dirItemPaths[nodeId] = dir;
                     
                     AddDirectoryItems(treeViewId, nodeId, dir);
@@ -1069,7 +1069,8 @@ namespace Hezhou
                     if (file.EndsWith(".cs") || file.EndsWith(".txt") || file.EndsWith(".json"))
                     {
                         string name = Path.GetFileName(file);
-                        ulong nodeId = UI.TreeViewAddNode(treeViewId, parentNodeId, "📄 " + name, 0, false);
+                        ulong nodeId = UI.TreeViewAddNode(treeViewId, parentNodeId, name, 0, false);
+                        UI.TreeNodeSetIcon(nodeId, IconId.File);
                         _fileItemPaths[nodeId] = file;
                     }
                 }

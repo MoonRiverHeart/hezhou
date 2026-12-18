@@ -130,7 +130,7 @@ impl Widget for Button {
         let (text_width, text_height) =
             font_atlas.measure_text(0, &self.text, self.text_style.font_size);
 
-        let padding = 15.0;
+        let padding = self.text_style.font_size;
         let width = text_width + padding * 2.0;
         let height = text_height + padding * 2.0;
 
@@ -193,7 +193,11 @@ impl Widget for Button {
         }
         let bounds = Rect::new(0.0, 0.0, width, height);
         canvas.draw_rect(bounds, &style);
-        canvas.draw_text(bounds, &self.text, &self.text_style);
+        if self.text.contains(['\r', '\n']) {
+            canvas.draw_text(bounds, &self.text, &self.text_style);
+        } else {
+            canvas.draw_caption(bounds, &self.text, &self.text_style);
+        }
     }
 
     fn on_event(&mut self, event: &Event) -> EventResult {

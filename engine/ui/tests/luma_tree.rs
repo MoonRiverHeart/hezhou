@@ -1,7 +1,7 @@
 use hezhou_ui::{
-    ffi::tree::*, get_font_atlas, thunk, Event, EventData, EventDispatcher, EventType, Layout,
-    MouseButton, MouseData, Panel, Point, TouchData, TreeNode, TreeView, WheelData, Widget,
-    WidgetId, WidgetTree,
+    Event, EventData, EventDispatcher, EventType, Layout, MouseButton, MouseData, Panel, Point,
+    TouchData, TreeNode, TreeView, WheelData, Widget, WidgetId, WidgetTree, ffi::tree::*,
+    get_font_atlas, thunk,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -138,10 +138,11 @@ fn viewport_scrolling_picking_and_deferred_script_callbacks_agree() {
     );
     assert_eq!(ui_tree_view_hit_test(handle.cast(), view, 186., 42.), 0);
     assert_eq!(ui_tree_view_hit_test(handle.cast(), root, 55., 42.), 0);
-    assert!(tree
-        .lock()
-        .get_absolute_layout(WidgetId::from_raw(root))
-        .is_none());
+    assert!(
+        tree.lock()
+            .get_absolute_layout(WidgetId::from_raw(root))
+            .is_none()
+    );
     {
         let mut widgets = tree.lock();
         let data = widgets.generate_render_data(&get_font_atlas().lock());
@@ -211,4 +212,75 @@ fn rust_host_binds_detached_nodes_and_lays_out_at_physical_scale() {
     let handle = (&raw mut shared).cast();
     assert_eq!(ui_tree_view_hit_test(handle, id.id, 45., 52.), leaf_id.id);
     assert_eq!(ui_tree_view_hit_test(handle, id.id, 30., 52.), 0);
+}
+
+#[test]
+fn panel_search_resizes_and_icons_never_modify_node_text() {
+    use hezhou_ui::{DrawCommand, ICONS, InputField, ffi::ui_widget_set_cross_axis_fill};
+    let mut tree = ui_tree();
+    let handle = &raw mut tree;
+    let panel = tree.lock().root().unwrap();
+    let mut search = InputField::new();
+    let search_id = search.id();
+    search.set_layout(Layout::new(10., 4., 1., 24.));
+    tree.lock().add_widget(Box::new(search), panel);
+    ui_widget_set_cross_axis_fill(handle, search_id.id, 1);
+    let view = ui_create_tree_view(handle, 0, 8., 32., 1., 1.);
+    let node_id = ui_tree_view_add_node(handle, view, 0, c"Cube".as_ptr(), 31, false);
+    let cube = ICONS.iter().position(|i| i.name == "cube").unwrap() as u32;
+    for (width, icon, show_icon) in [
+        (192., cube, true),
+        (72., cube, false),
+        (285., u32::MAX, false),
+        (285., cube, true),
+    ] {
+        unsafe {
+            ui_tree_node_set_icon(handle.cast(), node_id, icon);
+        }
+        let mut widgets = tree.lock();
+        widgets
+            .get_widget_mut(panel)
+            .unwrap()
+            .set_layout(Layout::new(0., 0., width, 80.));
+        let atlas = get_font_atlas().lock();
+        widgets.perform_layout(&atlas);
+        let search = widgets.get_widget(search_id).unwrap().layout();
+        assert_eq!(
+            (search.x, search.width, search.height),
+            (10., width - 20., 24.)
+        );
+        assert_eq!(node(&widgets, node_id).get_text(), "Cube");
+        let data = widgets.generate_render_data(&atlas);
+        let row = data.iter().find(|r| r.widget_id == node_id).unwrap();
+        assert_eq!(row.bounds.width, width - 8.);
+        assert_eq!(
+            row.draw_commands
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCommand::Line { .. })),
+            show_icon
+        );
+    }
+}
+
+#[test]
+fn tab_shortcuts_target_content_after_reordering() {
+    use hezhou_ui::ffi::tab::*;
+    let mut tree = ui_tree();
+    let handle = &raw mut tree;
+    let tabs = ui_create_tab_widget(handle, 0, 0., 0., 190., 80.);
+    let files = ui_create_tree_view(handle, tabs, 0., 0., 1., 1.);
+    let scene = ui_create_tree_view(handle, tabs, 0., 0., 1., 1.);
+    ui_tab_widget_add_tab(handle, tabs, c"文件".as_ptr(), files, false);
+    ui_tab_widget_add_tab(handle, tabs, c"场景".as_ptr(), scene, false);
+    ui_tab_widget_set_reorderable(handle, tabs, true);
+    let select = |content| unsafe { ui_tab_widget_select_content(handle.cast(), tabs, content) };
+    assert!(select(scene));
+    assert_eq!(ui_tab_widget_get_active(handle, tabs), 1);
+    ui_tab_widget_move_tab(handle, tabs, 1, 0);
+    assert!(select(files));
+    assert!(!select(tabs));
+    assert!(!select(0));
+    assert_eq!(ui_tab_widget_get_active(handle, tabs), 1);
+    assert!(select(scene));
+    assert_eq!(ui_tab_widget_get_active(handle, tabs), 0);
 }

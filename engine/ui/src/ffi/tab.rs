@@ -101,6 +101,32 @@ pub extern "C" fn ui_tab_widget_set_active(
     }
 }
 
+/// 根据内容控件的稳定 ID 激活页签，拖拽重排后仍定位到同一页。
+///
+/// # Safety
+/// handle 是有效的控件树句柄或空指针。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ui_tab_widget_select_content(
+    handle: *mut std::ffi::c_void,
+    tab: u64,
+    content: u64,
+) -> bool {
+    let Some(tree) = (unsafe { (handle as WidgetTreeHandle).as_ref() }) else {
+        return false;
+    };
+    let mut tree = tree.lock();
+    let Some(tabs) = tree.get_widget_mut(WidgetId::from_raw(tab))
+        .and_then(|w| w.as_any_mut().downcast_mut::<crate::widgets::TabWidget>())
+    else {
+        return false;
+    };
+    let Some(index) = tabs.children().iter().position(|id| id.id == content) else {
+        return false;
+    };
+    tabs.set_active(index);
+    true
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ui_tab_widget_get_active(
     handle: WidgetTreeHandle,

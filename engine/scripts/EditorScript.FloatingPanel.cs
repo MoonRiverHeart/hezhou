@@ -5,6 +5,13 @@ namespace Hezhou
     public static partial class EditorScript
     {
         private static ulong _floatingPanelId;
+        private static readonly UI.DialogResultCallbackDelegate _floatingClose = OnFloatingClose;
+
+        private static void OnFloatingClose(ulong dialogId, int result)
+        {
+            if (_floatingPanelId == dialogId) HideFloatingAssetPanel();
+        }
+
         private static bool _floatingDragging;
         private static float _floatingDragStartX;
         private static float _floatingDragStartY;
@@ -26,16 +33,10 @@ namespace Hezhou
             _floatingPanelId = UI.CreateDialog(root, "浮动资产面板", 560f, 360f);
 
             ulong content = UI.CreateVStack(_floatingPanelId, 8f);
-            UI.CreateLabel(content, 500f, 24f, "资产（浮动窗口）:");
-            ulong grid = UI.CreateGridView(content, 0f, 0f, 520f, 220f, 64);
-            string[] names = new string[] { "Cube", "Sphere", "Plane", "Cylinder", "CornellBox" };
-            ulong[] values = new ulong[] { 1, 2, 3, 4, 8 };
-            for (int i = 0; i < names.Length; i++)
-            {
-                int index = (int)UI.GridViewAddItem(grid, names[i], values[i]);
-                UI.GridViewSetItemThumbnail(grid, index, "icon:" + (int)(i == 0 ? IconId.Cube : i == 1 ? IconId.Sun : i == 2 ? IconId.Plane : i == 3 ? IconId.Cylinder : IconId.Grid));
-            }
-
+            var browser = new AssetBrowser(content, AssetType.EntityTemplate, "模型", "点击模型添加到场景");
+            _browsers[FloatingAssetSlot] = browser;
+            UI.SetWidgetLayout(browser.Page, 0f, 0f, 520f, 230f);
+            UI.DialogSetOnResult(_floatingPanelId, _floatingClose);
             UI.DialogSetContent(_floatingPanelId, content);
             UI.DialogAddButton(_floatingPanelId, "关闭", 0);
             UI.DialogShow(_floatingPanelId);
@@ -45,6 +46,7 @@ namespace Hezhou
         {
             if (_floatingPanelId == 0) return;
             EndFloatingDrag();
+            _browsers[FloatingAssetSlot] = null;
             UI.RemoveWidget(_floatingPanelId);
             _floatingPanelId = 0;
         }

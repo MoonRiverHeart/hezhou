@@ -1,7 +1,7 @@
 //! Shader 契约测试 — 校验 GLSL 布局与 Rust 结构体/常量严格一致
 //!
 //! 覆盖:
-//! - `shaders/pbr.vert` 的 push constant（PbrPushConstant, 96B）与 UBO（PbrFrameUbo, 480B）
+//! - `shaders/pbr.vert` 的 push constant（PbrPushConstant, 112B）与 UBO（PbrFrameUbo, 480B）
 //! - `shaders/shadow_depth.vert` 的 push constant（ShadowPushConstant, 128B）
 //! - `shaders/post_tonemap.frag` / `shaders/bloom_prefilter.frag` 的 push constant（16B）
 //! - 契约常量（MAX_CASCADES / PBR_PI / DIELECTRIC_F0 / MIN_ROUGHNESS / TONEMAP_*）
@@ -156,18 +156,21 @@ fn parse_define_f32(source: &str, name: &str) -> f32 {
 
 #[test]
 fn pbr_push_constant_matches_shader() {
-    let fields = parse_block(PBR_VERT_SRC, "PbrPushConstants");
-    assert_field_names(&fields, &["model", "base_color", "material_params"]);
-    assert_offsets(
-        &fields,
-        &[
-            ("model", offset_of!(PbrPushConstant, model)),
-            ("base_color", offset_of!(PbrPushConstant, base_color)),
-            ("material_params", offset_of!(PbrPushConstant, material_params)),
-        ],
-    );
-    assert_eq!(parsed_size(&fields), size_of::<PbrPushConstant>());
-    assert_eq!(size_of::<PbrPushConstant>(), 96);
+    for source in [PBR_VERT_SRC, PBR_FRAG_SRC] {
+        let fields = parse_block(source, "PbrPushConstants");
+        assert_field_names(&fields, &["model", "base_color", "material_params", "emissive"]);
+        assert_offsets(
+            &fields,
+            &[
+                ("model", offset_of!(PbrPushConstant, model)),
+                ("base_color", offset_of!(PbrPushConstant, base_color)),
+                ("material_params", offset_of!(PbrPushConstant, material_params)),
+                ("emissive", offset_of!(PbrPushConstant, emissive)),
+            ],
+        );
+        assert_eq!(parsed_size(&fields), size_of::<PbrPushConstant>());
+    }
+    assert_eq!(size_of::<PbrPushConstant>(), 112);
 }
 
 #[test]

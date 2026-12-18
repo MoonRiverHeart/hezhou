@@ -280,6 +280,50 @@ pub extern "C" fn scene_update_editor(scene: *mut std::ffi::c_void, dt: f32) {
     }
 }
 
+/// 按渲染所用几何计算世界空间范围。仅接受本线程仍持有的场景。
+///
+/// # Safety
+/// 非空 out 必须可连续写入六个 f32，顺序为 min.xyz、max.xyz。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scene_world_bounds_editor(
+    scene: *mut c_void,
+    entity_id: u64,
+    out: *mut f32,
+) -> bool {
+    if scene.is_null() || out.is_null() {
+        return false;
+    }
+    let bounds = SCENES.with_borrow(|scenes| {
+        scenes
+            .iter()
+            .find(|item| std::ptr::eq(item.as_ref(), scene.cast::<Scene>()))?
+            .world_bounds(hezhou_core::Entity::new(entity_id))
+    });
+    let Some(bounds) = bounds else {
+        return false;
+    };
+    let (min, max) = (bounds.min, bounds.max);
+    let values = [min.x, min.y, min.z, max.x, max.y, max.z];
+    unsafe { out.cast::<[f32; 6]>().write(values) };
+    true
+}
+
+#[test]
+fn world_bounds_follow_transform_and_reject_stale_scene_handles() {
+    let scene = scene_create_editor();
+    let cube = scene_create_cube_editor(scene);
+    scene_set_entity_position_editor(scene, cube, 2., 3., -4.);
+    let mut values = [0.; 6];
+    assert!(unsafe { scene_world_bounds_editor(scene, cube, values.as_mut_ptr()) });
+    for (axis, center) in [2., 3., -4.].iter().enumerate() {
+        assert!(values[axis] < *center && values[axis + 3] > *center);
+        assert!(((values[axis] + values[axis + 3]) * 0.5 - center).abs() < 1e-5);
+    }
+    assert!(!unsafe { scene_world_bounds_editor(scene, cube, std::ptr::null_mut()) });
+    scene_destroy_editor(scene);
+    assert!(!unsafe { scene_world_bounds_editor(scene, cube, values.as_mut_ptr()) });
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn scene_get_entity_position_editor(scene: *mut std::ffi::c_void, entity_id: u64,
                                                     out_x: *mut f32, out_y: *mut f32, out_z: *mut f32) {

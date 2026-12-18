@@ -255,6 +255,7 @@ pub extern "C" fn ui_grid_view_set_item_thumbnail(
         } else {
             Some(CStr::from_ptr(thumbnail).to_string_lossy().into_owned())
         };
+        let value = value.map(crate::widgets::grid_view::thumbnail::prepare);
         let arc = &*(handle as *const Arc<Mutex<WidgetTree>>);
         let mut tree = arc.lock();
         let id = WidgetId::from_raw(grid_id);
@@ -267,4 +268,52 @@ pub extern "C" fn ui_grid_view_set_item_thumbnail(
             }
         }
     }
+}
+
+/// 设置逻辑像素大小。由控件统一应用当前 DPI。
+///
+/// # Safety
+/// handle 必须为空或指向有效的控件树。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ui_grid_view_set_cell_size(
+    handle: *mut std::ffi::c_void,
+    grid_id: u64,
+    size: f32,
+) -> bool {
+    let Some(tree) = (unsafe { (handle as WidgetTreeHandle).as_ref() }) else {
+        return false;
+    };
+    tree.lock()
+        .get_widget_mut(WidgetId::from_raw(grid_id))
+        .and_then(|widget| widget.as_any_mut().downcast_mut::<GridView>())
+        .is_some_and(|grid| grid.set_cell_size(size))
+}
+
+/// 用窗口物理坐标查询可见格子，隐藏页、遮挡、间隙或无效句柄均返回 -1。
+///
+/// # Safety
+/// handle 必须为空或指向有效的控件树。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ui_grid_view_hit_test(
+    handle: *mut std::ffi::c_void,
+    grid_id: u64,
+    x: f32,
+    y: f32,
+) -> i32 {
+    let Some(tree) = (unsafe { (handle as WidgetTreeHandle).as_ref() }) else {
+        return -1;
+    };
+    let tree = tree.lock();
+    let id = WidgetId::from_raw(grid_id);
+    if tree.hit_test(Point::new(x, y)) != Some(id) {
+        return -1;
+    }
+    let Some(bounds) = tree.get_absolute_layout(id) else {
+        return -1;
+    };
+    tree.get_widget(id)
+        .and_then(|widget| widget.as_any().downcast_ref::<GridView>())
+        .and_then(|grid| grid.get_item_at_position(x - bounds.x, y - bounds.y))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1)
 }

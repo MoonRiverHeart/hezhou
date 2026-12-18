@@ -24,6 +24,9 @@ pub struct WidgetTree {
     pub nodes: HashMap<WidgetId, WidgetNode>,
     pub parent_map: HashMap<WidgetId, WidgetId>,
     pub children_map: HashMap<WidgetId, Vec<WidgetId>>,
+    // 按创建顺序登记跨控件处理的窗口，鼠标移动和预览分配不再扫描整个项目树。
+    previews: Vec<WidgetId>,
+    popups: Vec<WidgetId>,
 }
 
 struct WidgetNode {
@@ -50,6 +53,8 @@ impl WidgetTree {
             nodes: HashMap::new(),
             parent_map: HashMap::new(),
             children_map: HashMap::new(),
+            previews: Vec::new(),
+            popups: Vec::new(),
         }
     }
     
@@ -61,6 +66,8 @@ impl WidgetTree {
             }
             self.children_map.insert(root_id, Vec::new());
         } else {
+            self.previews.clear();
+            self.popups.clear();
             self.nodes.clear();
             self.parent_map.clear();
             self.children_map.clear();
@@ -86,19 +93,29 @@ impl WidgetTree {
         }
     }
 
-    pub fn set_root(&mut self, widget: Box<dyn Widget>) {
+    fn insert_node(&mut self, widget: Box<dyn Widget>, layer: RenderLayer) {
         let id = widget.id();
-        self.root = Some(id);
-        self.nodes.insert(
-            id,
-            WidgetNode {
-                widget,
-                flags: crate::widget::WidgetFlags::default(),
-                render_data: None,
-                layer: RenderLayer::default(),
-            },
-        );
+        if self.nodes.contains_key(&id) {
+            self.previews.retain(|&key| key != id);
+            self.popups.retain(|&key| key != id);
+        }
+        match widget.widget_type() {
+            "PreviewWindow" => self.previews.push(id),
+            "PopupMenu" | "Dropdown" => self.popups.push(id),
+            _ => {}
+        }
+        self.nodes.insert(id, WidgetNode {
+            widget,
+            flags: crate::widget::WidgetFlags::default(),
+            render_data: None,
+            layer,
+        });
         self.children_map.insert(id, Vec::new());
+    }
+
+    pub fn set_root(&mut self, widget: Box<dyn Widget>) {
+        self.root = Some(widget.id());
+        self.insert_node(widget, RenderLayer::default());
     }
 
     pub fn add_widget(&mut self, mut widget: Box<dyn Widget>, parent: WidgetId) {
@@ -120,18 +137,8 @@ impl WidgetTree {
         let widget_type = widget.widget_type();
         let parent_type = self.nodes.get(&parent).map(|n| n.widget.widget_type()).unwrap_or("?");
 
-        self.nodes.insert(
-            id,
-            WidgetNode {
-                widget,
-                flags: crate::widget::WidgetFlags::default(),
-                render_data: None,
-                layer: parent_layer,
-            },
-        );
-
+        self.insert_node(widget, parent_layer);
         self.parent_map.insert(id, parent);
-        self.children_map.insert(id, Vec::new());
 
         if let Some(children) = self.children_map.get_mut(&parent) {
             children.push(id);
@@ -194,7 +201,16 @@ impl WidgetTree {
             }
         }
 
-        self.nodes.remove(&id);
+        if let Some(node) = self.nodes.remove(&id) {
+            match node.widget.widget_type() {
+                "PreviewWindow" => self.previews.retain(|&key| key != id),
+                "PopupMenu" | "Dropdown" => self.popups.retain(|&key| key != id),
+                "InputField" | "TextEdit" if crate::thunk::is_input_field_focused(id.id) => {
+                    crate::thunk::ui_clear_focused_input_field();
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn get_widget(&self, id: WidgetId) -> Option<&dyn Widget> {
@@ -257,24 +273,38 @@ impl WidgetTree {
         true
     }
 
+    pub(crate) fn dismiss_others(&mut self, target: WidgetId) {
+        use crate::widgets::{Dropdown, PopupMenu, PreviewWindow};
+        for &id in self.popups.iter().chain(&self.previews) {
+            if id == target { continue; }
+            let Some(node) = self.nodes.get_mut(&id) else { continue };
+            let widget = node.widget.as_any_mut();
+            if let Some(menu) = widget.downcast_mut::<PopupMenu>() {
+                if menu.is_visible() {
+                    menu.hide();
+                    crate::thunk::queue_callback(crate::thunk::PendingCallback::PopupMenuClose { widget_id: id.id });
+                }
+            } else if let Some(dropdown) = widget.downcast_mut::<Dropdown>() {
+                if dropdown.is_open() { dropdown.close(); }
+            } else if let Some(preview) = widget.downcast_mut::<PreviewWindow>() {
+                if preview.is_selected() { preview.set_selected(false); }
+            }
+        }
+    }
+
     pub fn hit_test(&self, point: Point) -> Option<WidgetId> {
-        // 优先检查open Dropdown — popup区域可能超出ScrollView/TreeView的ClipRect范围
-        // 常规hit_test从root递归，受每个parent的bounds限制，无法路由到超出parent bounds的popup
-        for node in self.nodes.values() {
-            if node.widget.as_ref().widget_type() == "Dropdown" {
-                if let Some(dropdown) = node.widget.as_ref().as_any().downcast_ref::<crate::widgets::Dropdown>() {
-                    if dropdown.is_open() && self.on_active_page(node.widget.id()) {
-                        let Some(layout) = self.get_absolute_layout(node.widget.id()) else { continue };
-                        let popup_height = dropdown.options_count() as f32 * layout.height;
-                        let popup_bounds = Rect::new(layout.x, layout.y, layout.width, layout.height + popup_height);
-                        if popup_bounds.contains(&point) {
-                            return Some(node.widget.as_ref().id());
-                        }
-                    }
+        // 展开的下拉框可越出父级裁剪区，优先检查后创建的浮层。
+        for &id in self.popups.iter().rev() {
+            let Some(dropdown) = self.get_widget(id)
+                .and_then(|w| w.as_any().downcast_ref::<crate::widgets::Dropdown>()) else { continue };
+            if dropdown.is_open() && self.on_active_page(id) {
+                let Some(layout) = self.get_absolute_layout(id) else { continue };
+                let height = (1 + dropdown.options_count()) as f32 * layout.height;
+                if Rect::new(layout.x, layout.y, layout.width, height).contains(&point) {
+                    return Some(id);
                 }
             }
         }
-        // 没有open Dropdown命中，走常规递归hit_test
         self.hit_test_recursive(self.root?, point, 0.0, 0.0)
     }
     
@@ -338,6 +368,11 @@ impl WidgetTree {
                 Rect::new(abs_x, abs_y, layout.width, layout.height)
             };
             if abs_bounds.contains(&point) {
+                if node.widget.widget_type() == "PreviewWindow"
+                    && !node.widget.hit_test(Point::new(point.x - abs_x, point.y - abs_y))
+                {
+                    return None;
+                }
                 // 子内容可能超出裁剪区，滚动条槽始终由视口接收事件。
                 let viewport = Self::viewport_width(node.widget.as_ref());
                 if viewport.is_some_and(|width| point.x >= abs_x + width) {
@@ -435,57 +470,67 @@ impl WidgetTree {
         }
     }
 
-    /// Ensure all text from widgets is rasterized in the font atlas cache.
-    /// This must be called BEFORE perform_layout/generate_render_data to guarantee
-    /// all glyphs (including CJK characters and emoji not in the primary font) are available.
-    /// Uses font fallback so characters missing from the primary font (e.g. emoji) are
-    /// rasterized from a fallback font instead of becoming invisible zero-size placeholders.
-    pub fn ensure_text_rasterized(&self, font_atlas: &mut FontAtlas) {
-        let font_index = 0; // Default font index
-        let sizes: [f32; 13] = [48.0, 36.0, 32.0, 28.0, 24.0, 22.0, 20.0, 18.0, 16.0, 15.0, 14.0, 13.0, 12.0];
-        
-        // 兜底：预光栅化常见特殊字符（emoji/方向符号等），确保不在get_text()中的字符也能显示
-        // 项目树emoji: 📦📦 🎬 📜 🧩 📝 🔷 | 目录树emoji: 📁 📄 ⬆️ | 其他UI: … ↑ ↓ ← → ✓ ✗ ★ ● ■ ▶ ◀
-        let common_chars: &[char] = &['…', '↑', '↓', '←', '→', '📁', '📄', '✓', '✗', '★', '●', '■', '▶', '◀', '📦', '🎬', '📜', '🧩', '📝', '🔷', '⬆'];
-        for size in &sizes {
-            let cached_size = font_atlas.get_nearest_cached_font_size(*size) as u32;
-            for c in common_chars {
-                font_atlas.rasterize_char_with_fallback(font_index, *c, cached_size as f32);
-            }
+    /// 预览图像的屏幕范围，单位为物理像素。隐藏页面和已收起的分栏没有预览。
+    pub fn preview_bounds(&self, id: WidgetId) -> Option<crate::layout::Layout> {
+        let preview = self.get_widget(id)?.as_any().downcast_ref::<crate::widgets::PreviewWindow>()?;
+        let view = preview.viewport();
+        if view.extent.contains(&0) || !self.on_active_page(id) {
+            return None;
         }
-        
-        for node in self.nodes.values() {
-            let widget_type = node.widget.as_ref().widget_type();
-            if let Some(text) = node.widget.as_ref().get_text() {
-                // Debug日志已禁用 — 仅在需要诊断字体光栅化问题时启用
-                // if widget_type == "InputField" || widget_type == "FileBrowser" || widget_type == "TabWidget" {
-                //     dfx_info!("FontAtlas", "ensure_text_rasterized: widget_type={} text_len={} text_sample={:.30}", 
-                //         widget_type, text.len(), text);
-                // }
-                for size in &sizes {
-                    let cached_size = font_atlas.get_nearest_cached_font_size(*size) as u32;
-                    for c in text.chars() {
-                        font_atlas.rasterize_char_with_fallback(font_index, c, cached_size as f32);
-                    }
-                }
+        let mut bounds = crate::layout::Layout::new(view.image.x, view.image.y, view.image.w, view.image.h);
+        let mut current = id;
+        loop {
+            let widget = self.get_widget(current)?;
+            let layout = widget.layout();
+            if !widget.flags().visible || widget.state() == WidgetState::Disabled
+                || layout.width <= 0. || layout.height <= 0. {
+                return None;
             }
+            bounds.x += layout.x;
+            bounds.y += layout.y;
+            if self.root == Some(current) {
+                break;
+            }
+            current = self.get_parent(current)?;
         }
+        Some(bounds)
     }
 
-    /// Find the layout extent of any PreviewWindow widget in the tree.
-    /// Returns (width, height) if a PreviewWindow exists, or None.
-    /// Used by the renderer to auto-sync the offscreen FBO size with the PreviewWindow.
+    /// 命中测试包含弹层遮挡和父级裁剪。坐标换算与实际绘制使用同一份 Luma 几何。
+    pub fn preview_pick(&self, id: WidgetId, point: Point) -> Option<[f32; 2]> {
+        let preview = self.get_widget(id)?.as_any().downcast_ref::<crate::widgets::PreviewWindow>()?;
+        if !preview.flags().enabled || self.hit_test(point) != Some(id) {
+            return None;
+        }
+        let bounds = self.preview_bounds(id)?;
+        let mut view = preview.viewport();
+        view.image.x = bounds.x;
+        view.image.y = bounds.y;
+        view.pick([point.x, point.y])
+    }
+
+    pub(crate) fn in_preview_margin(&self, point: Point) -> bool {
+        self.previews.iter().any(|&id| {
+            self.get_absolute_layout(id).is_some_and(|r| r.bounds().contains(&point))
+                && self.preview_bounds(id).is_some_and(|r| {
+                    !luma_ui::Rect::new(r.x, r.y, r.width, r.height).contains([point.x, point.y])
+                })
+        })
+    }
+
+    /// Vulkan 只为可见的场景纹理分配离屏缓冲，取同一帧实际绘制的像素尺寸。
     pub fn find_preview_window_extent(&self) -> Option<(f32, f32)> {
-        for node in self.nodes.values() {
-            if node.widget.widget_type() == "PreviewWindow" {
-                let layout = *node.widget.layout();
-                return Some((layout.width, layout.height));
+        self.previews.iter().filter_map(|&id| {
+            let preview = self.get_widget(id)?.as_any().downcast_ref::<crate::widgets::PreviewWindow>()?;
+            if !preview.uses_scene_texture() {
+                return None;
             }
-        }
-        None
+            let r = self.preview_bounds(id)?;
+            Some((r.width, r.height))
+        }).max_by(|a,b| (a.0 * a.1).total_cmp(&(b.0 * b.1)))
     }
 
-pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
+    pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         if let Some(root_id) = self.root {
             // 两帧自适应Label宽度: 首帧收集所有Wrap模式label的text_width→max_label_width
             // 次帧统一设置wrap_width=max_label_width，然后正常measure_and_layout
@@ -619,7 +664,7 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         // 属性行使用面板的可用宽度，不能先按子控件的固定尺寸测量。
         if let Some(field) = self.get_widget(id)
             .and_then(|w| w.as_any().downcast_ref::<crate::widgets::HStack>())
-            .and_then(|row| row.inspector)
+            .and_then(|row| row.inspector.clone())
         {
             return self.layout_inspector_row(id, field);
         }
@@ -1125,16 +1170,22 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
             }
         };
 
-        // Only propagate if Panel has a known size
-        if panel_layout.width <= 0.0 || panel_layout.height <= 0.0 {
-            return;
-        }
-
         let children = self.get_children(id).to_vec();
         let mut needs_remeasure = false;
 
         for &child_id in &children {
             let child_type = self.nodes.get(&child_id).map(|n| n.widget.widget_type()).unwrap_or("");
+            if child_type == "PreviewWindow" {
+                if let Some(preview) = self.get_widget_mut(child_id)
+                    .and_then(|widget| widget.as_any_mut().downcast_mut::<crate::widgets::PreviewWindow>())
+                {
+                    preview.fit_panel(panel_layout);
+                }
+                continue;
+            }
+            if panel_layout.width <= 0.0 || panel_layout.height <= 0.0 {
+                continue;
+            }
             if child_type == "SplitView" {
                 // SplitView that fills the Panel: always sync size to Panel dimensions.
                 // SplitView is a parent-allocated container — its size must track the Panel
@@ -1159,7 +1210,7 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                         needs_remeasure = true;
                     }
                 }
-            } else if child_type == "TabWidget" || child_type == "ScrollView" || child_type == "PreviewWindow" || child_type == "TreeView" || child_type == "GridView" {
+            } else if child_type == "TabWidget" || child_type == "ScrollView" || child_type == "TreeView" || child_type == "GridView" {
                 // Content containers: always fill remaining space within the Panel.
                 // TreeView now lives in its own Panel (inside SplitView), so it can safely
                 // fill both width and height without overlapping other widgets.
@@ -1167,8 +1218,7 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                 // not just when initially created (0×0). On SplitView drag the Panel
                 // changes size but these containers must re-fill to avoid invisible
                 // or un-clickable regions outside the old bounds.
-                // Clamp fill dimensions to minimum 1.0 instead of skipping entirely —
-                // skipping leaves stale layouts that make PreviewWindow invisible.
+                // Clamp to a minimum of one pixel to avoid stale container bounds.
                 if let Some(node) = self.nodes.get_mut(&child_id) {
                     let child_layout = *node.widget.layout();
                     let fill_width = f32::max(1.0, panel_layout.width - child_layout.x);
@@ -1182,6 +1232,17 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
                             fill_width,
                             fill_height,
                         ));
+                        needs_remeasure = true;
+                    }
+                }
+            } else if let Some(node) = self.nodes.get_mut(&child_id) {
+                // Panel 中显式请求横向填充的控件保持左右等距，高度仍由自身决定。
+                if node.widget.flags().cross_axis_fill {
+                    let mut r = *node.widget.layout();
+                    let width = (panel_layout.width - 2.0 * r.x).max(1.0);
+                    if r.width != width {
+                        r.width = width;
+                        node.widget.set_layout(r);
                         needs_remeasure = true;
                     }
                 }
@@ -1388,6 +1449,11 @@ pub fn perform_layout(&mut self, font_atlas: &FontAtlas) {
         font_atlas: &FontAtlas,
         parent_clip: Option<Rect>,
     ) {
+        if self.get_widget(id).is_some_and(|w| w.widget_type() == "PreviewWindow")
+            && self.preview_bounds(id).is_none()
+        {
+            return;
+        }
         // Check if this widget is an open Dropdown — popup needs to escape parent ClipRect
         let is_open_dropdown = self.nodes.get(&id)
             .map(|n| {

@@ -5,9 +5,11 @@
 
 ## 共用 Luma UI
 
-编辑器和 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 共用树视图、停靠布局、属性检查器、素材网格和基础控件。Cargo 会获取固定版本的 Luma UI。工程、实体、脚本和撤销由 Hezhou 管理，编辑器与 Player 共用帧调度和渲染准备逻辑。
+编辑器和 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 共用字体与排版、树视图、停靠布局、属性检查器、颜色选择器、素材网格和预览视口。Cargo 会获取固定版本的 Luma UI。工程、实体、脚本和撤销由 Hezhou 管理，编辑器与 Player 共用帧调度和渲染准备逻辑。
 
 [架构与验证指南](docs/LUMA_UI.md)介绍模块边界、版本、工作台和回归测试。在 `engine/` 中运行 `python3 scripts/verify.py contract` 即可先检查 Rust 与 C# 接口。
+
+[视口与材质对照](docs/RENDERING_PARITY.md)列出 Unity、Godot、Unreal 常用能力、当前实现、未覆盖场景和性能复测方法。
 
 ## 文档入口
 

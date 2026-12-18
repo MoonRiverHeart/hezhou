@@ -27,7 +27,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `src/pbr.rs` | `PbrMaterial` / `PbrLight` / `PbrPushConstant`(96B) / `PbrFrameUbo`(480B) / CPU 参考 BRDF |
+| `src/pbr.rs` | `PbrMaterial` / `PbrLight` / `PbrPushConstant`(112B) / `PbrFrameUbo`(480B) / CPU 参考 BRDF |
 | `src/shadow.rs` | `ShadowSettings` / `ShadowConfig` / `ShadowFrameData` / cascade 分割 / 光源矩阵 / 纹素吸附 / `ShadowPushConstant`(128B) |
 | `src/post.rs` | `TonemapOperator` / `TonemapSettings` / `BloomSettings` / `PostTonemapPushConstant`(16B) / `BloomPrefilterPushConstant`(16B) |
 | `src/quality.rs` | `RenderQualityPreset` / `QualitySettings` / `RenderSettings`（聚合入口） |
@@ -63,7 +63,7 @@
 
 | 数据 | 大小 | 对应 Shader | 字段 |
 |---|---|---|---|
-| `PbrPushConstant` | 96 B | `pbr.vert` / `pbr.frag` | `mat4 model; vec4 base_color; vec4 material_params`（x=metallic,y=roughness,z=normal_scale,w=ao） |
+| `PbrPushConstant` | 112 B | `pbr.vert` / `pbr.frag` | `mat4 model; vec4 base_color; vec4 material_params; vec4 emissive`（x=metallic,y=roughness,z=normal_scale,w=ao） |
 | `PbrFrameUbo` | 480 B | `pbr.vert` / `pbr.frag`（set 0 binding 0） | direction/intensity、color/shadow_strength、ambient/cascade_count、cascade_splits、shadow_params、view、proj、light_view_proj[4]、camera_pos |
 | `ShadowPushConstant` | 128 B | `shadow_depth.vert` | `mat4 light_view_proj; mat4 model` |
 | `PostTonemapPushConstant` | 16 B | `post_tonemap.frag` | `vec4 params`（x=exposure,y=gamma,z=tonemap_op,w=bloom_intensity） |
@@ -130,9 +130,10 @@ draw_frame:
       HDR pass:
         天空盒（sky.vert/frag）      // 全屏渐变，clear color 用天空底色
         Game(PBR)                    // pbr.vert/frag, R16G16B16A16_SFLOAT + 复用 D32 depth
+        蒙皮 mesh（skinning.vert/rotation.frag，stride64 + palette）
+        半透明网格（相机空间从远到近，读取深度，关闭深度写入）
         选中 outline（rotation.vert/frag，144B push，放大 1.05 + alpha blend）
         3D Gizmo 三轴（同一 outline pipeline + gizmo 顶点缓冲）
-        合成蒙皮 mesh（skinning.vert/rotation.frag，stride64 + palette）
       Bloom prefilter (可选)         // bloom_prefilter.frag, 半分辨率
       Tonemap                        // post_tonemap.frag → renderer 的 LDR offscreen image
   else:                              // Legacy 路径（默认）
@@ -187,11 +188,11 @@ let fallback = overrides.resolve_with_default(other_entity, &settings.default_ma
 
 GPU 绘制链路：
 - **每实体材质 → push constant**：每个 `PbrDrawItem` 写自己的
-  `PbrPushConstant { model, base_color, material_params(metallic/roughness/normal_scale/ao) }`
+  `PbrPushConstant { model, base_color, material_params(metallic/roughness/normal_scale/ao), emissive(rgb/strength) }`
 - **每实体纹理 → descriptor**：带 `PbrTextureBinding` 的 item 绑定专属 PBR set1
   （albedo=每实体贴图，normal/MR/AO=内置中性贴图）；descriptor set 在 `PbrForwardPass`
   内按 `cache_key` 缓存，上限 `MAX_ENTITY_TEXTURE_SETS=256`，超出回退默认贴图
-- **默认回退**：未覆盖实体使用 `RenderSettings.default_material`（legacy/旧 PBR 行为不变）
+- **默认回退**：先按实体查询覆盖，未命中时读取 ECS 材质，最后使用 `RenderSettings.default_material`
 - 覆盖材质参数在 `PbrMaterialOverrides::set` 内做 NaN 收敛 + 越界 clamp
 
 编辑器/玩法接入 API（`UIVulkanRenderer`，Rust 侧已就绪）：
@@ -225,7 +226,9 @@ renderer.pbr_material_override_count();
 `renderer_set_entity_pbr_texture(u64, const char*)`、`renderer_remove_entity_pbr_material(u64)`。
 Project 保存/加载需要把以上字段写入 `ProjectEntity.material`（0.3 材质资产化后改为 AssetId）。
 
-**TODO（0.2 不做）**：透明/alpha 混合材质、法线贴图多 UV、per-entity normal/MR/AO 独立贴图、
+材质的 alpha 为零时不提交绘制。半透明网格按实体原点的视图深度稳定排序，贴图 alpha 乘以材质 alpha，在 HDR 线性空间混合。半透明网格接收阴影，但不向深度阴影图投影。自发光在光照计算后、混合前叠加。
+
+**TODO（0.2 不做）**：法线贴图多 UV、per-entity normal/MR/AO 独立贴图、
 材质资产（AssetId）与材质库、texture cache 淘汰策略。
 
 ### 5.3 真实蒙皮网格上传与绘制（task-28，Lead 定稿契约）
@@ -531,5 +534,5 @@ task-28（真实蒙皮网格上传与绘制）：
    （渲染层 API/字段清单已就绪，见 §5.2）。
 8. PBR 模式也支持 `PipelineRegistry` 仲裁（当前 registry 启用时走 registry 管线）。
 9. 材质资产化：AssetId/材质库替代 `texture_path` 字符串；per-entity normal/MR/AO 独立贴图；
-   透明/alpha 混合材质。
+   相交透明网格的逐像素排序。
 

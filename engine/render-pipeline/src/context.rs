@@ -111,6 +111,8 @@ pub struct RenderContext {
     pub gizmo_position: [f32; 3],
     /// 天空盒渐变
     pub sky_enabled: bool,
+    /// 仅编辑视口可显示世界坐标网格。
+    pub editor_grid_visible: bool,
     pub sky_top: [f32; 3],
     pub sky_bottom: [f32; 3],
     /// 0.2 渲染设置（PBR/阴影/后处理/质量档）
@@ -138,6 +140,7 @@ impl Default for RenderContext {
             gizmo_visible: false,
             gizmo_position: [0.0, 0.0, 0.0],
             sky_enabled: true,
+            editor_grid_visible: false,
             sky_top: [0.16, 0.32, 0.62],
             sky_bottom: [0.55, 0.68, 0.82],
             render_settings: RenderSettings::default(),

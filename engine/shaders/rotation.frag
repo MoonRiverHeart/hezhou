@@ -51,7 +51,7 @@ void main() {
     float diff = max(dot(norm, lightDir), 0.0);
     vec3 diffuse = baseColor * diff * light.intensity * light.color;
     
-    vec3 viewDir = normalize(-fragPosition);
+    vec3 viewDir = normalize(pc.camera_pos - fragPosition);
     vec3 halfDir = normalize(lightDir + viewDir);
     float spec = pow(max(dot(norm, halfDir), 0.0), pc.shininess);
     vec3 specular = vec3(pc.specular_strength) * spec * light.intensity * light.color;

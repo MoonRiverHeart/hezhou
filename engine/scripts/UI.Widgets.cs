@@ -228,6 +228,18 @@ namespace Hezhou
         internal struct PreviewCamera
         {
             internal float Yaw, Pitch, X, Y, Z;
+            internal static readonly float TanHalfFov = (float)Math.Tan(Math.PI / 6.0);
+
+            // rotation.vert 和 PBR 相机的逆视图基。right/up/depth 对应相机空间的右、上、前。
+            internal void Offset(float right, float up, float depth, out float x, out float y, out float z)
+            {
+                float cy = (float)Math.Cos(Yaw), sy = (float)Math.Sin(Yaw);
+                float cp = (float)Math.Cos(Pitch), sp = (float)Math.Sin(Pitch);
+                float forward = sp * up + cp * depth;
+                x = cy * right + sy * forward;
+                y = cp * up - sp * depth;
+                z = sy * right - cy * forward;
+            }
 
             internal bool Project(float[] viewport, float x, float y, float z, out float sx, out float sy)
             {
@@ -239,7 +251,7 @@ namespace Hezhou
                 float forward = syaw * x - cy * z;
                 float depth = cp * forward - sp * y;
                 if (depth <= 0.1f || depth >= 100f) return false;
-                float scale = viewport[3] * 0.5f / ((float)Math.Tan(Math.PI / 6.0) * depth);
+                float scale = viewport[3] * 0.5f / (TanHalfFov * depth);
                 sx = viewport[0] + viewport[2] * 0.5f + (cy * x + syaw * z) * scale;
                 sy = viewport[1] + viewport[3] * 0.5f - (sp * forward + cp * y) * scale;
                 return true;

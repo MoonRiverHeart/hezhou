@@ -5,6 +5,46 @@ namespace Hezhou
 {
     public static partial class UI
     {
+        // 0 自适应，1 为 16:9，2 为 4:3，3 为 1:1。
+        public static bool SetPreviewAspect(ulong id, uint mode)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_set_preview_aspect == IntPtr.Zero) return false;
+            var set = Marshal.GetDelegateForFunctionPointer<SetPreviewAspectDelegate>(_ffi.ui_set_preview_aspect);
+            return set(_widgetTree, id, mode);
+        }
+
+        // 屏幕物理像素中的图像区域，顺序与 WidgetGetAbsoluteLayout 一致，排除画幅外留白。
+        public static float[] PreviewBounds(ulong id)
+        {
+            var bounds = new float[4];
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_preview_bounds == IntPtr.Zero) return bounds;
+            var read = Marshal.GetDelegateForFunctionPointer<PreviewBoundsDelegate>(_ffi.ui_preview_bounds);
+            read(_widgetTree, id, bounds);
+            return bounds;
+        }
+
+        public static bool PreviewPick(ulong id, float x, float y, out float u, out float v)
+        {
+            u = v = 0f;
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_preview_pick == IntPtr.Zero) return false;
+            var pick = Marshal.GetDelegateForFunctionPointer<PreviewPickDelegate>(_ffi.ui_preview_pick);
+            return pick(_widgetTree, id, x, y, out u, out v);
+        }
+
+        public static void SetEditorGridVisible(bool visible)
+        {
+            if (_ffi.set_editor_grid_visible == IntPtr.Zero) return;
+            var set = Marshal.GetDelegateForFunctionPointer<SetEditorGridVisibleDelegate>(_ffi.set_editor_grid_visible);
+            set(visible);
+        }
+
+        public static bool SetSceneViewMode(uint mode)
+        {
+            if (_ffi.set_scene_view_mode == IntPtr.Zero) return false;
+            var set = Marshal.GetDelegateForFunctionPointer<SetSceneViewModeDelegate>(_ffi.set_scene_view_mode);
+            return set(mode);
+        }
+
         public static bool DockUpdate(float[] data, uint action)
         {
             if (data == null || data.Length == 0 || _ffi.ui_dock_update == IntPtr.Zero) return false;
@@ -104,6 +144,14 @@ namespace Hezhou
             func(_widgetTree, tabWidgetId, index);
         }
         
+        // 按稳定的内容 ID 激活，移动或跨区停靠后无需依赖旧下标。
+        public static bool TabWidgetSelectContent(ulong tab, ulong content)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_tab_widget_select_content == IntPtr.Zero) return false;
+            var select = Marshal.GetDelegateForFunctionPointer<TabWidgetSelectContentDelegate>(_ffi.ui_tab_widget_select_content);
+            return select(_widgetTree, tab, content);
+        }
+
         public static ulong TabWidgetGetActive(ulong tabWidgetId)
         {
             if (_ffi.ui_tab_widget_get_active == IntPtr.Zero)
@@ -317,6 +365,13 @@ namespace Hezhou
             func(_widgetTree, nodeId, text);
         }
         
+        public static void TreeNodeSetIcon(ulong nodeId, IconId icon)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_tree_node_set_icon == IntPtr.Zero) return;
+            var set = Marshal.GetDelegateForFunctionPointer<TreeNodeSetIconDelegate>(_ffi.ui_tree_node_set_icon);
+            set(_widgetTree, nodeId, (uint)icon);
+        }
+
         public static ulong TreeNodeGetUserData(ulong nodeId)
         {
             if (_ffi.ui_tree_node_get_user_data == IntPtr.Zero)
@@ -439,6 +494,20 @@ namespace Hezhou
             return func(_widgetTree, parentId, x, y, width, height, cellSize);
         }
         
+        public static bool GridViewSetCellSize(ulong gridId, float size)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_grid_view_set_cell_size == IntPtr.Zero) return false;
+            var set = Marshal.GetDelegateForFunctionPointer<GridViewSetCellSizeDelegate>(_ffi.ui_grid_view_set_cell_size);
+            return set(_widgetTree, gridId, size);
+        }
+
+        public static int GridViewHitTest(ulong gridId, float x, float y)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_grid_view_hit_test == IntPtr.Zero) return -1;
+            var hit = Marshal.GetDelegateForFunctionPointer<GridViewHitTestDelegate>(_ffi.ui_grid_view_hit_test);
+            return hit(_widgetTree, gridId, x, y);
+        }
+
         public static uint GridViewAddItem(ulong gridId, string label, ulong userData)
         {
             if (_ffi.ui_grid_view_add_item == IntPtr.Zero)

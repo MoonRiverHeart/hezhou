@@ -385,6 +385,17 @@ ui_widget_get_layout: unsafe { std::mem::transmute(ui_ffi::ui_widget_get_layout 
         ui_dock_transfer: ui_ffi::ui_dock_transfer,
         ui_tree_view_hit_test: ui_ffi::ui_tree_view_hit_test,
         ui_tree_view_range: ui_ffi::ui_tree_view_range,
+        ui_set_preview_aspect: ui_ffi::ui_set_preview_aspect,
+        ui_preview_bounds: ui_ffi::ui_preview_bounds,
+        ui_preview_pick: ui_ffi::ui_preview_pick,
+        set_editor_grid_visible: ffi_impl::set_editor_grid_visible,
+        scene_world_bounds: scene_ffi_impl::scene_world_bounds_editor,
+        set_scene_view_mode: ffi_impl::set_scene_view_mode,
+        ui_grid_view_set_cell_size: ui_ffi::ui_grid_view_set_cell_size,
+        ui_grid_view_hit_test: ui_ffi::ui_grid_view_hit_test,
+        ui_tree_node_set_icon: ui_ffi::ui_tree_node_set_icon,
+        ui_tab_widget_select_content: ui_ffi::ui_tab_widget_select_content,
+        editor_prepare_pbr_texture: pbr_sync::editor_prepare_pbr_texture,
     };
     ffi_ctx
 }

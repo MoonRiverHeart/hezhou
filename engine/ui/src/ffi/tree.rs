@@ -223,6 +223,15 @@ pub extern "C" fn ui_tree_node_set_text(
     }
 }
 
+/// 用矢量图标装饰节点，未知编号清除图标。节点文字保持原值。
+///
+/// # Safety
+/// handle 是有效的控件树句柄或空指针。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ui_tree_node_set_icon(handle: *mut std::ffi::c_void, id: u64, icon: u32) {
+    with_node(handle.cast(), id, |node| node.set_icon(icon));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ui_tree_node_get_user_data(handle: WidgetTreeHandle, node_id: u64) -> u64 {
     with_node(handle, node_id, |node| node.user_data())

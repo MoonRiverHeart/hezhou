@@ -33,6 +33,8 @@ impl Default for ScriptBinding {
 
 pub struct Scene {
     pub world: World,
+    /// 已加载的 CPU 网格与场景同寿命，渲染和拾取持有同一份顶点与索引。
+    pub(super) meshes: parking_lot::RwLock<HashMap<String, super::picking::RegisteredMesh>>,
     pub state: GameState,
     pub selected_entities: Vec<Entity>,
     pub script_assets: HashMap<u64, ScriptAsset>,
@@ -49,6 +51,7 @@ impl Scene {
         world.add_system(Box::new(crate::ecs::components::AnimationSystem));
         Self {
             world,
+            meshes: parking_lot::RwLock::default(),
             state: GameState::Editing,
             selected_entities: Vec::new(),
             script_assets: HashMap::new(),
@@ -350,53 +353,6 @@ impl Scene {
             parent = self.world.get_parent(ancestor);
         }
         Some(model)
-    }
-
-    pub fn pick_entity(&self, origin: Vec3, direction: Vec3) -> Option<Entity> {
-        self.world
-            .query::<BoundsComponent>()
-            .filter_map(|(entity, bounds)| {
-                if self
-                    .world
-                    .get_component_ref::<RenderableComponent>(entity)
-                    .is_some_and(|r| !r.visible)
-                {
-                    return None;
-                }
-                let world_bounds = Self::transform_bounds(bounds, self.world_matrix(entity)?);
-                let distance = world_bounds.intersects_ray(origin, direction)?;
-                (distance > 0.0).then_some((entity, distance))
-            })
-            .min_by(|(a, da), (b, db)| da.total_cmp(db).then_with(|| a.cmp(b)))
-            .map(|(entity, _)| entity)
-    }
-
-    fn transform_bounds(bounds: &BoundsComponent, model: Mat4) -> BoundsComponent {
-        let corners = [
-            Vec3::new(bounds.min.x, bounds.min.y, bounds.min.z),
-            Vec3::new(bounds.min.x, bounds.min.y, bounds.max.z),
-            Vec3::new(bounds.min.x, bounds.max.y, bounds.min.z),
-            Vec3::new(bounds.min.x, bounds.max.y, bounds.max.z),
-            Vec3::new(bounds.max.x, bounds.min.y, bounds.min.z),
-            Vec3::new(bounds.max.x, bounds.min.y, bounds.max.z),
-            Vec3::new(bounds.max.x, bounds.max.y, bounds.min.z),
-            Vec3::new(bounds.max.x, bounds.max.y, bounds.max.z),
-        ];
-
-        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
-        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
-
-        for corner in corners {
-            let tc = model.transform_point(corner);
-            min.x = min.x.min(tc.x);
-            min.y = min.y.min(tc.y);
-            min.z = min.z.min(tc.z);
-            max.x = max.x.max(tc.x);
-            max.y = max.y.max(tc.y);
-            max.z = max.z.max(tc.z);
-        }
-
-        BoundsComponent::from_min_max(min, max)
     }
 
     pub fn update(&mut self, delta_time: f32) {

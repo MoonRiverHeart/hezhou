@@ -581,6 +581,15 @@ UI.SceneSelectEntity(_scenePtr, entityId);
             return func();
         }
 
+        // 世界空间最小点和最大点，依次为 min.xyz 和 max.xyz。没有几何范围时返回 null。
+        public static float[] SceneWorldBounds(IntPtr scene, ulong entityId)
+        {
+            if (scene == IntPtr.Zero || _ffi.scene_world_bounds == IntPtr.Zero) return null;
+            var read = Marshal.GetDelegateForFunctionPointer<SceneWorldBoundsDelegate>(_ffi.scene_world_bounds);
+            var bounds = new float[6];
+            return read(scene, entityId, bounds) ? bounds : null;
+        }
+
         public static void SceneGetEntityPosition(IntPtr scene, ulong entityId, out float x, out float y, out float z)
         {
             if (_ffi.scene_get_entity_position == IntPtr.Zero)
@@ -943,6 +952,15 @@ UI.SceneSelectEntity(_scenePtr, entityId);
             var func = Marshal.GetDelegateForFunctionPointer<EditorSyncPbrMaterialsNowDelegate>(
                 _ffi.editor_sync_pbr_materials_now);
             return func();
+        }
+
+        /// <summary>先解码并上传纹理，失败时由调用方保留原材质。</summary>
+        public static bool EditorPreparePbrTexture(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || _ffi.editor_prepare_pbr_texture == IntPtr.Zero)
+                return false;
+            return Marshal.GetDelegateForFunctionPointer<EditorPreparePbrTextureDelegate>(
+                _ffi.editor_prepare_pbr_texture)(path);
         }
 
         // === 0.3 编辑器 Profiler（task-39） ===

@@ -87,7 +87,6 @@ namespace Hezhou
             _packageUninstallCallback = OnPackageUninstallClick;
             _pluginRefreshCallback = OnPluginRefreshClick;
             _pluginToggleCallback = OnPluginToggleClick;
-            _textureAssetClickCallback = OnTextureAssetClick;
             _textureRefreshCallback = OnTextureRefreshClick;
             _textureClearCallback = OnTextureClearClick;
             _sceneFileDialogResultCallback = OnSceneFileDialogResult;
@@ -124,9 +123,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             _treeNodeSelectCallback = OnTreeNodeSelect;
             _treeNodeRightClickCallback = OnTreeNodeRightClick;
             _gridViewClickCallback = OnGridViewClick;
-            _materialClickCallback = OnMaterialButtonClick;
             _tabDragEndCallback = OnTabDragEnd;
-            _textureGridClickCallback = OnTextureGridClick;
             _fileBrowserSelectCallback = OnFileBrowserSelect;
             _workingDirectoryDialogResultCallback = OnWorkingDirectoryDialogResult;
             _deleteConfirmDialogResultCallback = OnDeleteConfirmDialogResult;
@@ -232,16 +229,30 @@ _bindScriptClickCallback = OnBindScriptClick;
                 catch (Exception) { }
             }
 
-            // 运行反射管线测试（TDD RED阶段验证）
-            TestRunner.RunAllTests();
+            ApplyQualityPreset(_qualityPreset);
+            UpdateStatusBar();
+        }
+
+        public static void RunStartupChecks()
+        {
+            // 自检会轮流切换各个档位。正常编辑和自动化均恢复用户所选档位。
+            int quality = _qualityPreset;
+            try { TestRunner.RunAllTests(); }
+            finally { ApplyQualityPreset(quality); UpdateStatusBar(); }
         }
         
         public static void Update(float deltaTime)
         {
-            // If UITestRunner is active, delegate to it and skip normal editor update
+            UpdateAssetBrowsers();
+            // 自动化使用相同的帧状态，避免测试期间画质和 FPS 标签停留在启动值。
+            if (_fpsItem != null && deltaTime > 0)
+                _fpsItem.Text = "FPS: " + ((int)(1000f / deltaTime));
+            if (_renderItem != null)
+                _renderItem.Text = "渲染: " + ShortenRenderSummary(UI.RendererGetPbrSummary());
             if (UITestRunner.IsRunning)
             {
                 UITestRunner.Update(deltaTime);
+                UpdateGizmoLayout();
                 return;
             }
 
@@ -300,22 +311,12 @@ _bindScriptClickCallback = OnBindScriptClick;
             {
                 try
                 {
-                    _fpsItem.Text = "FPS: " + ((int)(1000f / deltaTime));
                     
                     bool selected = UI.IsPreviewWindowSelected(_previewWindowId);
                     
                     if (selected != _previewSelected)
                     {
                         _previewSelected = selected;
-                        
-                        if (selected && _gameScene != null && _gameScene.GetGameState() == GameState.Running)
-                        {
-                            _savedCameraX = _cameraX;
-                            _savedCameraY = _cameraY;
-                            _savedCameraZ = _cameraZ;
-                            _savedCameraYaw = _cameraYaw;
-                            _savedCameraPitch = _cameraPitch;
-                        }
                         
                         UpdateStatusBar();
                     }
@@ -333,7 +334,7 @@ _bindScriptClickCallback = OnBindScriptClick;
                             float sinPitch = (float)Math.Sin(_cameraPitch);
                             float cosPitch = (float)Math.Cos(_cameraPitch);
                             float forwardX = sinYaw * cosPitch;
-                            float forwardY = sinPitch;
+                            float forwardY = -sinPitch;
                             float forwardZ = -cosYaw * cosPitch;
                             float rightX = cosYaw;
                             float rightZ = sinYaw;
@@ -417,8 +418,8 @@ _bindScriptClickCallback = OnBindScriptClick;
                             if (_altPressed)
                             {
                                 // Alt+方向键: 朝相机方向移动orbit target
-                                float sinYaw = (float)Math.Sin(_orbitYaw);
-                                float cosYaw = (float)Math.Cos(_orbitYaw);
+                                float sinYaw = (float)Math.Sin(_cameraYaw);
+                                float cosYaw = (float)Math.Cos(_cameraYaw);
                                 float forwardX = sinYaw;
                                 float forwardZ = -cosYaw;
                                 float rightX = cosYaw;
@@ -454,19 +455,7 @@ _bindScriptClickCallback = OnBindScriptClick;
                             }
                         }
 
-                        // 球坐标计算camera位置（围绕target旋转）
-                        // 球坐标计算camera位置（围绕target旋转）
-                        float camX = _orbitTargetX + _orbitDistance * (float)Math.Sin(_orbitYaw) * (float)Math.Cos(_orbitPitch);
-                        float camY = _orbitTargetY + _orbitDistance * (float)Math.Sin(_orbitPitch);
-                        float camZ = _orbitTargetZ + _orbitDistance * (float)Math.Cos(_orbitYaw) * (float)Math.Cos(_orbitPitch);
-                        // 从camera位置看向target点，计算FPS相机yaw/pitch
-                        // shader的viewMatrix使用FPS风格：yaw=atan2(dx,dz), pitch=atan2(dy,sqrt(dx²+dz²))
-                        float dx = _orbitTargetX - camX;
-                        float dy = _orbitTargetY - camY;
-                        float dz = _orbitTargetZ - camZ;
-                        float fpsYaw = (float)Math.Atan2(dx, -dz);  // shader convention: forward = (sin(yaw)*cos(pitch), -sin(pitch), -cos(yaw)*cos(pitch))
-                        float fpsPitch = (float)Math.Atan2(-dy, (float)Math.Sqrt(dx * dx + dz * dz));  // shader: pitch正=向上看
-                        UI.SetCameraParams(fpsYaw, fpsPitch, camX, camY, camZ);
+                        ApplyOrbitCamera();
                     }
                     
                     UpdateGizmoLayout();
@@ -475,16 +464,6 @@ _bindScriptClickCallback = OnBindScriptClick;
                     if (_selectionItem != null) _selectionItem.Text = "选择: " + _selectedEntityIds.Count;
                     if (_themeItem != null) _themeItem.Text = Theme.IsDark ? "主题: 深色" : "主题: 浅色";
                     if (_errorItem != null) _errorItem.Text = "错误: " + TestTelemetry.ErrorCount;
-                    // 0.2 渲染质量/PBR：状态栏显示实际 draw path 摘要（Legacy/PBR/pending）
-                    if (_renderItem != null)
-                    {
-                        _renderItem.Text = "渲染: " + ShortenRenderSummary(UI.RendererGetPbrSummary());
-                    }
-                    if (_qualityButtonId != 0)
-                    {
-                        UI.SetText(_qualityButtonId, "画质: " + UI.RendererQualityName(_qualityPreset));
-                    }
-                    // 0.2 资产数据库 / 音频（task-16）：状态栏摘要 + 监听者跟随相机
                     UI.AudioSetListener(_cameraX, _cameraY, _cameraZ);
                     if (_assetItem != null)
                     {
@@ -530,7 +509,9 @@ _bindScriptClickCallback = OnBindScriptClick;
             
             if (_previewSelected)
             {
-                _statusItem.Text = "按ESC退出Game模式";
+                _statusItem.Text = _gameScene != null && _gameScene.GetGameState() == GameState.Editing
+                    ? "Shift 拖动平移 · F 聚焦 · G 网格"
+                    : "按 Esc 退出运行模式";
             }
             else
             {
@@ -590,6 +571,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             if (rc == 0)
             {
                 _qualityPreset = preset;
+                if (preset == 3 && _shadingButton != 0) SetSceneViewMode(0);
                 if (_qualityButtonId != 0)
                 {
                     UI.SetText(_qualityButtonId, "画质: " + UI.RendererQualityName(preset));
@@ -616,8 +598,9 @@ _bindScriptClickCallback = OnBindScriptClick;
         private static string ShortenRenderSummary(string summary)
         {
             if (string.IsNullOrEmpty(summary)) return "Legacy";
-            const int max = 44;
-            return summary.Length <= max ? summary : summary.Substring(0, max - 3) + "...";
+            if (summary.StartsWith("Legacy")) return "Legacy";
+            if (_currentPipeline == "ray_tracing") return "光线追踪";
+            return "PBR · " + UI.RendererQualityName(_qualityPreset);
         }
 
         // === 0.2 音频 / 资产数据库（FFI: UI.Audio* / UI.Asset*） ===
@@ -646,6 +629,7 @@ _bindScriptClickCallback = OnBindScriptClick;
         private static void OnAssetScanClick(ulong widgetId)
         {
             int rc = UI.AssetScan();
+            if (rc == 0) RefreshAssetBrowsers();
             string summary = UI.AssetGetSummary();
             if (rc == 0)
             {
@@ -708,6 +692,7 @@ _bindScriptClickCallback = OnBindScriptClick;
             int rc = UI.AssetImportGltf(selectedPath);
             if (rc == 0)
             {
+                RefreshAssetBrowsers();
                 Log.Info("Asset", "glTF 导入成功: " + selectedPath + " | " + UI.AssetGetSummary());
                 if (_statusItem != null) _statusItem.Text = "glTF 导入成功";
             }
@@ -1045,26 +1030,26 @@ _bindScriptClickCallback = OnBindScriptClick;
         {
             // 主题切换会重建控件树：重置控件 ID 映射后重新创建。
             _pbrFieldMap.Clear();
-            for (int i = 0; i < _pbrFieldIds.Length; i++)
-            {
-                _pbrFieldIds[i] = 0;
-            }
+            Array.Clear(_pbrFieldIds, 0, _pbrFieldIds.Length);
+            Array.Clear(_pbrSliderIds, 0, _pbrSliderIds.Length);
             _pbrPanelBuilt = true;
 
-            UI.CreateLabel(parent, RIGHT_PANEL_WIDTH - 40f, 20f, "PBR 材质（当前实体）:");
-            BuildPbrRow(parent, "Albedo RGB", 0, PropertyKind.Float3);
-            BuildPbrRow(parent, "Alpha", 3, PropertyKind.Float);
-            BuildPbrRow(parent, "Metallic", 4, PropertyKind.Float);
-            BuildPbrRow(parent, "Roughness", 5, PropertyKind.Float);
-            BuildPbrRow(parent, "Normal scale", 6, PropertyKind.Float);
-            BuildPbrRow(parent, "AO", 7, PropertyKind.Float);
-            BuildPbrRow(parent, "Emissive RGB", 8, PropertyKind.Float3);
-            BuildPbrRow(parent, "自发光强度", 11, PropertyKind.Float);
-            BuildPbrRow(parent, "纹理", 12, PropertyKind.String);
-            UI.InputFieldSetPlaceholder(_pbrFieldIds[12], "assets/tex/albedo.png（可空）");
+            InspectorHeading(parent, "PBR 材质");
+            _pbrAlbedoRow = BuildPbrRow(parent, "基础色 · RGBA", 0, PropertyKind.Rgba);
+            _pbrEmissiveRow = BuildPbrRow(parent, "自发光 · RGB", 8, PropertyKind.Rgb);
+            BuildPbrRow(parent, "发光强度", 11, PropertyKind.Float);
 
-            _pbrStatusLabelId = UI.CreateLabel(parent, RIGHT_PANEL_WIDTH - 40f, 22f, "PBR: 选择实体后编辑");
-            _pbrClearButtonId = UI.CreateButton(parent, 100f, 24f, "清除材质");
+            InspectorHeading(parent, "表面参数");
+            BuildPbrRow(parent, "金属度", 4, PropertyKind.Float);
+            BuildPbrRow(parent, "粗糙度", 5, PropertyKind.Float);
+            BuildPbrRow(parent, "法线强度", 6, PropertyKind.Float);
+            BuildPbrRow(parent, "环境遮蔽", 7, PropertyKind.Float);
+            BuildPbrRow(parent, "基础色贴图", 12, PropertyKind.String);
+            UI.InputFieldSetPlaceholder(_pbrFieldIds[12], "贴图路径（可选）");
+
+            ulong status = InspectorActions(parent);
+            _pbrStatusLabelId = InspectorNote(status, "选择实体后编辑");
+            _pbrClearButtonId = UI.CreateButton(status, 0, 0, "清除");
             UI.SetOnClick(_pbrClearButtonId, _pbrClearCallback);
             UI.ThemeSetBackground(_pbrClearButtonId, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(_pbrClearButtonId, ThemeRole.TextPrimary);
@@ -1072,18 +1057,25 @@ _bindScriptClickCallback = OnBindScriptClick;
             ResetPbrFields();
         }
 
-        private static void BuildPbrRow(ulong parent, string label, int firstField, PropertyKind kind)
+        private static ulong BuildPbrRow(ulong parent, string label, int firstField, PropertyKind kind)
         {
             ulong row = UI.InspectorRow(parent, label, (uint)kind, false);
-            uint count = UI.WidgetGetChildCount(row);
-            for (uint i = 1; i < count; i++)
+            if (row == 0) return 0;
+            uint channels = kind == PropertyKind.Rgba ? 4u : kind == PropertyKind.Rgb ? 3u : 1u;
+            for (uint i = 0; i < channels; i++)
             {
-                int field = firstField + (int)i - 1;
-                ulong input = UI.WidgetGetChildId(row, i);
+                int field = firstField + (int)i;
+                ulong input = UI.WidgetGetChildId(row, 1 + i);
                 UI.InputFieldSetOnChange(input, _pbrFieldChangeCallback);
                 _pbrFieldIds[field] = input;
                 _pbrFieldMap[input] = field;
+                if (channels == 1) continue;
+                ulong slider = UI.WidgetGetChildId(row, 1 + channels + i);
+                _pbrSliderIds[field] = slider;
+                _pbrFieldMap[slider] = field;
+                UI.SliderSetOnChange(slider, _pbrSliderChange);
             }
+            return row;
         }
 
         private static void ResetPbrFields()
@@ -1094,22 +1086,17 @@ _bindScriptClickCallback = OnBindScriptClick;
                 1f, 1f,              // normal_scale / ao
                 0f, 0f, 0f, 1f,      // emissive / strength
             };
-            for (int i = 0; i < 12; i++)
-            {
-                if (_pbrFieldIds[i] != 0)
-                {
-                    UI.InputFieldSetText(_pbrFieldIds[i], FormatPbrFloat(defaults[i]));
-                }
-            }
+            for (int i = 0; i < defaults.Length; i++) SetPbrField(i, defaults[i]);
             if (_pbrFieldIds[12] != 0) UI.InputFieldSetText(_pbrFieldIds[12], "");
         }
 
-        private static void SetPbrField(int index, float value)
+        // 不把滑块的 0..1 显示范围回写到 HDR 发光值中。
+        private static void SetPbrField(int index, float value, bool refreshInput = true)
         {
-            if (index >= 0 && index < _pbrFieldIds.Length && _pbrFieldIds[index] != 0)
-            {
-                UI.InputFieldSetText(_pbrFieldIds[index], FormatPbrFloat(value));
-            }
+            _pbrValues[index] = value;
+            if (refreshInput && _pbrFieldIds[index] != 0)
+                UI.InputFieldSetText(_pbrFieldIds[index], value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            if (_pbrSliderIds[index] != 0) UI.SliderSetValue(_pbrSliderIds[index], value);
         }
 
         private static string FormatPbrFloat(float value)
@@ -1128,19 +1115,10 @@ _bindScriptClickCallback = OnBindScriptClick;
             return fallback;
         }
 
-        private static float GetPbrField(int index, float fallback)
+        // 构造材质时只使用已验证的数值。另一个输入框中未完成的草稿不会覆盖旧值。
+        private static string PbrNumber(int index)
         {
-            if (index < 0 || index >= _pbrFieldIds.Length || _pbrFieldIds[index] == 0)
-            {
-                return fallback;
-            }
-            return ParsePbrFloat(UI.InputFieldGetText(_pbrFieldIds[index]), fallback);
-        }
-
-        private static string GetPbrTextureField()
-        {
-            if (_pbrFieldIds[12] == 0) return "";
-            return UI.InputFieldGetText(_pbrFieldIds[12]) ?? "";
+            return _pbrValues[index].ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         /// <summary>当前选中实体的 PBR 面板状态。</summary>
@@ -1163,13 +1141,17 @@ _bindScriptClickCallback = OnBindScriptClick;
                 return;
             }
 
-            string json = UI.SceneGetEntityPbrMaterial(_gameScene.ScenePtr, entityId);
+            LoadPbrFields(UI.SceneGetEntityPbrMaterial(_gameScene.ScenePtr, entityId));
+        }
+
+        private static void LoadPbrFields(string json)
+        {
             if (string.IsNullOrEmpty(json))
             {
                 ResetPbrFields();
                 if (_pbrStatusLabelId != 0)
                 {
-                    UI.SetText(_pbrStatusLabelId, "PBR: 未设置（编辑任意字段即创建）");
+                    UI.SetText(_pbrStatusLabelId, "编辑参数即可创建材质");
                 }
                 return;
             }
@@ -1194,85 +1176,137 @@ _bindScriptClickCallback = OnBindScriptClick;
             }
             if (_pbrStatusLabelId != 0)
             {
-                UI.SetText(_pbrStatusLabelId, "PBR: 已设置（实体 " + entityId + "）");
+                UI.SetText(_pbrStatusLabelId, "已应用至当前实体");
             }
         }
 
         /// <summary>由面板输入构造 PBR 材质 JSON。</summary>
-        private static string BuildPbrJson()
+        private static string BuildPbrJson(string texture)
         {
-            string texture = GetPbrTextureField().Trim();
             string textureJson = texture.Length == 0 ? "null" : "\"" + EscapeJsonPath(texture) + "\"";
             return "{"
-                + "\"albedo\":[" + FormatPbrFloat(GetPbrField(0, 1f)) + ","
-                + FormatPbrFloat(GetPbrField(1, 1f)) + ","
-                + FormatPbrFloat(GetPbrField(2, 1f)) + ","
-                + FormatPbrFloat(GetPbrField(3, 1f)) + "],"
-                + "\"metallic\":" + FormatPbrFloat(GetPbrField(4, 0f)) + ","
-                + "\"roughness\":" + FormatPbrFloat(GetPbrField(5, 0.5f)) + ","
-                + "\"normal_scale\":" + FormatPbrFloat(GetPbrField(6, 1f)) + ","
-                + "\"ao\":" + FormatPbrFloat(GetPbrField(7, 1f)) + ","
-                + "\"emissive\":[" + FormatPbrFloat(GetPbrField(8, 0f)) + ","
-                + FormatPbrFloat(GetPbrField(9, 0f)) + ","
-                + FormatPbrFloat(GetPbrField(10, 0f)) + "],"
-                + "\"emissive_strength\":" + FormatPbrFloat(GetPbrField(11, 1f)) + ","
+                + "\"albedo\":[" + PbrNumber(0) + ","
+                + PbrNumber(1) + ","
+                + PbrNumber(2) + ","
+                + PbrNumber(3) + "],"
+                + "\"metallic\":" + PbrNumber(4) + ","
+                + "\"roughness\":" + PbrNumber(5) + ","
+                + "\"normal_scale\":" + PbrNumber(6) + ","
+                + "\"ao\":" + PbrNumber(7) + ","
+                + "\"emissive\":[" + PbrNumber(8) + ","
+                + PbrNumber(9) + ","
+                + PbrNumber(10) + "],"
+                + "\"emissive_strength\":" + PbrNumber(11) + ","
                 + "\"albedo_texture_path\":" + textureJson
                 + "}";
         }
 
+        private static void OnPbrSliderChanged(ulong widgetId, float value)
+        {
+            int field;
+            if (!_pbrFieldMap.TryGetValue(widgetId, out field) || _pbrValues[field] == value) return;
+            SetPbrField(field, value);
+            CommitPbrEdit(false);
+        }
+
         private static void OnPbrFieldChanged(ulong widgetId, string text)
         {
-            ulong entityId = PbrTargetEntity();
-            if (_gameScene == null || entityId == 0)
+            int field;
+            if (!_pbrFieldMap.TryGetValue(widgetId, out field)) return;
+            if (field == 12)
             {
-                if (_pbrStatusLabelId != 0) UI.SetText(_pbrStatusLabelId, "PBR: 请先选择实体");
+                AssignPbrTexture(text, !string.IsNullOrWhiteSpace(text));
                 return;
             }
-            int rc = UI.SceneSetEntityPbrMaterial(_gameScene.ScenePtr, entityId, BuildPbrJson());
-            if (rc == 0)
-            {
-                int synced = UI.EditorSyncPbrMaterialsNow();
-                if (_pbrStatusLabelId != 0)
-                {
-                    UI.SetText(_pbrStatusLabelId, "PBR: 已更新（renderer 覆盖 " + synced + "）");
-                }
-                _propertiesDirty = true;
-            }
-            else
-            {
-                Log.Warn("PBR", "更新实体 PBR 材质失败: entity=" + entityId + ", rc=" + rc);
-                if (_pbrStatusLabelId != 0) UI.SetText(_pbrStatusLabelId, "PBR: 更新失败 rc=" + rc);
-            }
+            float value;
+            if (!TryInspectorFloat(text, out value) || value < 0 || _pbrValues[field] == value) return;
+            // 范围与 PbrMaterial.sanitized 一致。发光 RGB 可超出 1。
+            float max = field == 6 ? 8f : field == 11 ? 64f
+                : field >= 8 ? float.MaxValue : 1f;
+            if (value > max) return;
+            SetPbrField(field, value, false);
+            CommitPbrEdit(false);
         }
 
         private static void OnPbrClearClick(ulong widgetId)
         {
+            CommitPbrEdit(true);
+        }
+
+        private static bool CommitPbrEdit(bool clear, string nextTexture = null)
+        {
             ulong entityId = PbrTargetEntity();
-            if (_gameScene == null || entityId == 0)
+            if (entityId == 0 || _isRestoringSnapshot)
             {
-                if (_pbrStatusLabelId != 0) UI.SetText(_pbrStatusLabelId, "PBR: 请先选择实体");
-                return;
+                RefreshPbrMaterialPanel(0);
+                return false;
             }
-            int rc = UI.SceneSetEntityPbrMaterial(_gameScene.ScenePtr, entityId, "null");
-            if (rc == 0)
+            string existing = UI.SceneGetEntityPbrMaterial(_gameScene.ScenePtr, entityId);
+            if (clear && string.IsNullOrEmpty(existing)) return false;
+
+            // 路径输入可能还没写完。修改数值时沿用场景中已提交的贴图。
+            string texture = ParsePbrString(existing, "albedo_texture_path");
+            string action = clear ? "清除材质" : "编辑材质";
+            if (nextTexture != null)
             {
-                int synced = UI.EditorSyncPbrMaterialsNow();
-                ResetPbrFields();
-                Log.Info("PBR", "已清除实体 PBR 材质: entity=" + entityId + "（renderer 覆盖 " + synced + "）");
-                if (_pbrStatusLabelId != 0)
+                if (nextTexture.Length > 0 && !UI.EditorPreparePbrTexture(nextTexture))
                 {
-                    UI.SetText(_pbrStatusLabelId, "PBR: 已清除（renderer 覆盖 " + synced + "）");
+                    if (_pbrStatusLabelId != 0) UI.SetText(_pbrStatusLabelId, "贴图加载失败，已保留原材质");
+                    return false;
                 }
-                _propertiesDirty = true;
+                if (texture == nextTexture) return true;
+                // 资产面板绑定也从当前实体加载，避免覆盖其颜色和 HDR 数值。
+                LoadPbrFields(existing);
+                texture = nextTexture;
+                action = texture.Length == 0 ? "清除纹理" : "绑定纹理";
             }
-            else
+
+            string before = UI.SceneSnapshotJson(_gameScene.ScenePtr);
+            int rc = UI.SceneSetEntityPbrMaterial(_gameScene.ScenePtr, entityId, clear ? "null" : BuildPbrJson(texture));
+            if (rc != 0)
             {
-                Log.Warn("PBR", "清除实体 PBR 材质失败: entity=" + entityId + ", rc=" + rc);
+                RefreshPbrMaterialPanel(entityId);
+                if (_pbrStatusLabelId != 0) UI.SetText(_pbrStatusLabelId,
+                    rc == -1 ? "PBR: 实体没有渲染组件" : "PBR: 材质更新失败");
+                return false;
             }
+
+            PushUndoSnapshot(before, action);
+            UI.EditorSyncPbrMaterialsNow();
+            if (clear) ResetPbrFields();
+            else if (nextTexture != null && _pbrFieldIds[12] != 0)
+                UI.InputFieldSetText(_pbrFieldIds[12], texture);
+            if (clear || nextTexture != null) RefreshMaterialTextureStatus();
+            if (_pbrStatusLabelId != 0) UI.SetText(_pbrStatusLabelId, clear ? "PBR: 已清除" : "PBR: 已更新");
+            _propertiesDirty = true;
+            return true;
+        }
+
+        public static bool TestOpenPbrInspector()
+        {
+            if (_propsTabWidget == null || !_pbrPanelBuilt || PbrTargetEntity() == 0) return false;
+            _propsTabWidget.SetActive(2);
+            RefreshPbrMaterialPanel(_selectedEntityId);
+            return _pbrAlbedoRow != 0 && _pbrEmissiveRow != 0;
+        }
+
+        public static ulong TestPbrColorRow(bool emissive)
+        {
+            return emissive ? _pbrEmissiveRow : _pbrAlbedoRow;
+        }
+
+        public static bool TestSetPbrColor(float r, float g, float b, float a, bool emissive = false)
+        {
+            if (PbrTargetEntity() == 0 || TestPbrColorRow(emissive) == 0) return false;
+            float[] values = emissive ? new float[] { r, g, b } : new float[] { r, g, b, a };
+            foreach (float v in values)
+                if (float.IsNaN(v) || float.IsInfinity(v) || v < 0 || (!emissive && v > 1)) return false;
+            for (int i = 0; i < values.Length; i++) SetPbrField((emissive ? 8 : 0) + i, values[i]);
+            return CommitPbrEdit(false);
         }
 
         /// <summary>从 JSON 数组字段解析前 count 个 float。</summary>
-        private static float[] ParsePbrArray(string json, string key, int count, float[] fallback)
+        internal static float[] ParsePbrArray(string json, string key, int count, float[] fallback)
         {
             float[] result = new float[count];
             System.Array.Copy(fallback, result, count);
@@ -1832,88 +1866,28 @@ _bindScriptClickCallback = OnBindScriptClick;
 
         // === 0.3 材质纹理编辑（task-45） ===
 
-        /// <summary>重新读取 AssetDatabase Texture 资产并重建材质 Tab 纹理按钮列表。</summary>
         private static void RefreshMaterialTextureList()
         {
-            if (_textureAssetContainerId == 0) return;
-            for (int i = 0; i < _textureAssetButtonIds.Count; i++)
-            {
-                UI.RemoveWidget(_textureAssetButtonIds[i]);
-            }
-            _textureAssetButtonIds.Clear();
-            _textureAssetButtonPaths.Clear();
-
-            string json = UI.AssetTextureListJson();
-            string[] paths;
-            string[] labels;
-            ParseTextureAssets(json, out paths, out labels);
-            for (int i = 0; i < paths.Length; i++)
-            {
-                ulong button = UI.CreateButton(_textureAssetContainerId, 460f, 26f, labels[i]);
-                UI.SetOnClick(button, _textureAssetClickCallback);
-                _textureAssetButtonIds.Add(button);
-                _textureAssetButtonPaths[button] = paths[i];
-            }
-            if (paths.Length == 0)
-            {
-                ulong placeholder = UI.CreateButton(_textureAssetContainerId, 460f, 26f,
-                    "（无 Texture 资产，请先扫描工程/导入贴图）");
-                _textureAssetButtonIds.Add(placeholder);
-            }
-            SetTextureStatus("纹理: " + paths.Length + " 个 Texture 资产（点击赋给选中实体 PBR albedo）");
+            if (Textures != null) Textures.Reload();
         }
 
-        private static void ParseTextureAssets(string json, out string[] paths, out string[] labels)
+        private static System.Collections.Generic.IEnumerable<string> ParseTextureAssets(string json)
         {
-            System.Collections.Generic.List<string> pathList =
-                new System.Collections.Generic.List<string>();
-            System.Collections.Generic.List<string> labelList =
-                new System.Collections.Generic.List<string>();
-            int texturesIndex = json.IndexOf("\"textures\":[");
-            if (texturesIndex >= 0)
+            int start = json.IndexOf("\"textures\":[", StringComparison.Ordinal);
+            if (start < 0) yield break;
+            for (int open = json.IndexOf('{', start); open >= 0; open = json.IndexOf('{', open + 1))
             {
-                int pos = texturesIndex + "\"textures\":[".Length;
-                while (pos < json.Length)
-                {
-                    int open = json.IndexOf('{', pos);
-                    if (open < 0) break;
-                    int close = json.IndexOf('}', open + 1);
-                    if (close < 0) break;
-                    string segment = json.Substring(open, close - open + 1);
-                    string path = ParsePbrString(segment, "path");
-                    long size = (long)PbrJsonFloat(segment, "size_bytes", 0f);
-                    string format = ParsePbrString(segment, "format");
-                    if (path.Length > 0)
-                    {
-                        string fileName = path;
-                        int slash = path.LastIndexOf('/');
-                        if (slash >= 0) fileName = path.Substring(slash + 1);
-                        pathList.Add(path);
-                        labelList.Add("🖼 " + fileName + "  [" + format + " " + size + "B]");
-                    }
-                    int nextOpen = json.IndexOf('{', close + 1);
-                    if (nextOpen < 0) break;
-                    pos = nextOpen;
-                }
+                int close = json.IndexOf('}', open + 1);
+                if (close < 0) yield break;
+                string path = ParsePbrString(json.Substring(open, close - open + 1), "path");
+                if (!string.IsNullOrEmpty(path)) yield return path;
             }
-            paths = pathList.ToArray();
-            labels = labelList.ToArray();
         }
 
         private static void OnTextureRefreshClick(ulong widgetId)
         {
             RefreshMaterialTextureList();
-            Log.Info("Material", "纹理列表已刷新（" + _textureAssetButtonPaths.Count + " 个）");
-        }
-
-        private static void OnTextureAssetClick(ulong widgetId)
-        {
-            string path;
-            if (!_textureAssetButtonPaths.TryGetValue(widgetId, out path))
-            {
-                return;
-            }
-            AssignPbrTexture(path, true);
+            SetTextureStatus("纹理列表已刷新");
         }
 
         private static void OnTextureClearClick(ulong widgetId)
@@ -1921,56 +1895,26 @@ _bindScriptClickCallback = OnBindScriptClick;
             AssignPbrTexture("", false);
         }
 
-        /// <summary>把纹理路径写入/清除选中实体的 PBR albedo（复用 PBR JSON 接口）。</summary>
-        private static void AssignPbrTexture(string path, bool assign)
+        private static bool AssignPbrTexture(string path, bool assign)
         {
-            if (_gameScene == null || _selectedEntityId == 0)
+            if (PbrTargetEntity() == 0)
             {
-                SetTextureStatus("纹理: 请先在层级中选择实体");
-                return;
+                SetTextureStatus("请先选择带有渲染组件的实体");
+                return false;
             }
-            string existing = UI.SceneGetEntityPbrMaterial(_gameScene.ScenePtr, _selectedEntityId);
-            string json = BuildPbrJsonWithTexture(existing, assign ? path : null);
-            int rc = UI.SceneSetEntityPbrMaterial(_gameScene.ScenePtr, _selectedEntityId, json);
-            if (rc == 0)
+            string source = assign ? (path ?? "").Trim().Replace('\\', '/') : "";
+            if ((assign && source.Length == 0) || !CommitPbrEdit(false, source))
             {
-                int synced = UI.EditorSyncPbrMaterialsNow();
-                if (_pbrPanelBuilt) RefreshPbrMaterialPanel(_selectedEntityId);
-                _propertiesDirty = true;
-                string message = assign ? ("已赋 albedo 纹理: " + path) : "已清除 albedo 纹理";
-                SetTextureStatus("纹理: " + message + "（renderer 覆盖 " + synced + "）");
-                RefreshMaterialTextureStatus();
-                Log.Info("Material", message + " entity=" + _selectedEntityId);
+                SetTextureStatus("纹理设置失败，已保留原材质 " + source);
+                return false;
             }
-            else
-            {
-                SetTextureStatus("纹理: 设置失败 rc=" + rc);
-                Log.Warn("Material", "设置 albedo 纹理失败 rc=" + rc + " entity=" + _selectedEntityId);
-            }
+            SetTextureStatus(assign ? "已绑定基础色纹理 " + source : "已清除基础色纹理");
+            return true;
         }
 
-        /// <summary>在现有 PBR JSON 上设置/清除 albedo_texture_path（缺失字段用默认值）。</summary>
-        private static string BuildPbrJsonWithTexture(string existingJson, string texturePath)
+        public static bool TestAssignPbrTexture(string path)
         {
-            if (string.IsNullOrEmpty(existingJson)) existingJson = "{}";
-            float[] albedo = ParsePbrArray(existingJson, "albedo", 4, new float[] { 1f, 1f, 1f, 1f });
-            float[] emissive = ParsePbrArray(existingJson, "emissive", 3, new float[] { 0f, 0f, 0f });
-            string textureJson = string.IsNullOrEmpty(texturePath)
-                ? "null"
-                : "\"" + EscapeJsonPath(texturePath) + "\"";
-            return "{"
-                + "\"albedo\":[" + FormatPbrFloat(albedo[0]) + "," + FormatPbrFloat(albedo[1]) + ","
-                + FormatPbrFloat(albedo[2]) + "," + FormatPbrFloat(albedo[3]) + "],"
-                + "\"metallic\":" + FormatPbrFloat(PbrJsonFloat(existingJson, "metallic", 0f)) + ","
-                + "\"roughness\":" + FormatPbrFloat(PbrJsonFloat(existingJson, "roughness", 0.5f)) + ","
-                + "\"normal_scale\":" + FormatPbrFloat(PbrJsonFloat(existingJson, "normal_scale", 1f)) + ","
-                + "\"ao\":" + FormatPbrFloat(PbrJsonFloat(existingJson, "ao", 1f)) + ","
-                + "\"emissive\":[" + FormatPbrFloat(emissive[0]) + "," + FormatPbrFloat(emissive[1])
-                + "," + FormatPbrFloat(emissive[2]) + "],"
-                + "\"emissive_strength\":"
-                + FormatPbrFloat(PbrJsonFloat(existingJson, "emissive_strength", 1f)) + ","
-                + "\"albedo_texture_path\":" + textureJson
-                + "}";
+            return AssignPbrTexture(path, !string.IsNullOrWhiteSpace(path));
         }
 
         /// <summary>显示当前选中实体 PBR albedo 纹理路径（无则提示默认贴图）。</summary>
@@ -1992,10 +1936,7 @@ _bindScriptClickCallback = OnBindScriptClick;
 
         private static void SetTextureStatus(string text)
         {
-            if (_textureAssignStatusLabelId != 0)
-            {
-                UI.SetText(_textureAssignStatusLabelId, text);
-            }
+            if (_statusItem != null) _statusItem.Text = text;
         }
 
         // === 0.3 动画状态机（task-47） ===

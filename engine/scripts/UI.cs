@@ -996,6 +996,9 @@ namespace Hezhou
             IntPtr scene, ulong entityId, IntPtr buffer, ulong bufferSize);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate int EditorSyncPbrMaterialsNowDelegate();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public delegate bool EditorPreparePbrTextureDelegate([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
 
         // 0.3 编辑器 Profiler FFI（task-39）
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -1081,6 +1084,46 @@ namespace Hezhou
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate uint TreeViewRangeDelegate(IntPtr handle, ulong treeViewId,
             ulong anchor, ulong target, IntPtr values, uint capacity);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool SetPreviewAspectDelegate(IntPtr handle, ulong id, uint mode);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool PreviewBoundsDelegate(IntPtr handle, ulong id,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeConst = 4)] float[] bounds);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool PreviewPickDelegate(IntPtr handle, ulong id, float x, float y,
+            out float u, out float v);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void SetEditorGridVisibleDelegate([MarshalAs(UnmanagedType.I1)] bool visible);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool SceneWorldBoundsDelegate(IntPtr scene, ulong entityId,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeConst = 6)] float[] bounds);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool SetSceneViewModeDelegate(uint mode);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool GridViewSetCellSizeDelegate(IntPtr handle, ulong gridId, float size);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int GridViewHitTestDelegate(IntPtr handle, ulong gridId, float x, float y);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void TreeNodeSetIconDelegate(IntPtr handle, ulong nodeId, uint icon);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private delegate bool TabWidgetSelectContentDelegate(IntPtr handle, ulong tab, ulong content);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct FfiContext
@@ -1452,6 +1495,17 @@ namespace Hezhou
             public IntPtr ui_dock_transfer;
             public IntPtr ui_tree_view_hit_test;
             public IntPtr ui_tree_view_range;
+            public IntPtr ui_set_preview_aspect;
+            public IntPtr ui_preview_bounds;
+            public IntPtr ui_preview_pick;
+            public IntPtr set_editor_grid_visible;
+            public IntPtr scene_world_bounds;
+            public IntPtr set_scene_view_mode;
+            public IntPtr ui_grid_view_set_cell_size;
+            public IntPtr ui_grid_view_hit_test;
+            public IntPtr ui_tree_node_set_icon;
+            public IntPtr ui_tab_widget_select_content;
+            public IntPtr editor_prepare_pbr_texture;
         }
 
         public static void InitFromContext(IntPtr contextPtr)

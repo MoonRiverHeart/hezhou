@@ -154,94 +154,23 @@ namespace Hezhou
             
             GameState state = _gameScene.GetGameState();
             
-            // Running mode: yaw/pitch camera rotation
+            if (!dragging || !_previewSelected || state == GameState.Paused ||
+                !UI.PreviewPick(_previewWindowId, x, y, out _, out _))
+            {
+                _mouseDragging = false;
+                return;
+            }
+            float dx = x - _lastMouseX;
+            float dy = y - _lastMouseY;
+            _lastMouseX = x;
+            _lastMouseY = y;
+            if (!_mouseDragging) { _mouseDragging = true; return; }
             if (state == GameState.Running)
             {
-                if (!dragging || !_previewSelected)
-                {
-                    _mouseDragging = false;
-                    return;
-                }
-                
-                // 检查鼠标是否在预览窗范围内 — 防止拖出预览窗后仍能旋转视角
-                float[] previewBounds = UI.WidgetGetAbsoluteLayout(_previewWindowId);
-                if (previewBounds != null && previewBounds.Length >= 4)
-                {
-                    float px = previewBounds[0];
-                    float py = previewBounds[1];
-                    float pw = previewBounds[2];
-                    float ph = previewBounds[3];
-                    if (x < px || x > px + pw || y < py || y > py + ph)
-                    {
-                        _mouseDragging = false;
-                        return;
-                    }
-                }
-                
-                if (!_mouseDragging)
-                {
-                    _mouseDragging = true;
-                    _lastMouseX = x;
-                    _lastMouseY = y;
-                    return;
-                }
-                
-                float dx = x - _lastMouseX;
-                float dy = y - _lastMouseY;
-                _lastMouseX = x;
-                _lastMouseY = y;
-                
                 _cameraYaw += dx * 0.01f;
-                _cameraPitch += dy * 0.01f;
-                return;
+                _cameraPitch = Math.Max(-1.57f, Math.Min(1.57f, _cameraPitch + dy * 0.01f));
             }
-            
-            // Editing mode: orbit camera rotation
-            if (state == GameState.Editing)
-            {
-                if (!dragging || !_previewSelected)
-                {
-                    _mouseDragging = false;
-                    return;
-                }
-                
-                // 检查鼠标是否在预览窗范围内 — 防止拖出预览窗后仍能orbit(用绝对坐标匹配鼠标坐标)
-                float[] previewBounds = UI.WidgetGetAbsoluteLayout(_previewWindowId);
-                if (previewBounds != null && previewBounds.Length >= 4)
-                {
-                    float px = previewBounds[0];
-                    float py = previewBounds[1];
-                    float pw = previewBounds[2];
-                    float ph = previewBounds[3];
-                    if (x < px || x > px + pw || y < py || y > py + ph)
-                    {
-                        _mouseDragging = false;
-                        return;
-                    }
-                }
-                
-                if (!_mouseDragging)
-                {
-                    _mouseDragging = true;
-                    _lastMouseX = x;
-                    _lastMouseY = y;
-                    return;
-                }
-                
-                float dx = x - _lastMouseX;
-                float dy = y - _lastMouseY;
-                _lastMouseX = x;
-                _lastMouseY = y;
-                
-                _orbitYaw += dx * 0.005f;
-                _orbitPitch -= dy * 0.005f;
-                // Clamp pitch to avoid flipping
-                if (_orbitPitch > 1.4f) _orbitPitch = 1.4f;
-                if (_orbitPitch < -1.4f) _orbitPitch = -1.4f;
-                return;
-            }
-            
-            _mouseDragging = false;
+            else MoveOrbit(dx, dy);
         }
 
         private static void OnMouseWheel(float deltaX, float deltaY)
@@ -252,10 +181,9 @@ namespace Hezhou
             // Editing mode: orbit camera zoom
             if (state == GameState.Editing && _previewSelected)
             {
-                float zoomSpeed = 0.5f;
-                _orbitDistance -= deltaY * zoomSpeed;
-                if (_orbitDistance < 0.5f) _orbitDistance = 0.5f;
-                if (_orbitDistance > 50f) _orbitDistance = 50f;
+                _orbitDistance = Math.Max(0.3f, Math.Min(80f,
+                    _orbitDistance * (float)Math.Exp(-0.14f * deltaY)));
+                ApplyOrbitCamera();
             }
         }
 
@@ -270,7 +198,8 @@ namespace Hezhou
             const uint KEY_N = 14;
             const uint KEY_O = 15;
             const uint KEY_P = 16;
-            const uint KEY_G = 6;
+            const uint KEY_F = 6;
+            const uint KEY_G = 7;
             const uint KEY_S = 19;
             const uint KEY_Y = 25;
             const uint KEY_Z = 26;
@@ -283,6 +212,7 @@ namespace Hezhou
             bool shift = (modifiers & 1) != 0;
             _ctrlPressed = ctrl;
             _shiftPressed = shift;
+            _altPressed = (modifiers & 4) != 0;
 
             if (pressed && ctrl && !shift && keycode == KEY_G)
             {
@@ -360,6 +290,12 @@ namespace Hezhou
             bool selected = UI.IsPreviewWindowSelected(_previewWindowId);
             GameState currentState = _gameScene != null ? _gameScene.GetGameState() : GameState.Editing;
             
+            if (pressed && currentState == GameState.Editing && !ctrl && !IsCommandPaletteOpen && !_scriptEditorVisible)
+            {
+                if (keycode == KEY_F && _selectedEntityId != 0) { FrameSelection(); return; }
+                if (keycode == KEY_G && selected) { ToggleGrid(); return; }
+            }
+
             // Delete key: delete selected entity (with confirmation dialog)
             if (keycode == KEY_DELETE && pressed)
             {
@@ -379,8 +315,7 @@ namespace Hezhou
                     UI.SetPreviewWindowEditMode(_previewWindowId, true);
                     UI.SetPreviewWindowSelected(_previewWindowId, false);
                     UI.SetText(_runButtonId, "运行");
-                    // Hide pause button — move off-screen since it's a direct toolbar child
-                    UI.SetWidgetLayout(_pauseButtonId, -100f, -100f, 80f, 30f);
+                    LayoutToolbar();
                     // Reset preview border
                     UI.ThemeSetBackground(_previewWindowId, ThemeRole.Canvas);
                     _cameraX = _savedCameraX;
@@ -409,7 +344,7 @@ namespace Hezhou
                 return;
             }
             
-            if (!selected && currentState != GameState.Running) return;
+            if (pressed && !selected && currentState != GameState.Running) return;
             
             if (keycode == KEY_LEFT) _keyLeftPressed = pressed;
             if (keycode == KEY_RIGHT) _keyRightPressed = pressed;
@@ -425,42 +360,13 @@ namespace Hezhou
                 
                 if (currentState == GameState.Editing && _gameScene != null)
                 {
-                    // Use absolute preview window layout (screen coordinates match mouse coordinates)
-                    float[] previewLayout = UI.WidgetGetAbsoluteLayout(_previewWindowId);
-                    if (previewLayout == null || previewLayout.Length < 4) return;
-                    
-                    float previewX = previewLayout[0];
-                    float previewY = previewLayout[1];
-                    float previewWidth = previewLayout[2];
-                    float previewHeight = previewLayout[3];
-                    
-                    if (previewWidth <= 0 || previewHeight <= 0) return;
-                    
-                    float relX = (x - previewX) / previewWidth;
-                    float relY = (y - previewY) / previewHeight;
-                    
-                    float ndcX = (relX - 0.5f) * 2.0f;
-                    float ndcY = (0.5f - relY) * 2.0f;
-                    
-                    float aspect = previewWidth / previewHeight;
-                    float fov = 60.0f;
-                    float tanFov = (float)Math.Tan(fov * 0.5f * Math.PI / 180.0f);
-                    
-                    float dirX = ndcX * tanFov * aspect;
-                    float dirY = ndcY * tanFov;
-                    float dirZ = -1.0f;
-                    
-                    float originX = _cameraX;
-                    float originY = _cameraY;
-                    float originZ = _cameraZ;
-                    
-                    ulong hitEntity = _gameScene.PickEntity(originX, originY, originZ, dirX, dirY, dirZ);
-                    
+                    if (!UI.PreviewPick(_previewWindowId, x, y, out _, out _)) return;
+                    ulong hitEntity = PickPreview(x, y);
                     if (hitEntity != 0)
                     {
-                        _gameScene.SelectEntity(hitEntity);
-                        _statusItem.Text = "选中Entity: " + hitEntity;
-                        UpdatePropertiesPanel(hitEntity);
+                        if (_ctrlPressed) ToggleEntitySelection(hitEntity);
+                        else SelectEntity(hitEntity);
+                        _statusItem.Text = "选中实体 " + hitEntity;
                     }
                     else
                     {
@@ -473,6 +379,38 @@ namespace Hezhou
         }
 
         // === Property Panel Business Logic ===
+
+        private static void UpdateInspectorTitle()
+        {
+            if (_inspectorTitleId == 0) return;
+            string title = "属性检查器";
+            if (_selectedEntityIds.Count > 1)
+                title += "  /  已选 " + _selectedEntityIds.Count + " 个实体";
+            else if (_gameScene != null && _selectedEntityId != 0)
+                title += "  /  " + UI.SceneGetEntityName(_gameScene.ScenePtr, _selectedEntityId);
+            UI.SetText(_inspectorTitleId, title);
+            bool active = _gameScene != null && _selectedEntityId != 0;
+            foreach (KeyValuePair<ulong, ulong> page in _inspectorPages)
+            {
+                UI.SetWidgetVisible(page.Key, !active);
+                UI.SetWidgetVisible(page.Value, active);
+            }
+        }
+
+        private static void ResetSelectedTransform(ulong widgetId)
+        {
+            if (_gameScene == null || _selectedEntityId == 0) return;
+            CaptureUndoSnapshot("重置变换");
+            foreach (ulong id in GetSelectedEntityIdsForEdit())
+            {
+                UI.EntitySetPropertyValueFloat3(_gameScene.ScenePtr, id, "position", 0, 0, 0);
+                UI.EntitySetPropertyValueFloat3(_gameScene.ScenePtr, id, "rotation", 0, 0, 0);
+                UI.EntitySetPropertyValueFloat3(_gameScene.ScenePtr, id, "scale", 1, 1, 1);
+            }
+            _propertiesDirty = true;
+            UpdatePropertiesPanel(_selectedEntityId);
+            _propsTabWidget.SetActive(1);
+        }
 
         private static void UpdatePropertiesPanel(ulong entityId)
         {
@@ -491,6 +429,12 @@ namespace Hezhou
             
             _propertiesDirty = false;
             _selectedEntityId = entityId;
+            UpdateInspectorTitle();
+            float intensity;
+            bool hasLight = UI.EntityGetPropertyValueFloat(_gameScene.ScenePtr, entityId, "light_intensity", out intensity);
+            UI.SetWidgetVisible(_inspectorLightGroup, hasLight);
+            string visible = UI.EntityGetPropertyValueString(_gameScene.ScenePtr, entityId, "visible");
+            UI.SetWidgetVisible(_inspectorMaterialGroup, !string.IsNullOrEmpty(visible));
             foreach (PropertyDescriptor desc in _propertyDescriptors)
             {
                 if (desc.Kind == PropertyKind.Float3)
@@ -581,7 +525,7 @@ namespace Hezhou
                 // 值变化 → 更新UI
                 if (propInfo.WidgetType == "slider")
                 {
-                    UI.SliderSetValue(mainWidgetId, runtimeValue);
+                    SetScriptSliderValue(propInfo, runtimeValue);
                 }
                 else
                 {
@@ -636,8 +580,13 @@ namespace Hezhou
             if (_propsTabWidget == null) return;
             
             _selectedEntityId = 0;
+            // 清空字段后若再次选中同一个实体，必须重新读取参数和脚本绑定。
+            _lastPropertiesEntityId = 0;
             _selectedEntityIds.Clear();
             UpdateSelectionStatus();
+            RefreshPbrMaterialPanel(0);
+            UI.SetWidgetVisible(_inspectorLightGroup, false);
+            UI.SetWidgetVisible(_inspectorMaterialGroup, true);
             ClearScriptBindingUI();
             SyncEntityNodeSelection();
             
@@ -749,6 +698,7 @@ namespace Hezhou
                     UpdateEntityNameInTree(entityId, text);
                 }
             }
+            if (propertyName == "name") UpdateInspectorTitle();
             _propertiesDirty = true;
         }
         
@@ -815,32 +765,16 @@ namespace Hezhou
                 }
                 _scriptRowIds.Clear();
                 
-                // 重建脚本属性控件（清除旧的+创建新的Slider/Input）
                 BuildScriptPropertyWidgets(entityId);
-                
-                if (scriptCount == 0)
-                {
-                    return;
-                }
-                
-                for (int i = 0; i < scriptCount; i++)
-                {
-                    var info = _gameScene.GetScriptBindingInfo(entityId, i);
-                    CreateScriptBindingRow(entityId, i, info);
-                }
             }
         }
-        
+
         // 创建单个脚本绑定行 (HStack + Label + Toggle + Remove)
         private static void CreateScriptBindingRow(ulong entityId, int bindingIndex, ScriptBindingInfo info)
         {
-            string labelText = info.ClassName;
-            
-            ulong scriptRow = UI.CreateHStack(_scriptsListContainerId, 5f);
-            UI.CreateLabel(scriptRow, 160f, 20f, labelText);
-            
-            // Toggle button: [ON] or [OFF] with colored background
-            ulong toggleBtnId = UI.CreateButton(scriptRow, 40f, 20f, info.Enabled ? "[ON]" : "[OFF]");
+            ulong scriptRow = InspectorActions(_scriptsListContainerId);
+            InspectorNote(scriptRow, info.ClassName);
+            ulong toggleBtnId = UI.CreateButton(scriptRow, 0, 0, info.Enabled ? "启用" : "停用");
             UI.SetOnClick(toggleBtnId, _scriptToggleClickCallback);
             _scriptToggleBtnIndices[toggleBtnId] = bindingIndex;
             
@@ -853,7 +787,9 @@ namespace Hezhou
                 UI.ThemeSetBackground(toggleBtnId, ThemeRole.Danger);
             }
             
-            ulong removeBtnId = UI.CreateButton(scriptRow, 40f, 20f, "X");
+            ulong removeBtnId = UI.CreateButton(scriptRow, 0, 0, "移除");
+            UI.ThemeSetBackground(removeBtnId, ThemeRole.ButtonSecondaryBg);
+            UI.ThemeSetText(removeBtnId, ThemeRole.TextPrimary);
             UI.SetOnClick(removeBtnId, _removeScriptClickCallback);
             _removeScriptBtnIndices[removeBtnId] = bindingIndex;
             _scriptRowIds.Add(scriptRow);
@@ -911,7 +847,9 @@ namespace Hezhou
             int count = _gameScene.GetScriptBindingCount(entityId);
             for (int i = 0; i < count; i++)
             {
-                AddScriptPropertyWidgets(entityId, i, _gameScene.GetScriptBindingInfo(entityId, i));
+                ScriptBindingInfo binding = _gameScene.GetScriptBindingInfo(entityId, i);
+                CreateScriptBindingRow(entityId, i, binding);
+                AddScriptPropertyWidgets(entityId, i, binding);
             }
         }
 
@@ -922,14 +860,14 @@ namespace Hezhou
             ulong tree = UI.WidgetGetParent(nodeId);
             if (tree != _projectTreeViewId && tree != _assetSceneTreeId) return;
             bool expanded = UI.TreeViewIsNodeExpanded(tree, nodeId);
-            string category = nodeId == _assetsNodeId ? "Assets"
-                : nodeId == _scenesNodeId ? "Scenes"
-                : nodeId == _scriptsNodeId ? "Scripts"
-                : nodeId == _entitiesNodeId ? "Entities" : null;
-            if (category != null)
+            if (nodeId == _entitiesNodeId || nodeId == _scriptsNodeId)
             {
-                if (expanded) _expandedNodeNames.Add(category);
-                else _expandedNodeNames.Remove(category);
+                if (string.IsNullOrEmpty(_projectSearchQuery))
+                {
+                    if (nodeId == _entitiesNodeId) _entitiesExpanded = expanded;
+                    else _scriptsExpanded = expanded;
+                    UpdateProjectAction();
+                }
                 return;
             }
 
@@ -1017,6 +955,7 @@ namespace Hezhou
         private static void UpdateSelectionStatus()
         {
             if (_selectionItem != null) _selectionItem.Text = "选择: " + _selectedEntityIds.Count;
+            UpdateInspectorTitle();
         }
 
         private static void SelectEntity(ulong entityId)
@@ -1126,55 +1065,78 @@ namespace Hezhou
             }
         }
 
+        // 按组件选择矢量图标。改名、搜索和热重载都不会改变实体类型。
+        private static IconId EntityIcon(ulong entityId)
+        {
+            float intensity;
+            if (UI.EntityGetPropertyValueFloat(_gameScene.ScenePtr, entityId, "light_intensity", out intensity))
+                return IconId.Light;
+            switch (UI.EntityGetPropertyValueString(_gameScene.ScenePtr, entityId, "mesh_path"))
+            {
+                case "builtin://plane": return IconId.Plane;
+                case "builtin://cylinder": return IconId.Cylinder;
+                case null:
+                case "": return IconId.Grid;
+                default: return IconId.Cube;
+            }
+        }
+
         private static void AddEntityNode(ulong tree, ulong root, Dictionary<ulong, ulong> nodes,
-            ulong entityId, ulong parentId, string name)
+            ulong entityId, ulong parentId, string name, IconId icon)
         {
             if (tree == 0 || root == 0) return;
             if (!nodes.TryGetValue(parentId, out ulong parent)) parent = root;
-            ulong node = UI.TreeViewAddNode(tree, parent, "🔷 " + name, entityId, false);
+            ulong node = UI.TreeViewAddNode(tree, parent, name, entityId, false);
             if (node == 0) return;
+            UI.TreeNodeSetIcon(node, icon);
             nodes[entityId] = node;
             if (_expandedEntityIds.Contains(entityId)) UI.TreeViewExpandNode(tree, node);
         }
 
-        private static void AddEntityToTree(ulong entityId, string name)
+        private static void AddEntityToTree(ulong entityId, string name, bool includeScene = true)
         {
-            ulong parent = _gameScene != null ? _gameScene.GetParent(entityId) : 0;
-            AddEntityNode(_assetSceneTreeId, _assetSceneRootId, _sceneEntityNodes, entityId, parent, name);
-
             // 场景页始终显示完整层级，项目页搜索按名称过滤并平铺匹配项。
             bool searching = !string.IsNullOrEmpty(_projectSearchQuery);
-            if (searching && (name ?? "").IndexOf(_projectSearchQuery, StringComparison.OrdinalIgnoreCase) < 0)
-                return;
+            bool match = !searching || (name ?? "").IndexOf(_projectSearchQuery, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!match && !includeScene) return;
+            ulong parent = _gameScene.GetParent(entityId);
+            IconId icon = EntityIcon(entityId);
+            if (includeScene)
+                AddEntityNode(_assetSceneTreeId, _assetSceneRootId, _sceneEntityNodes, entityId, parent, name, icon);
+            if (!match) return;
             AddEntityNode(_projectTreeViewId, _entitiesNodeId, _entityNodeMap,
-                entityId, searching ? 0 : parent, name);
+                entityId, searching ? 0 : parent, name, icon);
+            if (searching && includeScene && _entityNodeMap.Count == 1) UpdateProjectResults();
         }
 
-        private static void ClearEntityNodes()
+        private static void ClearEntityNodes(bool includeScene = true)
         {
             foreach (ulong node in _entityNodeMap.Values)
                 UI.TreeViewRemoveNode(_projectTreeViewId, node);
+            _entityNodeMap.Clear();
+            if (!includeScene) return;
             foreach (ulong node in _sceneEntityNodes.Values)
                 UI.TreeViewRemoveNode(_assetSceneTreeId, node);
-            _entityNodeMap.Clear();
             _sceneEntityNodes.Clear();
         }
 
-        // 一次遍历场景，更新项目树和资产页。
-        private static void RefreshEntityTree()
+        // 输入筛选词时只更新项目树，保留场景页的控件、视口和选中项。
+        private static void RefreshEntityTree(bool includeScene = true)
         {
             if (_projectTreeViewId == 0 || _entitiesNodeId == 0 || _gameScene == null) return;
-            ClearEntityNodes();
+            ClearEntityNodes(includeScene);
             uint rootCount = UI.SceneRootEntityCount(_gameScene.ScenePtr);
             for (uint i = 0; i < rootCount; i++)
             {
                 ulong eid = UI.SceneGetRootEntityIdAt(_gameScene.ScenePtr, i);
                 if (eid != 0)
                 {
-                    AddEntityNodeRecursive(eid);
+                    AddEntityNodeRecursive(eid, includeScene);
                 }
             }
-            SyncEntityNodeSelection();
+            if (includeScene) SyncEntityNodeSelection();
+            else SyncEntityNodeSelection(_projectTreeViewId, _entityNodeMap);
+            UpdateProjectResults();
         }
 
         private static void OnProjectSearchChange(ulong widgetId, string text)
@@ -1183,28 +1145,63 @@ namespace Hezhou
             RefreshProjectSearch();
         }
 
-        // 搜索临时展开匹配分类，不修改用户保存的展开记录。
-        private static void RefreshProjectSearch()
+        private static void SetProjectGroup(ulong group, bool expanded)
         {
-            if (_projectTreeViewId == 0) return;
-            bool searching = !string.IsNullOrEmpty(_projectSearchQuery);
-            RefreshScriptFiles(_projectTreeViewId, _scriptsNodeId, _projectScriptNodes, _projectSearchQuery);
-            if (searching ? _projectScriptNodes.Count != 0 : _expandedNodeNames.Contains("Scripts"))
-                UI.TreeViewExpandNode(_projectTreeViewId, _scriptsNodeId);
-            else
-                UI.TreeViewCollapseNode(_projectTreeViewId, _scriptsNodeId);
-
-            RefreshEntityTree();
-            if (searching ? _entityNodeMap.Count != 0 : _expandedNodeNames.Contains("Entities"))
-                UI.TreeViewExpandNode(_projectTreeViewId, _entitiesNodeId);
-            else
-                UI.TreeViewCollapseNode(_projectTreeViewId, _entitiesNodeId);
+            if (expanded) UI.TreeViewExpandNode(_projectTreeViewId, group);
+            else UI.TreeViewCollapseNode(_projectTreeViewId, group);
         }
 
-        private static void AddEntityNodeRecursive(ulong entityId)
+        private static void UpdateProjectAction()
+        {
+            UI.SetText(_projectAction, !string.IsNullOrEmpty(_projectSearchQuery)
+                ? "清除" : _entitiesExpanded || _scriptsExpanded ? "收起" : "展开");
+        }
+
+        private static void OnProjectTool(ulong id)
+        {
+            if (id == _projectAction)
+            {
+                if (!string.IsNullOrEmpty(_projectSearchQuery))
+                {
+                    UI.InputFieldSetText(_projectSearchInputId, "");
+                    OnProjectSearchChange(_projectSearchInputId, "");
+                    return;
+                }
+                _entitiesExpanded = _scriptsExpanded = !_entitiesExpanded && !_scriptsExpanded;
+                SetProjectGroup(_entitiesNodeId, _entitiesExpanded);
+                SetProjectGroup(_scriptsNodeId, _scriptsExpanded);
+                UpdateProjectAction();
+                return;
+            }
+            if (_assetTabWidget == null) return;
+            ulong content = id == _projectScene ? _assetSceneTreeId : _modelTabContent;
+            if (UI.TabWidgetSelectContent(_assetTabWidget.Id, content) && _assets.Collapsed)
+                ToggleAssetPanel();
+        }
+
+        // 搜索临时展开匹配分类，不修改用户保存的展开记录。
+        private static void UpdateProjectResults()
+        {
+            bool searching = !string.IsNullOrEmpty(_projectSearchQuery);
+            bool empty = searching && _entityNodeMap.Count == 0 && _projectScriptNodes.Count == 0;
+            UI.SetWidgetVisible(_projectTreeViewId, !empty);
+            UI.SetWidgetVisible(_projectNoResults, empty);
+            SetProjectGroup(_scriptsNodeId, searching ? _projectScriptNodes.Count > 0 : _scriptsExpanded);
+            SetProjectGroup(_entitiesNodeId, searching ? _entityNodeMap.Count > 0 : _entitiesExpanded);
+            UpdateProjectAction();
+        }
+
+        private static void RefreshProjectSearch(bool includeScene = false)
+        {
+            if (_projectTreeViewId == 0) return;
+            RefreshScriptFiles(_projectTreeViewId, _scriptsNodeId, _projectScriptNodes, _projectSearchQuery);
+            RefreshEntityTree(includeScene);
+        }
+
+        private static void AddEntityNodeRecursive(ulong entityId, bool includeScene)
         {
             string name = UI.SceneGetEntityName(_gameScene.ScenePtr, entityId);
-            AddEntityToTree(entityId, name);
+            AddEntityToTree(entityId, name, includeScene);
 
             ulong childCount = UI.SceneGetChildCount(_gameScene.ScenePtr, entityId);
             for (ulong i = 0; i < childCount; i++)
@@ -1212,21 +1209,31 @@ namespace Hezhou
                 ulong childId = UI.SceneGetChildId(_gameScene.ScenePtr, entityId, i);
                 if (childId != 0)
                 {
-                    AddEntityNodeRecursive(childId);
+                    AddEntityNodeRecursive(childId, includeScene);
                 }
             }
         }
         
         private static void UpdateEntityNameInTree(ulong entityId, string newName)
         {
-            if (_entityNodeMap.TryGetValue(entityId, out ulong projectNode))
-                UI.TreeNodeSetText(projectNode, "🔷 " + newName);
+            if (!string.IsNullOrEmpty(_projectSearchQuery))
+                RefreshEntityTree(false);
+            else if (_entityNodeMap.TryGetValue(entityId, out ulong projectNode))
+                UI.TreeNodeSetText(projectNode, newName);
             if (_sceneEntityNodes.TryGetValue(entityId, out ulong sceneNode))
-                UI.TreeNodeSetText(sceneNode, "🔷 " + newName);
+                UI.TreeNodeSetText(sceneNode, newName);
         }
 
         private static void OnTreeNodeSelect(ulong widgetId, ulong userData)
         {
+            // 分组整行可展开，点击标题不应清除场景中的选择。
+            if (widgetId == _scriptsNodeId || widgetId == _entitiesNodeId)
+            {
+                SetProjectGroup(widgetId, !UI.TreeViewIsNodeExpanded(_projectTreeViewId, widgetId));
+                OnTreeNodeToggle(widgetId);
+                SyncEntityNodeSelection(_projectTreeViewId, _entityNodeMap);
+                return;
+            }
             // Check if this is a directory tree node selection
             if (_dirItemPaths.TryGetValue(widgetId, out string dirPath))
             {
@@ -1377,60 +1384,6 @@ namespace Hezhou
             UI.PopupMenuHide(popupMenuId);
         }
 
-        private static void RefreshAssetGridView()
-        {
-            // Use _assetModelGridViewId (the actual GridView inside the 模型 tab)
-            // _assetGridViewId is a legacy alias that is never set
-            ulong gridViewId = _assetModelGridViewId != 0 ? _assetModelGridViewId : _assetGridViewId;
-            if (gridViewId == 0) return;
-            
-            UI.GridViewClear(gridViewId);
-
-            string[] names = new string[] { "Cube", "Sphere", "Plane", "Cylinder", "CornellBox" };
-            ulong[] values = new ulong[] { 1, 2, 3, 4, 8 };
-            for (int i = 0; i < names.Length; i++)
-            {
-                if (!string.IsNullOrEmpty(_assetSearchQuery)
-                    && names[i].IndexOf(_assetSearchQuery, StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    continue;
-                }
-                int itemIndex = (int)UI.GridViewAddItem(gridViewId, names[i], values[i]);
-                IconId thumb = IconId.Cube;
-                if (names[i] == "Sphere") thumb = IconId.Sun;
-                else if (names[i] == "Plane") thumb = IconId.Plane;
-                else if (names[i] == "Cylinder") thumb = IconId.Cylinder;
-                else if (names[i] == "CornellBox") thumb = IconId.Grid;
-                UI.GridViewSetItemThumbnail(gridViewId, itemIndex, "icon:" + (int)thumb);
-            }
-        }
-
-        private static void OnAssetSearchChange(ulong widgetId, string text)
-        {
-            _assetSearchQuery = text ?? "";
-            RefreshAssetGridView();
-        }
-        
-        private static string FindMaterialAtPoint(float x, float y)
-        {
-            foreach (var entry in _materialButtons)
-            {
-                float[] layout = UI.WidgetGetAbsoluteLayout(entry.Key);
-                if (layout == null || layout.Length < 4) continue;
-                if (x >= layout[0] && x <= layout[0] + layout[2]
-                    && y >= layout[1] && y <= layout[1] + layout[3])
-                    return entry.Value;
-            }
-            return null;
-        }
-
-        private static void OnMaterialButtonClick(ulong widgetId)
-        {
-            string name;
-            if (!_materialButtons.TryGetValue(widgetId, out name)) return;
-            AssignMaterial(_selectedEntityId, name);
-        }
-
         private static void AssignMaterial(ulong entityId, string materialName)
         {
             if (_gameScene == null || entityId == 0 || string.IsNullOrEmpty(materialName))
@@ -1455,123 +1408,6 @@ namespace Hezhou
             return UI.SceneGetEntityMaterial(_gameScene.ScenePtr, entityId);
         }
 
-        private static void RefreshTextureGridView()
-        {
-            if (_assetTextureGridViewId == 0) return;
-            UI.GridViewClear(_assetTextureGridViewId);
-            int categoryCount = AssetLibrary.GetCategoryCount();
-            int total = 0;
-            for (int c = 0; c < categoryCount; c++)
-            {
-                string category = AssetLibrary.GetCategoryName(c);
-                if (category == null) continue;
-                if (category.IndexOf("Texture", StringComparison.OrdinalIgnoreCase) < 0
-                    && category.IndexOf("纹理", StringComparison.Ordinal) < 0) continue;
-                int count = AssetLibrary.GetAssetCount(c);
-                for (int i = 0; i < count; i++)
-                {
-                    AssetInfo info = AssetLibrary.GetAssetInfo(c, i);
-                    int index = (int)UI.GridViewAddItem(_assetTextureGridViewId, info.Name, info.Id);
-                    string thumb = "tex:solid";
-                    if (info.Name != null && info.Name.IndexOf("Checker", StringComparison.OrdinalIgnoreCase) >= 0) thumb = "tex:checker";
-                    else if (info.Name != null && info.Name.IndexOf("UV", StringComparison.OrdinalIgnoreCase) >= 0) thumb = "tex:uv";
-                    if (info.Description != null)
-                    {
-                        int fromIdx = info.Description.IndexOf("from ", StringComparison.Ordinal);
-                        string path = fromIdx >= 0 ? info.Description.Substring(fromIdx + 5).Trim() : info.Description.Trim();
-                        if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-                        {
-                            ulong imageId = LoadUiTextureId(path);
-                            if (imageId != 0) thumb = "img:" + imageId;
-                        }
-                        else if (path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string pixels = DecodeBmpThumbnail(path);
-                            if (pixels != null) thumb = pixels;
-                        }
-                    }
-                    UI.GridViewSetItemThumbnail(_assetTextureGridViewId, index, thumb);
-                    total++;
-                }
-            }
-            _textureTabItemCount = total;
-        }
-
-        private static void OnTextureGridClick(ulong widgetId, int index, ulong userData)
-        {
-            int categoryCount = AssetLibrary.GetCategoryCount();
-            for (int c = 0; c < categoryCount; c++)
-            {
-                int count = AssetLibrary.GetAssetCount(c);
-                for (int i = 0; i < count; i++)
-                {
-                    AssetInfo info = AssetLibrary.GetAssetInfo(c, i);
-                    if (info.Id == userData)
-                    {
-                        if (_statusItem != null) _statusItem.Text = "纹理: " + info.Name;
-                        return;
-                    }
-                }
-            }
-        }
-
-        public static int TestTextureCount() { return _textureTabItemCount; }
-
-        private static void RefreshMaterialGridView()
-        {
-            if (_assetMaterialGridViewId == 0) return;
-            UI.GridViewClear(_assetMaterialGridViewId);
-            int categoryCount = AssetLibrary.GetCategoryCount();
-            for (int c = 0; c < categoryCount; c++)
-            {
-                string category = AssetLibrary.GetCategoryName(c);
-                if (category == null) continue;
-                if (category.IndexOf("Material", StringComparison.OrdinalIgnoreCase) < 0
-                    && category.IndexOf("材质", StringComparison.Ordinal) < 0) continue;
-                int count = AssetLibrary.GetAssetCount(c);
-                for (int i = 0; i < count; i++)
-                {
-                    AssetInfo info = AssetLibrary.GetAssetInfo(c, i);
-                    int itemIndex = (int)UI.GridViewAddItem(_assetMaterialGridViewId, info.Name, info.Id);
-                    UI.GridViewSetItemThumbnail(_assetMaterialGridViewId, itemIndex, "icon:9");
-                }
-            }
-        }
-
-        private static void OnMaterialGridClick(ulong widgetId, int index, ulong userData)
-        {
-            _selectedMaterialId = userData;
-            int categoryCount = AssetLibrary.GetCategoryCount();
-            for (int c = 0; c < categoryCount; c++)
-            {
-                int count = AssetLibrary.GetAssetCount(c);
-                for (int i = 0; i < count; i++)
-                {
-                    AssetInfo info = AssetLibrary.GetAssetInfo(c, i);
-                    if (info.Id == userData)
-                    {
-                        if (_statusItem != null) _statusItem.Text = "材质: " + info.Name;
-                        return;
-                    }
-                }
-            }
-        }
-
-        public static int TestMaterialCount()
-        {
-            int total = 0;
-            int categoryCount = AssetLibrary.GetCategoryCount();
-            for (int c = 0; c < categoryCount; c++)
-            {
-                string category = AssetLibrary.GetCategoryName(c);
-                if (category == null) continue;
-                if (category.IndexOf("Material", StringComparison.OrdinalIgnoreCase) >= 0
-                    || category.IndexOf("材质", StringComparison.Ordinal) >= 0)
-                    total += AssetLibrary.GetAssetCount(c);
-            }
-            return total;
-        }
-
         public static ulong TestGetAssetTab()
         {
             return _assetTabWidget != null ? _assetTabWidget.GetActive() : 99;
@@ -1587,44 +1423,21 @@ namespace Hezhou
             if (_assetTabWidget != null) _assetTabWidget.SetActive(index);
         }
 
-        private static void OnGridViewClick(ulong widgetId, int index, ulong userData)
-        {
-            if (_gameScene != null && userData != 0)
-            {
-                // userData: 1=Cube, 2=Sphere, 3=Plane, 4=Cylinder, 8=CornellBox
-                // MeshType index: 0=Cube, 1=Sphere, 2=Plane, 3=Cylinder, 7=CornellBox
-                int meshType = (int)userData - 1;
-                // Special case: CornellBox userData=8 → meshType=7
-                if (userData == 8) meshType = 7;
-                CaptureUndoSnapshot();
-                ulong entityId = _gameScene.CreateMeshEntity(meshType);
-                if (entityId != 0)
-                {
-                    string[] meshNames = { "Cube", "Sphere", "Plane", "Cylinder", "Cone", "Custom", "Bunny", "CornellBox" };
-                    string name = meshNames[meshType];
-                    UI.SceneSetEntityName(_gameScene.ScenePtr, entityId, name);
-                    AddEntityToTree(entityId, name);
-SelectEntity(entityId);
-                    _statusItem.Text = $"从资产库创建{name}: {entityId}";
-                }
-            }
-        }
-
         // === Menu Event Handlers ===
 
         private static void OnNewClick(ulong widgetId)
         {
-            UI.PopupMenuShow(_fileMenuId, 10f, TOOLBAR_HEIGHT);
+            UI.PopupMenuShow(_fileMenuId, 40f + 0 * (_screenWidth < 1150f ? 56f : 90f), TOOLBAR_HEIGHT);
         }
         
         private static void OnOpenClick(ulong widgetId)
         {
-            UI.PopupMenuShow(_openMenuId, 90f, TOOLBAR_HEIGHT);
+            UI.PopupMenuShow(_openMenuId, 40f + 1 * (_screenWidth < 1150f ? 56f : 90f), TOOLBAR_HEIGHT);
         }
         
         private static void OnSaveClick(ulong widgetId)
         {
-            UI.PopupMenuShow(_saveMenuId, 170f, TOOLBAR_HEIGHT);
+            UI.PopupMenuShow(_saveMenuId, 40f + 2 * (_screenWidth < 1150f ? 56f : 90f), TOOLBAR_HEIGHT);
         }
         
         private static void OnRunClick(ulong widgetId)
@@ -1638,12 +1451,16 @@ SelectEntity(entityId);
             var currentState = _gameScene.GetGameState();
             if (currentState == GameState.Editing)
             {
+                _savedCameraX = _cameraX;
+                _savedCameraY = _cameraY;
+                _savedCameraZ = _cameraZ;
+                _savedCameraYaw = _cameraYaw;
+                _savedCameraPitch = _cameraPitch;
                 _gameScene.SetGameState(GameState.Running);
                 UI.SetRendererGameState(1);
                 UI.SetPreviewWindowEditMode(_previewWindowId, false);
                 UI.SetText(_runButtonId, "编辑");
-                // Show pause button — position right after run button in toolbar
-                UI.SetWidgetLayout(_pauseButtonId, 375f, 5f, 80f, 30f);
+                LayoutToolbar();
                 UI.SetText(_pauseButtonId, "暂停");
                 // Set preview border blue for Running
                 UI.ThemeSetBackground(_previewWindowId, ThemeRole.SelectionBg);
@@ -1654,9 +1471,8 @@ SelectEntity(entityId);
                 _gameScene.SetGameState(GameState.Editing);
                 UI.SetRendererGameState(0);
                 UI.SetPreviewWindowEditMode(_previewWindowId, true);
-UI.SetText(_runButtonId, "运行");
-                // Hide pause button — move off-screen
-                UI.SetWidgetLayout(_pauseButtonId, -100f, -100f, 80f, 30f);
+                UI.SetText(_runButtonId, "运行");
+                LayoutToolbar();
                 // Reset preview border to default
                 UI.ThemeSetBackground(_previewWindowId, ThemeRole.Canvas);
                 _cameraX = _savedCameraX;
@@ -1905,7 +1721,9 @@ UI.SetText(_runButtonId, "运行");
                 if (!string.IsNullOrEmpty(query) && file.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
                 ulong id = UI.TreeViewAddNode(tree, parent, file, 0, false);
-                if (id != 0) nodes[id] = Path.Combine("scripts", file);
+                if (id == 0) continue;
+                UI.TreeNodeSetIcon(id, IconId.File);
+                nodes[id] = Path.Combine("scripts", file);
             }
         }
 
@@ -2289,12 +2107,17 @@ UI.SetText(_runButtonId, "运行");
                         // 通过MainWidgetId直接查找propInfo
                         if (!_scriptPropertyInfoMap.TryGetValue(savedValue.MainWidgetId, out ScriptPropertyInfo propInfo)) continue;
 
-                        // 更新Slider/Input显示值
-                        UI.SliderSetValue(propInfo.MainWidgetId, clampedValue);
-
-                        // 更新Slider范围和步长（从.cs文件读取）
-                        UI.SliderSetRange(propInfo.MainWidgetId, effectiveMin, effectiveMax);
-                        UI.SliderSetStep(propInfo.MainWidgetId, effectiveStep);
+                        // 先恢复取值范围，再设置数值，避免按上次的范围截断。
+                        if (propInfo.WidgetType == "slider")
+                        {
+                            UI.SliderSetRange(propInfo.MainWidgetId, effectiveMin, effectiveMax);
+                            UI.SliderSetStep(propInfo.MainWidgetId, effectiveStep);
+                            SetScriptSliderValue(propInfo, clampedValue);
+                        }
+                        else
+                        {
+                            UI.InputFieldSetText(propInfo.MainWidgetId, clampedValue.ToString(CultureInfo.InvariantCulture));
+                        }
 
                         // 更新Min/Max/Step/Initial输入框（从.cs文件读取）
                         UI.InputFieldSetText(propInfo.MinInputId, effectiveMin.ToString(CultureInfo.InvariantCulture));
@@ -2348,6 +2171,7 @@ UI.SetText(_runButtonId, "运行");
             ScanScripts();
             RefreshScriptFiles(_assetScriptTreeId, _assetScriptRootId, _assetScriptNodes, "");
             RefreshScriptFiles(_projectTreeViewId, _scriptsNodeId, _projectScriptNodes, _projectSearchQuery);
+            if (_projectTreeViewId != 0) UpdateProjectResults();
             
             if (_scriptDropdownId != 0)
             {
@@ -2471,7 +2295,7 @@ UI.SetText(_runButtonId, "运行");
         
         private static void OnTabSelect(ulong widgetId, ulong index)
         {
-            string[] tabNames = new string[] { "几何", "位置", "渲染", "运动", "物理" };
+            string[] tabNames = { "对象", "变换", "渲染", "脚本", "物理", "纹理" };
             string tabName = ((int)index < tabNames.Length) ? tabNames[(int)index] : "未知";
             _statusItem.Text = "属性页: " + tabName;
             SaveDockLayout();
@@ -2490,11 +2314,6 @@ UI.SetText(_runButtonId, "运行");
             {
                 _currentPipeline = selectedPipeline;
                 Log.Info("Editor", "管线切换成功: " + selectedPipeline);
-                // 更新管线信息Label
-                if (_pipelineInfoLabelId != 0)
-                {
-                    UI.SetText(_pipelineInfoLabelId, "当前管线: " + _currentPipeline);
-                }
             }
             else
             {
@@ -2650,17 +2469,8 @@ UI.SetText(_runButtonId, "运行");
                 _gameScene.RemoveEntity(eid);
             }
 
-            ulong cubeId = _gameScene.CreateCube();
-            UI.SceneSetEntityName(_gameScene.ScenePtr, cubeId, "Cube");
-            AddEntityToTree(cubeId, "Cube");
-
-            ulong planeId = _gameScene.CreatePlane();
-            UI.SceneSetEntityName(_gameScene.ScenePtr, planeId, "Plane");
-            AddEntityToTree(planeId, "Plane");
-
-            ulong lightId = _gameScene.CreateDirectionalLight();
-            UI.SceneSetEntityName(_gameScene.ScenePtr, lightId, "DirectionalLight");
-            AddEntityToTree(lightId, "DirectionalLight");
+            PopulateStarterScene();
+            RefreshEntityTree();
 
             _gameScene.ClearSelection();
             ClearPropertiesPanel();
@@ -3040,8 +2850,13 @@ UI.SetText(_runButtonId, "运行");
         {
             if (_isRestoringSnapshot || _gameScene == null) return;
 
-            string snapshot = UI.SceneSnapshotJson(_gameScene.ScenePtr);
-            if (string.IsNullOrEmpty(snapshot)) return;
+            PushUndoSnapshot(UI.SceneSnapshotJson(_gameScene.ScenePtr), label);
+        }
+
+        // 易失败的操作先保存旧场景，写入成功后再提交，避免失败时丢失重做历史。
+        private static void PushUndoSnapshot(string snapshot, string label)
+        {
+            if (_isRestoringSnapshot || string.IsNullOrEmpty(snapshot)) return;
 
             // 连续输入时避免压入完全相同快照。
             if (_undoSnapshots.Count > 0
@@ -3142,6 +2957,9 @@ UI.SetText(_runButtonId, "运行");
         {
             if (_gameScene == null || string.IsNullOrEmpty(json)) return;
 
+            // 撤销使用保留实体 ID 的场景快照。只恢复仍存在的主选项。
+            ulong selected = _selectedEntityId;
+            ulong tab = _propsTabWidget == null ? 0 : _propsTabWidget.GetActive();
             _isRestoringSnapshot = true;
             try
             {
@@ -3152,8 +2970,14 @@ UI.SetText(_runButtonId, "运行");
                     return;
                 }
 
+                UI.EditorSyncPbrMaterialsNow();
                 RefreshSceneTreeAfterLoad();
                 RecreateAllScriptInstances();
+                if (selected != 0 && (_entityNodeMap.ContainsKey(selected) || _sceneEntityNodes.ContainsKey(selected)))
+                {
+                    SelectEntity(selected);
+                    if (_propsTabWidget != null && tab < _propsTabWidget.GetTabCount()) _propsTabWidget.SetActive(tab);
+                }
             }
             finally
             {
@@ -3242,7 +3066,6 @@ UI.SetText(_runButtonId, "运行");
         {
             if (_projectTreeViewId == 0) return;
             if (_scriptsNodeId != 0) UI.TreeViewCollapseNode(_projectTreeViewId, _scriptsNodeId);
-            if (_scenesNodeId != 0) UI.TreeViewExpandNode(_projectTreeViewId, _scenesNodeId);
             if (_entitiesNodeId != 0) UI.TreeViewExpandNode(_projectTreeViewId, _entitiesNodeId);
             foreach (var entry in _entityNodeMap)
             {
@@ -3394,13 +3217,6 @@ UI.SetText(_runButtonId, "运行");
             HandleFloat3ComponentChange("position", 0, x.ToString(CultureInfo.InvariantCulture));
         }
 
-        public static void TestSetAssetSearch(string text)
-        {
-            _assetSearchQuery = text ?? "";
-            if (_assetSearchInputId != 0) UI.InputFieldSetText(_assetSearchInputId, _assetSearchQuery);
-            RefreshAssetGridView();
-        }
-
         public static bool TestSelectSceneTabEntity(ulong entityId)
         {
             if (!_sceneEntityNodes.TryGetValue(entityId, out ulong sceneNode)
@@ -3408,7 +3224,7 @@ UI.SetText(_runButtonId, "运行");
             ulong previous = _assetTabWidget.GetActive();
             try
             {
-                _assetTabWidget.SetActive(_textureDockedRight ? 3UL : 4UL);
+                OnProjectTool(_projectScene);
                 UI.TreeViewSetSelected(_assetSceneTreeId, sceneNode);
                 OnTreeNodeSelect(sceneNode, UI.TreeNodeGetUserData(sceneNode));
                 return _selectedEntityId == entityId
@@ -3426,7 +3242,7 @@ UI.SetText(_runButtonId, "运行");
             ulong previous = _assetTabWidget.GetActive();
             try
             {
-                _assetTabWidget.SetActive(_textureDockedRight ? 2UL : 3UL);
+                UI.TabWidgetSelectContent(_assetTabWidget.Id, _assetScriptTreeId);
                 foreach (var entry in _assetScriptNodes)
                 {
                     if (Path.GetFileName(entry.Value) != fileName) continue;
@@ -3442,6 +3258,11 @@ UI.SetText(_runButtonId, "运行");
                 _assetTabWidget.SetActive(previous);
             }
         }
+
+        public static void TestProjectAction() { OnProjectTool(_projectAction); }
+        public static void TestProjectTab(bool scene) { OnProjectTool(scene ? _projectScene : _projectModels); }
+        public static void TestToggleProjectScripts() { OnTreeNodeSelect(_scriptsNodeId, 0); }
+        public static int TestProjectMatchCount() { return _entityNodeMap.Count + _projectScriptNodes.Count; }
 
         public static bool TestProjectScriptsExpanded()
         {
@@ -3520,12 +3341,12 @@ UI.SetText(_runButtonId, "运行");
                 // Update button text and color
                 if (newEnabled)
                 {
-                    UI.SetText(widgetId, "[ON]");
+                    UI.SetText(widgetId, "启用");
                     UI.ThemeSetBackground(widgetId, ThemeRole.Success);
                 }
                 else
                 {
-                    UI.SetText(widgetId, "[OFF]");
+                    UI.SetText(widgetId, "停用");
                     UI.ThemeSetBackground(widgetId, ThemeRole.Danger);
                 }
                 
@@ -3565,6 +3386,12 @@ UI.SetText(_runButtonId, "运行");
             Log.Info("Editor", "脚本属性Input修改(runtime): " + propInfo.ClassName + "." + propInfo.PropertyName + "=" + value);
         }
         
+        private static void SetScriptSliderValue(ScriptPropertyInfo info, float value)
+        {
+            UI.SliderSetValue(info.MainWidgetId, value);
+            UI.SetText(info.ValueLabelId, "当前值  " + FormatPbrFloat(value));
+        }
+
         private static void OnScriptPropertySliderChange(ulong widgetId, float value)
         {
             if (!_scriptPropertyInfoMap.TryGetValue(widgetId, out ScriptPropertyInfo propInfo))
@@ -3572,6 +3399,7 @@ UI.SetText(_runButtonId, "运行");
                 return;
             }
             
+            UI.SetText(propInfo.ValueLabelId, "当前值  " + FormatPbrFloat(value));
             // Slider拖动只修改runtime值，不触发.cs写回
             if (_scriptTypeRegistry.TryGetValue(propInfo.ClassName, out Type scriptType))
             {
@@ -3667,7 +3495,7 @@ UI.SetText(_runButtonId, "运行");
             {
                 if (propInfo.WidgetType == "slider")
                 {
-                    UI.SliderSetValue(propInfo.MainWidgetId, value);
+                    SetScriptSliderValue(propInfo, value);
                 }
                 else
                 {

@@ -1,3 +1,4 @@
+pub(crate) mod thumbnail;
 use crate::canvas::*;
 use crate::event::*;
 use crate::font_atlas::FontAtlas;
@@ -85,6 +86,22 @@ impl GridView {
         self
     }
 
+    pub fn set_cell_size(&mut self, size: f32) -> bool {
+        if !size.is_finite() || size < 32. {
+            return false;
+        }
+        let anchor = self.selected_index.or_else(|| self.grid().visible().next());
+        self.cell_size = size;
+        if let Some(index) = anchor {
+            self.scroll_offset = self.grid().reveal(index);
+        }
+        self.pressed_index = None;
+        self.hovered_index = None;
+        self.calculate_layout();
+        self.flags.dirty_render = true;
+        true
+    }
+
     pub fn with_spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing.max(0.);
         self
@@ -162,11 +179,6 @@ impl GridView {
         if !scale.is_finite() || scale <= 0. {
             return;
         }
-        let factor = scale / self.content_scale;
-        self.cell_size *= factor;
-        self.spacing *= factor;
-        self.padding *= factor;
-        self.scroll_offset *= factor;
         self.content_scale = scale;
         self.calculate_layout();
         self.flags.dirty_render = true;
@@ -190,12 +202,14 @@ impl GridView {
     }
 
     fn grid(&self) -> luma_ui::grid::Grid {
-        let viewport =
-            luma_ui::Rect::new(0., 0., self.layout.width, self.layout.height).inset(self.padding);
-        luma_ui::grid::Grid::new(
+        let viewport = crate::luma::bounds(&self.layout, self.content_scale).inset(self.padding);
+        // 大缩略图给文件名多留一点横向空间，短视口避免只差几像素就滚动。
+        let width = self.cell_size + (self.cell_size - 48.).clamp(0., 16.);
+        let height = self.cell_size.min(viewport.h.max(self.cell_size * 0.9));
+        luma_ui::grid::Grid::adaptive(
             viewport,
             self.items.len(),
-            [self.cell_size; 2],
+            [width, height],
             self.spacing,
             self.scroll_offset,
         )
@@ -207,8 +221,9 @@ impl GridView {
         self.scroll_offset = grid.offset();
     }
 
-    fn get_item_at_position(&self, x: f32, y: f32) -> Option<usize> {
-        self.grid().hit([x, y])
+    pub(crate) fn get_item_at_position(&self, x: f32, y: f32) -> Option<usize> {
+        self.grid()
+            .hit([x / self.content_scale, y / self.content_scale])
     }
 }
 
@@ -300,229 +315,114 @@ impl Widget for GridView {
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
-        let width = self.layout.width;
-        let height = self.layout.height;
-
-        canvas.set_clip_rect(Rect::new(0.0, 0.0, width, height));
-        canvas.draw_rect(Rect::new(0.0, 0.0, width, height), &self.style);
+        use crate::luma::{self, ScaledCanvas};
+        use luma_ui::controls::ControlPainter;
+        let s = self.content_scale;
+        let bounds = luma::bounds(&self.layout, s);
         let grid = self.grid();
-        let p = self.padding;
-        canvas.set_clip_rect(Rect::new(
-            p,
-            p,
-            (width - 2. * p).max(0.),
-            (height - 2. * p).max(0.),
-        ));
-        let text_style = TextStyle::new()
-            .with_size(12.0 * self.content_scale)
-            .with_color(crate::theme::colors().text_primary)
+        let t = luma::theme();
+        let physical = |r: luma_ui::Rect| Rect::new(r.x * s, r.y * s, r.w * s, r.h * s);
+        let area = bounds.inset(self.padding);
+        canvas.set_clip_rect(physical(bounds));
+        canvas.draw_rect(physical(bounds), &self.style);
+        canvas.set_clip_rect(physical(area));
+        let caption = TextStyle::new()
+            .with_size(12. * s)
+            .with_color(luma::color(t.text))
             .with_alignment(TextAlignment {
                 horizontal: HorizontalAlignment::Center,
                 vertical: VerticalAlignment::Center,
             });
-
+        if self.items.is_empty() {
+            canvas.draw_caption(physical(area), "没有匹配项", &caption);
+        }
         for i in grid.visible() {
             let item = &self.items[i];
-            let cell = grid.cell(i);
-            let (x, y) = (cell.x, cell.y);
-            let is_hovered = self.hovered_index == Some(i);
-            let is_selected = item.is_selected;
-
-            let bg_color = if is_selected {
-                crate::theme::colors().selection_bg
-            } else if is_hovered {
-                crate::theme::colors().hover
-            } else {
-                crate::theme::colors().canvas
-            };
-
-            let cell_style = Style::new().with_background(bg_color);
-            canvas.draw_rect(Rect::new(x, y, self.cell_size, self.cell_size), &cell_style);
-
-            let thumb_height = self.cell_size - 20.0 * self.content_scale;
-            let thumb_color = crate::theme::colors().scrollbar_thumb;
-            let thumb_style = Style::new().with_background(thumb_color);
-            canvas.draw_rect(
-                Rect::new(
-                    x + 4.0 * self.content_scale,
-                    y + 4.0 * self.content_scale,
-                    self.cell_size - 8.0 * self.content_scale,
-                    thumb_height - 8.0 * self.content_scale,
-                ),
-                &thumb_style,
+            let slot = grid.paint_tile(
+                &mut ScaledCanvas::new(canvas, s),
+                i,
+                t,
+                self.hovered_index == Some(i),
+                item.is_selected,
             );
-
-            let image_thumb = item
-                .thumbnail
-                .as_ref()
-                .and_then(|t| t.strip_prefix("img:"))
-                .and_then(|v| v.parse::<u64>().ok());
-            if let Some(image_id) = image_thumb {
-                let tx = x + 4.0 * self.content_scale;
-                let ty = y + 4.0 * self.content_scale;
-                let tw = self.cell_size - 8.0 * self.content_scale;
-                let th = thumb_height - 8.0 * self.content_scale;
-                if let Some(region) = crate::font_atlas::get_image_region(image_id) {
+            let thumb = item.thumbnail.as_deref().unwrap_or_default();
+            if let Some(id) = thumb.strip_prefix("img:").and_then(|v| v.parse().ok()) {
+                if let Some(region) = crate::font_atlas::get_image_region(id) {
                     canvas.draw_image(
-                        Rect::new(tx, ty, tw, th),
-                        image_id,
+                        physical(slot.contain(region.width as f32, region.height as f32)),
+                        id,
                         Rect::new(region.uv_x, region.uv_y, region.uv_w, region.uv_h),
                     );
                 }
             } else {
-                let pixel_thumb = item
-                    .thumbnail
-                    .as_ref()
-                    .and_then(|t| t.strip_prefix("pixels:"));
-                if let Some(hex) = pixel_thumb {
-                    let tx = x + 4.0 * self.content_scale;
-                    let ty = y + 4.0 * self.content_scale;
-                    let tw = self.cell_size - 8.0 * self.content_scale;
-                    let th = thumb_height - 8.0 * self.content_scale;
-                    let cw = tw / 8.0;
-                    let ch = th / 8.0;
-                    if hex.len() >= 8 * 8 * 6 {
-                        for py in 0..8usize {
-                            for px in 0..8usize {
-                                let off = (py * 8 + px) * 6;
-                                let r = u8::from_str_radix(&hex[off..off + 2], 16).unwrap_or(0)
-                                    as f32
-                                    / 255.0;
-                                let g = u8::from_str_radix(&hex[off + 2..off + 4], 16).unwrap_or(0)
-                                    as f32
-                                    / 255.0;
-                                let b = u8::from_str_radix(&hex[off + 4..off + 6], 16).unwrap_or(0)
-                                    as f32
-                                    / 255.0;
-                                let st = Style::new().with_background(Color::new(r, g, b, 1.0));
-                                canvas.draw_rect(
-                                    Rect::new(
-                                        tx + px as f32 * cw,
-                                        ty + py as f32 * ch,
-                                        cw + 0.5,
-                                        ch + 0.5,
-                                    ),
-                                    &st,
-                                );
-                            }
+                let square = slot.contain(1., 1.);
+                let mut painter = ScaledCanvas::new(canvas, s);
+                if let Some(hex) = thumb.strip_prefix("pixels:") {
+                    if hex.len() >= 8 * 8 * 6 && hex.is_ascii() {
+                        for (idx, rgb) in hex.as_bytes().chunks_exact(6).take(64).enumerate() {
+                            let color = std::str::from_utf8(rgb)
+                                .ok()
+                                .and_then(|v| u32::from_str_radix(v, 16).ok())
+                                .unwrap_or(0);
+                            let size = square.w / 8.;
+                            painter.rounded(
+                                luma_ui::Rect::new(
+                                    square.x + (idx % 8) as f32 * size,
+                                    square.y + (idx / 8) as f32 * size,
+                                    size,
+                                    size,
+                                ),
+                                0.,
+                                color,
+                            );
+                        }
+                    }
+                } else if let Some(kind) = thumb.strip_prefix("tex:") {
+                    let n = match kind {
+                        "checker" => 6,
+                        "uv" => 3,
+                        _ => 1,
+                    };
+                    let size = square.w / n as f32;
+                    for y in 0..n {
+                        for x in 0..n {
+                            let color = match kind {
+                                "uv" => [0xe85858, 0x55ba71, 0x548de9][y],
+                                "checker" if (x + y) % 2 == 0 => 0x494f5b,
+                                _ => 0xf5f5f5,
+                            };
+                            painter.rounded(
+                                luma_ui::Rect::new(
+                                    square.x + x as f32 * size,
+                                    square.y + y as f32 * size,
+                                    size,
+                                    size,
+                                ),
+                                0.,
+                                color,
+                            );
                         }
                     }
                 } else {
-                    let texture_kind = item.thumbnail.as_ref().and_then(|t| t.strip_prefix("tex:"));
-                    if let Some(kind) = texture_kind {
-                        let tx = x + 4.0 * self.content_scale;
-                        let ty = y + 4.0 * self.content_scale;
-                        let tw = self.cell_size - 8.0 * self.content_scale;
-                        let th = thumb_height - 8.0 * self.content_scale;
-                        if kind == "checker" {
-                            let cells = 5usize;
-                            let cw = tw / cells as f32;
-                            let ch = th / cells as f32;
-                            for cy in 0..cells {
-                                for cx in 0..cells {
-                                    let light = (cx + cy) % 2 == 0;
-                                    let c = if light {
-                                        Color::new(0.85, 0.85, 0.85, 1.0)
-                                    } else {
-                                        Color::new(0.25, 0.25, 0.25, 1.0)
-                                    };
-                                    let st = Style::new().with_background(c);
-                                    canvas.draw_rect(
-                                        Rect::new(tx + cx as f32 * cw, ty + cy as f32 * ch, cw, ch),
-                                        &st,
-                                    );
-                                }
-                            }
-                        } else if kind == "uv" {
-                            let h = th / 3.0;
-                            let st_r = Style::new().with_background(Color::new(0.9, 0.2, 0.2, 1.0));
-                            let st_g = Style::new().with_background(Color::new(0.2, 0.9, 0.3, 1.0));
-                            let st_b =
-                                Style::new().with_background(Color::new(0.2, 0.4, 0.95, 1.0));
-                            canvas.draw_rect(Rect::new(tx, ty, tw, h), &st_r);
-                            canvas.draw_rect(Rect::new(tx, ty + h, tw, h), &st_g);
-                            canvas.draw_rect(Rect::new(tx, ty + h * 2.0, tw, h), &st_b);
-                        } else {
-                            let st =
-                                Style::new().with_background(Color::new(0.95, 0.95, 0.95, 1.0));
-                            canvas.draw_rect(Rect::new(tx, ty, tw, th), &st);
-                        }
-                    } else {
-                        let fallback_icon = match item.label.as_str() {
-                            "Cube" => Some(5u32),
-                            "Sphere" => Some(21u32),
-                            "Plane" => Some(14u32),
-                            "Cylinder" => Some(6u32),
-                            "CornellBox" => Some(9u32),
-                            _ => None,
-                        };
-                        let icon_id = item
-                            .thumbnail
-                            .as_ref()
-                            .and_then(|t| t.strip_prefix("icon:"))
-                            .and_then(|v| v.parse::<u32>().ok())
-                            .or(fallback_icon);
-                        if let Some(icon_id) = icon_id {
-                            if let Some(def) = crate::icons::icon(icon_id) {
-                                let pad = 10.0 * self.content_scale;
-                                let area_x = x + pad;
-                                let area_y = y + pad;
-                                let area_w = self.cell_size - pad * 2.0;
-                                let area_h = thumb_height - pad * 2.0;
-                                let color = crate::theme::colors().accent;
-                                for &(x1, y1, x2, y2) in def.segments {
-                                    canvas.draw_line(
-                                        Point::new(area_x + x1 * area_w, area_y + y1 * area_h),
-                                        Point::new(area_x + x2 * area_w, area_y + y2 * area_h),
-                                        color,
-                                        2.0 * self.content_scale,
-                                    );
-                                }
-                            }
+                    let id = thumb
+                        .strip_prefix("icon:")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(9);
+                    if let Some(icon) = crate::icons::icon(id) {
+                        let r = square.inset(square.w * 0.12);
+                        let project = |x, y| (r.x + x * r.w, r.y + y * r.h);
+                        for &(x1, y1, x2, y2) in icon.segments {
+                            painter.line(&[project(x1, y1), project(x2, y2)], 1.6, t.accent);
                         }
                     }
                 }
             }
-
-            canvas.draw_caption(
-                Rect::new(
-                    x + 2.,
-                    y + thumb_height,
-                    self.cell_size - 4.,
-                    self.cell_size - thumb_height,
-                ),
-                &item.label,
-                &text_style,
-            );
-
-            if is_selected {
-                let border_color = crate::theme::colors().accent;
-                canvas.draw_rect_outline(
-                    Rect::new(x, y, self.cell_size, self.cell_size),
-                    border_color,
-                    2.0 * self.content_scale,
-                );
-            }
+            canvas.draw_caption(physical(slot.label), &item.label, &caption);
         }
-
         canvas.clear_clip();
-        if self.max_scroll_offset > 0.0 {
-            let scroll_ratio = self.scroll_offset / self.max_scroll_offset;
-            let scrollbar_height = 20.0 * self.content_scale;
-            let scrollbar_width = 6.0 * self.content_scale;
-            let scrollbar_y = scroll_ratio * (height - scrollbar_height);
-
-            let scrollbar_style =
-                Style::new().with_background(crate::theme::colors().scrollbar_thumb);
-            canvas.draw_rect(
-                Rect::new(
-                    width - scrollbar_width,
-                    scrollbar_y,
-                    scrollbar_width,
-                    scrollbar_height,
-                ),
-                &scrollbar_style,
-            );
+        let track = luma_ui::Rect::new(bounds.right() - 6., area.y, 4., area.h);
+        if let Some(thumb) = grid.thumb(track, 18.) {
+            ScaledCanvas::new(canvas, s).rounded(thumb, 2., t.border);
         }
     }
 
@@ -617,7 +517,7 @@ impl Widget for GridView {
                     if self.max_scroll_offset <= 0.0 {
                         return EventResult::Ignored;
                     }
-                    let delta = -wheel.delta_y * 20.0 * self.content_scale;
+                    let delta = -wheel.delta_y * 20.0;
                     self.hovered_index = None;
                     self.pressed_index = None;
                     self.scroll_offset =

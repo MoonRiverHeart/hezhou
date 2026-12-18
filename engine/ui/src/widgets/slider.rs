@@ -20,6 +20,7 @@ pub struct Slider {
     value: f32,
     step: f32,
     dragging: bool,
+    pub(crate) color_channel: Option<crate::inspector::ColorChannel>,
     on_change: Option<Box<dyn FnMut(f32) + Send + Sync>>,
     content_scale: f32,
 }
@@ -39,6 +40,7 @@ impl Slider {
             value,
             step: 0.0,
             dragging: false,
+            color_channel: None,
             on_change: None,
             content_scale: 1.0,
         }
@@ -46,6 +48,9 @@ impl Slider {
 
     pub fn set_value(&mut self, value: f32) {
         self.value = value.clamp(self.min, self.max);
+        if let Some(binding) = &self.color_channel {
+            binding.color.lock().set(binding.channel, self.value);
+        }
         self.flags.dirty_render = true;
     }
 
@@ -92,6 +97,12 @@ impl Slider {
             return;
         }
         self.set_value(value);
+        if self.color_channel.is_none() || !self.dragging {
+            self.notify_change(value);
+        }
+    }
+
+    fn notify_change(&mut self, value: f32) {
         queue_callback(PendingCallback::SliderChange {
             widget_id: self.id.id,
             value,
@@ -169,6 +180,16 @@ impl Widget for Slider {
     }
 
     fn draw(&mut self, canvas: &mut Canvas) {
+        if let Some(binding) = &self.color_channel {
+            binding.channel.paint(
+                &mut ScaledCanvas::new(canvas, self.content_scale),
+                luma::bounds(&self.layout, self.content_scale),
+                luma::theme(),
+                *binding.color.lock(),
+                self.dragging || self.state == WidgetState::Hovered,
+            );
+            return;
+        }
         let fraction = if self.max > self.min {
             (self.value - self.min) / (self.max - self.min)
         } else {
@@ -191,6 +212,11 @@ impl Widget for Slider {
             | (EventType::TouchMove, EventData::Touch(touch))
                 if self.dragging || event.event_type == EventType::TouchBegin =>
             {
+                if !self.dragging {
+                    if let Some(binding) = &mut self.color_channel {
+                        binding.drag_start = self.value;
+                    }
+                }
                 self.dragging = true;
                 self.set_state(WidgetState::Pressed);
                 let fraction = self.track().fraction_at(touch.x / self.content_scale);
@@ -199,8 +225,16 @@ impl Widget for Slider {
             (EventType::TouchEnd | EventType::TouchCancel, _) if self.dragging => {
                 self.dragging = false;
                 self.set_state(WidgetState::Normal);
+                // 一次拖动只提交一条材质修改和撤销记录。
+                if let Some(binding) = &self.color_channel {
+                    if event.event_type == EventType::TouchCancel {
+                        self.set_value(binding.drag_start);
+                    } else if binding.drag_start != self.value {
+                        self.notify_change(self.value);
+                    }
+                }
             }
-            (EventType::MouseWheel, EventData::Wheel(wheel)) => {
+            (EventType::MouseWheel, EventData::Wheel(wheel)) if self.color_channel.is_none() => {
                 self.update_from_input(self.value - wheel.delta_y * 0.01 * (self.max - self.min));
             }
             (EventType::MouseEnter, _) if !self.dragging => self.set_state(WidgetState::Hovered),

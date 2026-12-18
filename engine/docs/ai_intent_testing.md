@@ -54,14 +54,17 @@ test-results/random/
 
 ## 3. 意图测试
 
-`scripts/UITestPlan.cs` 定义命名用例、共享断言和结果计数。用例按注册顺序执行，同一个计划禁止重名。`intent` 包含 26 个编辑器场景和 3 个控件场景。
+`scripts/UITestPlan.cs` 定义命名用例、共享断言和结果计数。用例按注册顺序执行，同一个计划禁止重名。`intent` 包含 27 个编辑器场景、3 个控件场景和 3 个渲染场景。
 
 | 入口 | 验证范围 |
 |---|---|
-| `IntentTestRunner.cs` | 场景、实体、层级、撤销重做、多选、脚本、图标、命令面板、Console、材质、Gizmo、纹理、标签停靠和运行状态 |
+| `IntentTestRunner.cs` | 场景、实体、层级、撤销重做、多选、脚本、图标、命令面板、Console、材质、Gizmo、纹理、模型检索与缩略图尺寸、标签停靠和运行状态 |
 | `WidgetTestCases.cs` 的 `intent.tree_view` | 展开、折叠、清空选择、可见区间、64 位实体 ID 和分支删除 |
-| `intent.dock_transfer` | 跨区域移动标签、拒绝无效来源、恢复输入框 ID 与输入内容 |
+| `intent.dock_transfer` | 跨区域移动标签、拒绝无效来源、恢复输入框 ID 与输入内容，重排后按内容 ID 选中 |
 | `intent.inspector_row` | 三分量输入、只读模式、布尔开关和无效字段类型 |
+| `RenderingTestCases.cs` 的 `intent.pbr_scene` | 默认立方体、平面和方向光，材质同步及六种着色视图 |
+| `intent.viewport_pick` | 三种固定画幅、世界空间包围盒、聚焦后中心射线拾取和留白区域排除 |
+| `intent.material_color` | 场景颜色回读、滑块同步、撤销重做、HDR 自发光与非法值拒绝 |
 
 控件用例通过 C# 桥接操作原生控件树，在临时面板中运行。结束时回收子树并检查控件总数。视觉与意图用例复用 `EditorTestActions` 的场景操作。报告保留 `hezhou.autotest.v1` 的步骤字段，`path` 是用例名，`success` 是判定结果，失败时 `error` 给出具体原因。
 
@@ -110,7 +113,12 @@ test-results/visual/visual/
 ├── 17_hierarchy_drag.png
 ├── …
 ├── 32_drag_dock_right.png
-└── 33_drag_dock_back.png
+├── 33_drag_dock_back.png
+├── 34_pbr_scene.png
+├── 35_viewport_4_3.png
+├── 36_material_color.png
+├── 37_pbr_no_grid.png
+└── 38_world_normals.png
 ```
 
 `visual` 模式通过真实编辑器渲染截图，适合验证：
@@ -120,6 +128,8 @@ test-results/visual/visual/
 - 搜索框是否被 ScrollView 拉伸
 - 属性面板 tab / Min-Max 配置行是否溢出
 - 多选 Entity 是否同时出现 outline
+- 预览是否经过 PBR 实际绘制，切换 4:3 后画幅是否正确
+- 修改颜色、隐藏网格、显示世界法线后画面是否按预期变化
 
 `check_visual.py` 校验截图存在、1280x720 尺寸和非空；进一步的人工/AI 检查直接读取 PNG。
 
@@ -127,7 +137,7 @@ test-results/visual/visual/
 
 1. 在 `IntentTestRunner.RunAll()` 中调用 `plan.Add("intent.xxx", Method)`。方法返回成功说明，失败时由 `TestCheck.Require`、`TestCheck.Equal` 或 `TestCheck.Near` 抛出异常，执行器记录该步骤并继续运行。
 2. 编辑器场景通过 `EditorScript.Test*` 操作。独立控件测试在 `WidgetTestCases.Register` 中复用 `InPanel`，避免写死控件 ID。
-3. 需要截图时在 `VisualTestRunner.BuildPlan()` 中调用 `plan.Capture("34_xxx", Setup, 10)`，末尾参数是执行动作后等待的帧数。同步更新 `check_visual.py` 的文件清单。准备失败或截图出错均记为失败。
+3. 需要截图时在 `VisualTestRunner.BuildPlan()` 中调用 `plan.Capture("39_xxx", Setup, 10, VerifyFrame)`，第三个参数是等待帧数，第四个参数可选，用于渲染后校验。同步更新 `check_visual.py` 的文件清单。准备失败或截图出错均记为失败。
 4. 增加 C# 文件时，在 `scripts/editor-sources.rsp` 中逐行填写相对 `scripts/` 的文件名。完整编译、热重载和打包使用同一份清单。
 5. 运行对应模式，核对 `report.json`、`summary.txt`。故障定位可结合 `errors[]`、`ui_tree.txt`、`final.png` 和 `traces/`。
 

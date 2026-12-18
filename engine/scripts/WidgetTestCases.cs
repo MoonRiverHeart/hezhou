@@ -37,6 +37,8 @@ namespace Hezhou
             ulong parent = UI.TreeViewAddNode(tree, 0, "场景", 0, true);
             ulong child = UI.TreeViewAddNode(tree, parent, "模型", entity, false);
             TestCheck.Require(tree != 0 && parent != 0 && child != 0, "创建树节点失败");
+            UI.TreeNodeSetIcon(parent, IconId.Folder);
+            UI.TreeNodeSetIcon(child, IconId.Cube);
             UI.TreeViewExpandNode(tree, parent);
             TestCheck.Require(UI.TreeViewIsNodeExpanded(tree, parent), "展开父节点失败");
             UI.TreeViewSetSelected(tree, child);
@@ -78,7 +80,14 @@ namespace Hezhou
             TestCheck.Equal(source, UI.WidgetGetParent(page), "归还后标签页归属");
             TestCheck.Equal(field, UI.WidgetGetChildId(page, 0), "输入框 ID 变化");
             TestCheck.Equal("draft", UI.InputFieldGetText(field), "标签往返丢失输入");
-            return "跨区移动与还原保留输入框 ID 和内容";
+            UI.TabWidgetAddTab(source, "浏览", UI.CreateVStack(source, 4));
+            UI.TabWidgetSetReorderable(source, true);
+            UI.TabWidgetMoveTab(source, 0, 1);
+            UI.TabWidgetSetActive(source, 0);
+            TestCheck.Require(UI.TabWidgetSelectContent(source, page), "重排后按内容激活失败");
+            TestCheck.Equal(1UL, UI.TabWidgetGetActive(source), "重排后激活了错误的页面");
+            TestCheck.Require(!UI.TabWidgetSelectContent(target, page), "错误区域接受了内容 ID");
+            return "跨区往返保留输入，重排后按内容 ID 激活正确页面";
         }
 
         private static ulong CheckChild(ulong row, uint index, string type)

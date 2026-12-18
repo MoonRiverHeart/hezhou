@@ -164,30 +164,44 @@ impl PopupMenu {
         self.item_height = 28.0 * scale;
         self.padding = 8.0 * scale;
         self.min_width = 200.0 * scale;
-        self.calculate_size();
+        if self.is_visible {
+            self.calculate_size();
+        }
+        self.flags.dirty_layout = true;
         self.flags.dirty_render = true;
     }
     
     fn calculate_size(&mut self) {
+        // 脚本需要立即读取菜单尺寸；若宿主正持有图集锁，则由布局阶段传入图集。
+        (self.layout.width, self.layout.height) = crate::font_atlas::get_font_atlas()
+            .try_lock()
+            .map_or((0., 0.), |atlas| self.content_size(&atlas));
+    }
+
+    fn content_size(&self, atlas: &FontAtlas) -> (f32, f32) {
         let mut max_text_width: f32 = 0.0;
         let mut max_shortcut_width: f32 = 0.0;
         let font_size = 14.0 * self.content_scale;
         let shortcut_font_size = 12.0 * self.content_scale;
         
-        let font_atlas_guard = crate::font_atlas::get_font_atlas().lock();
-        
         for item in &self.items {
             if !item.is_separator {
-                let (tw, _) = font_atlas_guard.measure_text(0, &item.text, font_size);
+                let (tw, _) = atlas.measure_text(0, &item.text, font_size);
                 max_text_width = max_text_width.max(tw);
                 if let Some(shortcut) = &item.shortcut {
-                    let (sw, _) = font_atlas_guard.measure_text(0, shortcut, shortcut_font_size);
+                    let (sw, _) = atlas.measure_text(0, shortcut, shortcut_font_size);
                     max_shortcut_width = max_shortcut_width.max(sw);
                 }
             }
         }
         
-        let width = self.min_width.max(self.padding * 2.0 + max_text_width + 20.0 * self.content_scale + max_shortcut_width);
+        let arrow = if self.items.iter().any(|i| i.has_submenu) {
+            atlas.measure_text(0, ">", font_size).0 + 4. * self.content_scale
+        } else {
+            0.
+        };
+        let width = self.min_width.max(self.padding * 2. + max_text_width
+            + 10. * self.content_scale + max_shortcut_width + arrow);
         
         let mut height = self.padding * 2.0;
         for item in &self.items {
@@ -198,8 +212,7 @@ impl PopupMenu {
             }
         }
         
-        self.layout.width = width;
-        self.layout.height = height;
+        (width, height)
     }
     
     fn get_item_at_position(&self, local_y: f32) -> Option<usize> {
@@ -302,13 +315,22 @@ impl Widget for PopupMenu {
         self.flags = flags;
     }
     
-    fn measure(&self, _font_atlas: &FontAtlas) -> (f32, f32) {
-        (self.layout.width, self.layout.height)
+    fn measure(&self, atlas: &FontAtlas) -> (f32, f32) {
+        if self.is_visible && (self.layout.width <= 0. || self.layout.height <= 0.) {
+            self.content_size(atlas)
+        } else {
+            (self.layout.width, self.layout.height)
+        }
     }
     
     fn draw(&mut self, canvas: &mut Canvas) {
         if !self.is_visible {
             return;
+        }
+        if self.layout.width <= 0. || self.layout.height <= 0. {
+            if let Some(atlas) = canvas.get_font_atlas() {
+                (self.layout.width, self.layout.height) = self.content_size(atlas);
+            }
         }
         
         let width = self.layout.width;
@@ -352,12 +374,31 @@ impl Widget for PopupMenu {
                         vertical: VerticalAlignment::Center,
                     });
                 
-                canvas.draw_text(
-                    Rect::new(self.padding, current_y, width - self.padding * 2.0, self.item_height),
+                // 为快捷键和子菜单箭头保留独立区域，避免长标题覆盖它们。
+                let inner_width = (width - self.padding * 2.).max(0.);
+                let atlas = canvas.get_font_atlas();
+                let arrow = if item.has_submenu {
+                    atlas.map_or(font_size, |a| a.measure_text(0, ">", font_size).0)
+                        .min(inner_width)
+                } else {
+                    0.
+                };
+                let available = (inner_width - arrow - if item.has_submenu {
+                    4. * self.content_scale
+                } else {
+                    0.
+                }).max(0.);
+                let shortcut_width = item.shortcut.as_deref().map_or(0., |key| {
+                    atlas.map_or(available * 0.5, |a| a.measure_text(0, key, shortcut_font_size).0)
+                        .min(available)
+                });
+                let gap = if shortcut_width > 0. { 10. * self.content_scale } else { 0. };
+                let caption_width = (available - shortcut_width - gap).max(0.);
+                canvas.draw_caption(
+                    Rect::new(self.padding, current_y, caption_width, self.item_height),
                     &item.text,
-                    &text_style
+                    &text_style,
                 );
-                
                 if let Some(shortcut) = &item.shortcut {
                     let shortcut_style = TextStyle::new()
                         .with_size(shortcut_font_size)
@@ -366,24 +407,21 @@ impl Widget for PopupMenu {
                             horizontal: HorizontalAlignment::Right,
                             vertical: VerticalAlignment::Center,
                         });
-                    
-                    canvas.draw_text(
-                        Rect::new(self.padding, current_y, width - self.padding * 2.0 - 10.0 * self.content_scale, self.item_height),
+                    let x = self.padding + available - shortcut_width;
+                    canvas.draw_caption(
+                        Rect::new(x, current_y, shortcut_width, self.item_height),
                         shortcut,
-                        &shortcut_style
+                        &shortcut_style,
                     );
                 }
-                
                 if item.has_submenu {
-                    let arrow_x = width - self.padding - 10.0 * self.content_scale;
-                    let arrow_y = current_y + self.item_height / 2.0;
-                    canvas.draw_text(
-                        Rect::new(arrow_x, current_y, 10.0 * self.content_scale, self.item_height),
+                    canvas.draw_caption(
+                        Rect::new(width - self.padding - arrow, current_y, arrow, self.item_height),
                         ">",
-                        &text_style
+                        &text_style,
                     );
                 }
-                
+
                 current_y += self.item_height;
             }
         }

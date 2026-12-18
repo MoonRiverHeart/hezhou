@@ -201,6 +201,22 @@ pub extern "C" fn get_active_pipeline_name(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn set_scene_view_mode(mode: u32) -> bool {
+    unsafe {
+        super::RENDERER.get().is_some_and(|renderer| (*renderer).set_scene_view_mode(mode))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn set_editor_grid_visible(visible: bool) {
+    unsafe {
+        if let Some(renderer) = super::RENDERER.get() {
+            (*renderer).set_editor_grid_visible(visible);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn set_gizmo_3d(visible: i32, x: f32, y: f32, z: f32) {
     unsafe {
         if let Some(renderer_ptr) = super::RENDERER.get() {

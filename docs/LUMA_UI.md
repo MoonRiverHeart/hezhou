@@ -1,10 +1,10 @@
 # Hezhou 与 Luma UI
 
-Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/361cdef7dd8256232031d7f323f9497661a84670/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
+Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/refactor/shared-controls) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/ef7288167b216e141d6332ebb207519fc63912a4/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
 
 ## 依赖和版本
 
-[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [361cdef](https://github.com/MoonRiverHeart/luma-ui/commit/361cdef7dd8256232031d7f323f9497661a84670)，关闭 `desktop` 默认功能。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
+[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [ef72881](https://github.com/MoonRiverHeart/luma-ui/commit/ef7288167b216e141d6332ebb207519fc63912a4)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
 
 ```sh
 cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.path="../../luma-ui"' test -p hezhou-ui
@@ -16,13 +16,21 @@ cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.pa
 
 | 模块 | Luma UI | Hezhou |
 | --- | --- | --- |
-| `controls` | 基础控件绘制、滑块轨道和滚动条 | 语义主题、文字、焦点、输入法和脚本通知 |
+| `controls` | 基础控件绘制、滑块轨道和滚动条 | 语义主题、焦点、输入法事件和脚本通知 |
+| `FontStack`、`typography`、`TextCache` | 字体回退、字形、测量、对齐、换行、选区和命中 | 字体打包、图集 UV、可见文字的顶点和增量上传 |
+| `viewport` | 画幅留白、物理尺寸、图像与指针坐标换算 | 相机姿态、场景拾取、离屏附件和辅助轴 |
 | `tree` | 层级、展开、标记、范围选择、视口行和命中 | 将节点键映射到实体、脚本路径及用户数据，同步项目树和场景页 |
 | `dock`、`workspace` | 分栏、拖动捕获、折叠状态、标签重排与转移、浮窗边界 | 声明工作区，保存布局，迁移控件子树，调整预览 |
-| `inspector` | 字段类型、输入校验、只读行为、分量与行布局 | 将实体反射、脚本属性和材质映射为属性行，应用多选及撤销 |
+| `inspector`、`color_picker` | 分组、空状态、输入校验、只读行为、分量与颜色布局 | 将实体反射、脚本属性和材质映射为属性行，应用多选及撤销 |
 | `grid` | 行列几何、可见范围、滚动后指针命中 | 图标、纹理缩略图、模型和材质操作 |
 
 [ScaledCanvas](../engine/ui/src/luma.rs) 将 Luma 逻辑坐标写入 Hezhou 的 Canvas，控件树统一处理父级偏移和嵌套裁剪。复杂控件沿用稳定的控件 ID。跨面板转移纹理页会改变原页面的父节点，保留其子树、文本和回调。收起面板时只改变可见比例，展开比例单独持久化。编辑数字时，减号等中间输入仍显示在控件内，只有可解析的值才进入修改和撤销路径。
+
+## 文字与性能
+
+编辑器窗口沿用 Hezhou 的事件循环和 Vulkan 合成。所有 Canvas 文字命令使用 Luma 的字体栈和排版。普通标签、截断标题、输入框及多行编辑器共用字素边界和度量。控件提交内容后，[绘制计划](../engine/ui/src/render_plan.rs)只准备出现的文字和字号，避免逐帧遍历所有隐藏文本。启动时保留常用 ASCII 的预热。字形首次写入会使旧布局失效，动态文本超过 256 字节时绕过 512 项的布局缓存。
+
+[图集](../engine/ui/src/font_atlas/updates.rs)用版本号跟踪修改。新窗口只上传已使用区域，之后按变化范围加一像素采样边界上传。8192 × 8192 RGBA 图集仍预留 256 MiB 的逻辑空间，首次上传缩小不会改变纹理分配上限。项目树按可见行构建画面，预览和弹出控件分别登记，命中和图像分配不扫描每个项目节点。相关测量及已知限制见[视口、材质与编辑器对照](RENDERING_PARITY.md)。
 
 ## 引擎和渲染
 
@@ -39,14 +47,15 @@ cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.pa
 ```sh
 python3 scripts/verify.py contract
 python3 scripts/verify.py rust
+python3 scripts/verify.py text
 python3 scripts/verify.py intent visual
 python3 scripts/verify.py gpu
 python3 scripts/verify.py luma --luma ../../luma-ui
 ```
 
-不传套件名时运行接口与 Rust 测试，`all` 会加入 Luma 自身测试、Vulkan、Player 窗口和编辑器场景。只有运行 `luma` 或 `all` 需要 Luma 源码目录。图形测试需要显示环境和 Vulkan 设备，Linux 可用 Xvfb 和 Mesa Lavapipe。可通过 `--cargo-config` 指定 Cargo 配置，`--mcs` 指定 Mono 编译器。每次运行在 `test-results/run-*` 创建独立目录，包含日志与 `results.json`。编辑器用例在独立工程副本里运行，保护开发中的场景和布局。
+不传套件名时运行接口与 Rust 测试，`all` 会加入 Luma 自身测试、Vulkan、Player 窗口和编辑器场景。自动化测试在隔离的工作目录运行启动自检，正常启动和热重载跳过自检。只有运行 `luma` 或 `all` 需要 Luma 源码目录。图形测试需要显示环境和 Vulkan 设备，Linux 可用 Xvfb 和 Mesa Lavapipe。可通过 `--cargo-config` 指定 Cargo 配置，`--mcs` 指定 Mono 编译器。每次运行在 `test-results/run-*` 创建独立目录，包含日志与 `results.json`。编辑器用例在独立工程副本里运行，保护开发中的场景和布局。
 
-托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 343 个字段扩展为 348 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性和关键操作前后的变化，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
+托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 348 个字段扩展为 359 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性、关键操作前后的变化和场景颜色、留白、网格、法线，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
 
 ## 兼容性
 

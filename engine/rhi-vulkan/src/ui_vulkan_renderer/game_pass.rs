@@ -51,12 +51,13 @@ impl UIVulkanRenderer {
                 .map(|s| s.get_selected_entity_ids())
                 .unwrap_or_default(),
             frame_index: self.frame_count as u32,
-            gizmo_visible: self.gizmo_visible,
+            gizmo_visible: self.gizmo_visible && state == GameState::Editing,
             gizmo_position: hezhou_render_pipeline::scene_draw::gizmo_position(
                 unsafe { scene.as_ref() },
                 self.gizmo_position,
             ),
             sky_enabled: self.sky_enabled,
+            editor_grid_visible: self.editor_grid_visible,
             sky_top: self.sky_top,
             sky_bottom: self.sky_bottom,
             render_settings: self.render_settings.clone(),

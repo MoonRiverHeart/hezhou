@@ -9,7 +9,6 @@ namespace Hezhou
         private const float TOOLBAR_HEIGHT = 40f;
         private const float STATUS_BAR_HEIGHT = 40f;
         private const float LEFT_PANEL_WIDTH = 250f;   // kept for backward compat (property widget sizing)
-        private const float RIGHT_PANEL_WIDTH = 250f;   // kept for backward compat (property widget sizing)
 
         // === SplitView Layout Widget IDs ===
         private static ulong _outerSplitViewId;          // Horizontal: LeftCenter | Properties
@@ -32,6 +31,12 @@ namespace Hezhou
 
         // === Property Panel 5-Tab References ===
         private static TabWidget _propsTabWidget;
+        private static ulong _inspectorTitleId;
+        // 每页独立保留空状态与参数区，切换选中项时不重建输入控件。
+        private static readonly Dictionary<ulong, ulong> _inspectorPages = new Dictionary<ulong, ulong>();
+        private static ulong _inspectorLightGroup;
+        private static ulong _inspectorMaterialGroup;
+        private static readonly UI.WidgetCallbackDelegate _resetTransform = ResetSelectedTransform;
         private static ulong _geometryTabContentId;      // 几何 (Geometry)
         private static ulong _positionTabContentId;      // 位置 (Position/Transform)
         private static ulong _renderTabContentId;        // 渲染 (Render)
@@ -45,23 +50,11 @@ namespace Hezhou
 
         // === Asset Panel TabWidget ===
         private static TabWidget _assetTabWidget;
-        private static ulong _assetModelGridViewId;
-        private static ulong _assetMaterialGridViewId;
-        private static UI.GridViewClickCallbackDelegate _materialGridClickCallback;
-        private static ulong _selectedMaterialId;
-        private static int _materialTabItemCount;
-        private static ulong _assetTextureGridViewId;
-        private static UI.GridViewClickCallbackDelegate _textureGridClickCallback;
-        private static int _textureTabItemCount;
+        private static ulong _modelTabContent;
         private static bool _textureDockedRight;
         private static ulong _assetTextureTabContentId;
-        private static UI.WidgetCallbackDelegate _materialClickCallback;
         private static UI.TabDragEndDelegate _tabDragEndCallback;
-        private static System.Collections.Generic.Dictionary<ulong, string> _materialButtons = new System.Collections.Generic.Dictionary<ulong, string>();
-        private static string _materialDragName;      // GridView inside 模型 tab
-        private static ulong _assetGridViewId;           // Legacy alias for backward compat
-        private static ulong _assetSearchInputId;
-        private static string _assetSearchQuery = "";
+        private static string _materialDragName;
         private static UI.InputFieldChangeCallbackDelegate _assetSearchChangeCallback;
 
         // === Entity Selection State ===
@@ -127,12 +120,13 @@ namespace Hezhou
         private static string _projectSearchQuery = "";
         private static UI.InputFieldChangeCallbackDelegate _projectSearchChangeCallback;
         private static ulong _projectTreeViewId;
-        private static ulong _assetsNodeId;
-        private static ulong _scenesNodeId;
+        private static ulong _projectTitle, _projectModels, _projectScene, _projectAction;
+        private static ulong _projectNoResults;
+        private static readonly UI.WidgetCallbackDelegate ProjectToolClick = OnProjectTool;
         private static ulong _scriptsNodeId;
         private static ulong _entitiesNodeId;
         private static Dictionary<ulong, ulong> _entityNodeMap = new Dictionary<ulong, ulong>();
-        private static HashSet<string> _expandedNodeNames = new HashSet<string> { "Assets", "Scenes", "Entities" };
+        private static bool _entitiesExpanded = true, _scriptsExpanded;
         private static HashSet<ulong> _expandedEntityIds = new HashSet<ulong>();
         private static Dictionary<ulong, string> _projectScriptNodes = new Dictionary<ulong, string>();
         private static Dictionary<ulong, string> _assetScriptNodes = new Dictionary<ulong, string>();
@@ -199,7 +193,7 @@ namespace Hezhou
         private static UI.WidgetCallbackDelegate _qualityClickCallback;
         private static ulong _qualityButtonId;
         private static ListItem _renderItem;
-        private static int _qualityPreset = 3; // 3=Legacy（默认，不启用 PBR）
+        private static int _qualityPreset = 1; // 编辑器默认 PBR Medium
 
         // === 0.2 音频 / 资产数据库（toolbar 音频测试 + 工程资产面板 + 状态栏） ===
         private static ulong _audioTestButtonId;
@@ -236,6 +230,11 @@ namespace Hezhou
         // 字段顺序：albedo RGBA(0-3)、metallic(4)、roughness(5)、normal_scale(6)、ao(7)、
         //          emissive RGB(8-10)、emissive_strength(11)、albedo_texture_path(12)
         private static readonly ulong[] _pbrFieldIds = new ulong[13];
+        private static readonly ulong[] _pbrSliderIds = new ulong[12];
+        private static readonly float[] _pbrValues = new float[12];
+        private static readonly UI.SliderChangeCallbackDelegate _pbrSliderChange = OnPbrSliderChanged;
+        private static ulong _pbrAlbedoRow;
+        private static ulong _pbrEmissiveRow;
         private static readonly System.Collections.Generic.Dictionary<ulong, int> _pbrFieldMap =
             new System.Collections.Generic.Dictionary<ulong, int>();
         private static UI.InputFieldChangeCallbackDelegate _pbrFieldChangeCallback;
@@ -290,14 +289,7 @@ namespace Hezhou
         private static float _animDuration;
 
         // === 0.3 材质纹理编辑（task-45） ===
-        private static ulong _textureAssetContainerId;
         private static ulong _textureCurrentLabelId;
-        private static ulong _textureAssignStatusLabelId;
-        private static readonly System.Collections.Generic.List<ulong> _textureAssetButtonIds =
-            new System.Collections.Generic.List<ulong>();
-        private static readonly System.Collections.Generic.Dictionary<ulong, string> _textureAssetButtonPaths =
-            new System.Collections.Generic.Dictionary<ulong, string>();
-        private static UI.WidgetCallbackDelegate _textureAssetClickCallback;
         private static UI.WidgetCallbackDelegate _textureRefreshCallback;
         private static UI.WidgetCallbackDelegate _textureClearCallback;
 
@@ -465,7 +457,6 @@ namespace Hezhou
         private static ulong _pipelineDropdownId;          // 管线选择Dropdown widget ID
         private static string _currentPipeline = "raster"; // 当前管线名
         private static string[] _pipelineNames = new string[] { "raster", "ray_tracing" }; // 可用管线列表
-        private static ulong _pipelineInfoLabelId;         // 管线信息Label widget ID
         private static UI.DropdownSelectCallbackDelegate _pipelineDropdownSelectCallback;
 
         // === SplitView Ratio Change Callbacks (static fields to prevent GC) ===
@@ -487,7 +478,7 @@ namespace Hezhou
         private static bool _isRestoringPropertyValues = false;
 
         // 前六项与 ECS 反射类型及 UI.InspectorRow 的 ABI 一致。
-        private enum PropertyKind : uint { Float, Float3, String, Bool, Int, Enum, Slider }
+        private enum PropertyKind : uint { Float, Float3, String, Bool, Int, Enum, Slider, Rgba, Rgb, Heading, Axes, Actions, Empty }
 
         private struct PropertyDescriptor
         {
@@ -507,6 +498,7 @@ namespace Hezhou
             public long InstanceId;
             // Widget IDs
             public ulong MainWidgetId;       // slider or input ID
+            public ulong ValueLabelId;
             public ulong MinInputId;          // min input field widget ID
             public ulong MaxInputId;          // max input field widget ID
             public ulong StepInputId;          // step input field widget ID

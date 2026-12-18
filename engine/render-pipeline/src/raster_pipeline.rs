@@ -129,13 +129,6 @@ pub struct TextureCacheEntry {
 /// - _end_pad(vec2): offset 136, size 8 ✓
 /// - 总计: 144 bytes, struct alignment 16, 144 % 16 == 0 ✓
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SkyPush {
-    top: [f32; 4],
-    bottom: [f32; 4],
-}
-
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct PushConstantData {
     /// 模型矩阵 — column-major 4x4（Vulkan约定）
@@ -625,13 +618,8 @@ impl RenderPipeline for RasterPipeline {
             self.device.cmd_set_viewport(cmd_buffer, 0, &[viewport]);
             self.device.cmd_set_scissor(cmd_buffer, 0, &[scissor]);
 
-            // 3.5 天空盒渐变（全屏三角形，先于实体绘制）
-            if ctx.sky_enabled {
+            let draw_environment = |sky: crate::environment::SkyPushConstant| {
                 self.device.cmd_bind_pipeline(cmd_buffer, vk::PipelineBindPoint::GRAPHICS, self.sky_pipeline);
-                let sky = SkyPush {
-                    top: [ctx.sky_top[0], ctx.sky_top[1], ctx.sky_top[2], 1.0],
-                    bottom: [ctx.sky_bottom[0], ctx.sky_bottom[1], ctx.sky_bottom[2], 1.0],
-                };
                 self.device.cmd_push_constants(
                     cmd_buffer,
                     self.sky_pipeline_layout,
@@ -640,10 +628,16 @@ impl RenderPipeline for RasterPipeline {
                     bytemuck::cast_slice(&[sky]),
                 );
                 self.device.cmd_draw(cmd_buffer, 3, 1, 0, 0);
+            };
+            if ctx.sky_enabled {
+                draw_environment(crate::environment::SkyPushConstant::sky(ctx));
             }
 
             self.device.cmd_bind_vertex_buffers(cmd_buffer, 0, &[self.game_mesh_buffer], &[0]);
             self.draw_scene(cmd_buffer, ctx);
+            if let Some(grid) = crate::environment::SkyPushConstant::grid(ctx) {
+                draw_environment(grid);
+            }
 
             // 6.5 3D Gizmo 轴线（game pipeline + 交叉薄四边形，normal 决定轴颜色）
             if ctx.gizmo_visible {
@@ -662,7 +656,7 @@ impl RenderPipeline for RasterPipeline {
                 );
                 self.device.cmd_bind_vertex_buffers(cmd_buffer, 0, &[self.gizmo_vertex_buffer], &[0]);
                 for axis in 0..3 {
-                    let push_data = build_push_constant(
+                    let mut push_data = build_push_constant(
                         model,
                         colors[axis],
                         true,
@@ -676,6 +670,7 @@ impl RenderPipeline for RasterPipeline {
                         0.0,
                         1.0,
                     );
+                    push_data.is_selected = 2.0;
                     self.device.cmd_push_constants(
                         cmd_buffer,
                         self.game_pipeline_layout,
@@ -683,7 +678,8 @@ impl RenderPipeline for RasterPipeline {
                         0,
                         bytemuck::cast_slice(&[push_data]),
                     );
-                    self.device.cmd_draw(cmd_buffer, 24, 1, (axis * 24) as u32, 0);
+                    let count = crate::scene_draw::GIZMO_VERTICES_PER_AXIS;
+                    self.device.cmd_draw(cmd_buffer, count, 1, axis as u32 * count, 0);
                 }
             }
 

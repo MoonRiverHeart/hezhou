@@ -30,6 +30,16 @@ pub(super) fn initialize(executor: &MonoUIExecutor, ffi: &FfiContext) -> Result<
         .map_err(|e| format!("初始化编辑器脚本失败 {e:?}"))
 }
 
+fn run_startup_checks(executor: &MonoUIExecutor) -> Result<(), String> {
+    // 模板自检会加载临时工程后删除它。隔离工程状态，调用 Mono 期间释放工程锁。
+    let project = hezhou_core::project::get_project();
+    let active = std::mem::take(&mut *project.lock().unwrap());
+    let checks =
+        executor.call_static_void_namespace("Hezhou", "EditorScript", "RunStartupChecks", &[]);
+    *project.lock().unwrap() = active;
+    checks.map_err(|e| format!("执行启动自检失败 {e:?}"))
+}
+
 impl Session {
     fn start(log_path: &str) -> Result<Self, String> {
         if !hot_reload::compile_editor_script() {
@@ -179,6 +189,9 @@ pub(super) fn run(dfx: Diagnostics, log_path: &str, start: Instant) -> Result<()
     dfx_trace_end!("Startup", "editor");
     let mut session = session?;
     profiler_ffi::set_startup_ms(start.elapsed().as_secs_f64() * 1000.);
+    if matches!(mode, Mode::Test(_)) {
+        run_startup_checks(&session.executor)?;
+    }
     let mut clock = FrameLoop::new(Instant::now());
     let mut last_trace = Instant::now();
     loop {

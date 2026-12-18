@@ -60,9 +60,17 @@ pub(super) fn window(
         ),
     );
 
+    // 场景保存源路径，烘焙包则按资产 ID 存储文件。索引只在启动时解析一次。
+    let textures = context.index.entries().filter_map(|entry| {
+        let locator = entry.locator.as_ref()?;
+        (entry.kind == hezhou_asset::AssetKind::Texture && !locator.is_sub_asset())
+            .then(|| (locator.path().as_str().to_owned(), entry.output.clone()))
+    });
+    renderer.set_packaged_textures(context.assets_dir, textures.collect());
     renderer.set_scene(context.start_scene);
-    renderer.set_camera_params(45., -30., 0., 1.5, 5.);
-    renderer.set_skybox([0.08, 0.10, 0.16], [0.02, 0.02, 0.03]);
+    // 与编辑器的默认透视视图一致，上传弧度。脚本接管后使用跟随相机。
+    let pose = crate::camera_state::CameraPose::starter();
+    renderer.set_camera_params(pose.yaw, pose.renderer_pitch(), pose.x, pose.y, pose.z);
     // 质量档 → PBR draw path（0=Low/1=Medium/2=High；Ultra 本轮用 High）。
     let quality_preset = match context.manifest.quality {
         crate::config::QualityTier::Low => 0,

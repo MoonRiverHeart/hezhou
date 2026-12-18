@@ -26,9 +26,19 @@ impl MonoUIExecutor {
         method_name: &str,
         args: &[ScriptValue],
     ) -> Result<(), ScriptError> {
+        self.call_static_void_namespace("", class_name, method_name, args)
+    }
+
+    pub fn call_static_void_namespace(
+        &self,
+        namespace: &str,
+        class_name: &str,
+        method_name: &str,
+        args: &[ScriptValue],
+    ) -> Result<(), ScriptError> {
         let _result = self.manager.execute(
             &self.assembly_name,
-            "",
+            namespace,
             class_name,
             method_name,
             args.first().and_then(|a| {

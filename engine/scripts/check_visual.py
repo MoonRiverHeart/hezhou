@@ -46,6 +46,11 @@ EXPECTED = [
     "31_texture_bmp.png",
     "32_drag_dock_right.png",
     "33_drag_dock_back.png",
+    "34_pbr_scene.png",
+    "35_viewport_4_3.png",
+    "36_material_color.png",
+    "37_pbr_no_grid.png",
+    "38_world_normals.png",
 ]
 
 
@@ -74,6 +79,75 @@ def png_size(path: pathlib.Path) -> tuple[int, int]:
     raise ValueError("PNG 缺少图像或结束标记")
 
 
+
+def sample_preview(path: pathlib.Path) -> dict[tuple[int, int], tuple[int, ...]]:
+    """读取固定 1280×720 编辑器基线中的视口采样点，仅需 Python 标准库。"""
+    data = path.read_bytes()
+    if data[24:29] not in (bytes((8, 2, 0, 0, 0)), bytes((8, 6, 0, 0, 0))):
+        raise ValueError("截图必须是非交错 RGB8 或 RGBA8")
+    channels = 4 if data[25] == 6 else 3
+    offset = 8
+    stream = bytearray()
+    while offset < len(data):
+        length, tag = struct.unpack_from(">I4s", data, offset)
+        if tag == b"IDAT":
+            stream.extend(data[offset + 8:offset + 8 + length])
+        offset += length + 12
+    stride = 1280 * channels
+    pixels = zlib.decompress(stream)
+    if len(pixels) != (stride + 1) * 720:
+        raise ValueError("PNG 像素尺寸不符")
+
+    # 逆滤波到最后一个采样点。采样范围不含状态栏、工具栏、属性面板和帧计数。
+    previous = bytearray(900 * channels)
+    samples = {}
+    for y in range(488):
+        row = (stride + 1) * y
+        kind = pixels[row]
+        current = bytearray(pixels[row + 1:row + 1 + len(previous)])
+        if kind > 4:
+            raise ValueError("PNG 行过滤器错误")
+        if kind:
+            for i, v in enumerate(current):
+                a = current[i - channels] if i >= channels else 0
+                b = previous[i]
+                if kind == 4:
+                    c = previous[i - channels] if i >= channels else 0
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - c - c)
+                    predict = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                else:
+                    predict = a if kind == 1 else b if kind == 2 else (a + b) // 2
+                current[i] = (v + predict) & 255
+        if y >= 80 and y % 4 == 0:
+            for x in range(396, 896, 4):
+                samples[x, y] = tuple(current[x * channels:x * channels + 3])
+        previous = current
+    return samples
+
+
+def verify_scene_pixels(base: pathlib.Path) -> list[str]:
+    frames = [sample_preview(base / name) for name in EXPECTED[33:38]]
+    scene, letterbox, material, grid_off, normals = frames
+    issues = []
+    # 统计整块区域，允许不同 GPU 的抗锯齿和色调映射存在细微差异。
+    def count(frame, matches):
+        return sum(matches(*rgb) for (x, y), rgb in frame.items()
+                   if 540 < x < 740 and 210 < y < 390)
+
+    if count(scene, lambda r, g, b: b > r + 50 and b > g + 20) < 300:
+        issues.append("默认 PBR 场景未出现蓝色主体")
+    if sum(scene[p] != letterbox[p] for p in scene if p[1] <= 84) < 100:
+        issues.append("切换 4:3 后缺少画幅留白")
+    if count(material, lambda r, g, b: r > b + 65 and r > g + 25) < 300:
+        issues.append("修改基础色后主体未转为橙色")
+    if sum(max(abs(a - b) for a, b in zip(rgb, grid_off[p])) > 8
+           for p, rgb in material.items() if p[1] > 390) < 50:
+        issues.append("关闭网格后地面图像未变化")
+    if count(normals, lambda r, g, b: r < 70 and g > 145 and b > 145) < 100:
+        issues.append("世界法线视图缺少立方体负 X 面")
+    return issues
+
+
 def main(root: str) -> int:
     base = pathlib.Path(root) / "visual"
     errors: list[str] = []
@@ -100,6 +174,12 @@ def main(root: str) -> int:
         left, right = (base / EXPECTED[i - 1] for i in (before, after))
         if left.is_file() and right.is_file() and left.read_bytes() == right.read_bytes():
             errors.append(f"操作前后截图相同 {left.name} / {right.name}")
+
+    if not errors:
+        try:
+            errors.extend(verify_scene_pixels(base))
+        except (ValueError, zlib.error) as exc:
+            errors.append(f"场景像素校验失败 {exc}")
 
     if errors:
         print("VISUAL CHECK FAILED")

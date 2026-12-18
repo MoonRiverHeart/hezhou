@@ -1,6 +1,6 @@
 # Hezhou API 稳定性与兼容规则（1.0 方向）
 
-> 基线：仓库 **0.4.0 RC**（FFI 348 字段、编辑器启动自检 PASS=117）。1.0 尚未发布。
+> 基线：仓库 **0.4.0 RC**（FFI 359 字段、编辑器启动自检 PASS=117）。1.0 尚未发布。
 > 本文件定义「哪些 API/格式可以在 1.0 后放心依赖」，以及变更/弃用/ABI 追加规则。
 
 ## 1. 稳定性等级定义
@@ -19,7 +19,7 @@
 | C# `UI.*` / `UI.Scene.*` 静态包装 | `engine/scripts/UI*.cs` | **Internal** | 编辑器内部 FFI 包装；字段/方法可随编辑器重构变化 |
 | C# `EditorScript` / 编辑器内部类型 | `EditorScript*.cs` | **Internal** | 仅编辑器使用 |
 | C# `Hezhou.PlayerGame` | `PlayerGame.Initialize(IntPtr)/Update(float)/Shutdown()` | **Experimental** | 位于 EditorScript.dll；Player context/程序集统一为 1.0 工作 |
-| `FfiContext`（Rust↔C# 函数指针表） | `engine/scripting/src/ffi_context/` | **Stable-additive（ABI 追加）** | 只允许尾部追加字段；当前基线 **348**；见 §3 |
+| `FfiContext`（Rust↔C# 函数指针表） | `engine/scripting/src/ffi_context/` | **Stable-additive（ABI 追加）** | 只允许尾部追加字段；当前基线 **359**；见 §3 |
 | `PlayerCSharpContext` | `engine/player/src/csharp_context.rs` | **Experimental（版本化追加）** | 当前 `PLAYER_CSHARP_CONTEXT_VERSION = 6`；v2..v6 仅尾部追加，C# 先读 `Version` |
 | Project 工程格式 | `project.json`（`version` 字段） | **Stable（格式 1.0）** | 缺字段用 serde 默认值兼容旧工程（如 `pbr_material`/`light`/`parent_id`） |
 | Prefab 格式 | `*.prefab.json`（`version` 1.0） | **Stable（格式 1.0）** | 未知字段忽略、缺失可选字段默认；0.2 起扩展 |

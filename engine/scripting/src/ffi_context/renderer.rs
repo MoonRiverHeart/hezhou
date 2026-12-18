@@ -1,4 +1,6 @@
 pub type SetGamePreviewExtentFn = extern "C" fn(u32, u32);
+pub type SetEditorGridVisibleFn = extern "C" fn(bool);
+pub type SetSceneViewModeFn = extern "C" fn(u32) -> bool;
 pub type SetCameraParamsFn = extern "C" fn(f32, f32, f32, f32, f32);
 pub type SetRendererGameStateFn = extern "C" fn(i32);
 pub type GetRendererGameStateFn = extern "C" fn() -> i32;
@@ -43,6 +45,7 @@ pub type SceneGetEntityPbrMaterialJsonFn =
 ///
 /// FFI 契约: `editor_sync_pbr_materials_now()` → i32
 pub type EditorSyncPbrMaterialsNowFn = extern "C" fn() -> i32;
+pub type EditorPreparePbrTextureFn = unsafe extern "C" fn(*const std::ffi::c_char) -> bool;
 
 // === 0.3 编辑器 Profiler（task-39） ===
 

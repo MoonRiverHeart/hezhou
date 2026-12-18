@@ -6,6 +6,8 @@ pub mod entity;
 pub mod system;
 pub mod world;
 pub mod scene;
+pub mod primitives;
+mod picking;
 pub mod property;
 
 pub use bundle::*;

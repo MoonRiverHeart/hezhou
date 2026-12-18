@@ -109,3 +109,11 @@ pub type DockTransferFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u64, u64, 
 pub type TreeViewHitTestFn = extern "C" fn(WidgetTreeHandle, u64, f32, f32) -> u64;
 pub type TreeViewRangeFn =
     unsafe extern "C" fn(WidgetTreeHandle, u64, u64, u64, *mut u64, u32) -> u32;
+pub type SetPreviewAspectFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u32) -> bool;
+pub type PreviewBoundsFn = unsafe extern "C" fn(WidgetTreeHandle, u64, *mut f32) -> bool;
+pub type PreviewPickFn =
+    unsafe extern "C" fn(WidgetTreeHandle, u64, f32, f32, *mut f32, *mut f32) -> bool;
+pub type GridViewSetCellSizeFn = unsafe extern "C" fn(WidgetTreeHandle, u64, f32) -> bool;
+pub type GridViewHitTestFn = unsafe extern "C" fn(WidgetTreeHandle, u64, f32, f32) -> i32;
+pub type TreeNodeSetIconFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u32);
+pub type TabWidgetSelectContentFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u64) -> bool;

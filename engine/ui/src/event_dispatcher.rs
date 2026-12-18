@@ -73,10 +73,10 @@ impl EventDispatcher {
                     let mut tree = self.widget_tree.lock();
                     let old_widget_id = crate::WidgetId::from_raw(focused_id);
                     if let Some(widget) = tree.get_widget_mut(old_widget_id) {
-                        if widget.widget_type() == "InputField" {
-                            if let Some(input) = widget.as_any_mut().downcast_mut::<crate::widgets::InputField>() {
-                                input.blur_internal();
-                            }
+                        if let Some(input) = widget.as_any_mut().downcast_mut::<crate::widgets::InputField>() {
+                            input.blur_internal();
+                        } else if let Some(editor) = widget.as_any_mut().downcast_mut::<crate::widgets::TextEdit>() {
+                            editor.set_focused(false);
                         }
                     }
                     drop(tree);
@@ -165,13 +165,14 @@ impl EventDispatcher {
         if event.event_type == EventType::MouseWheel {
             let layer = tree.get_widget_layer(event.target);
             let modal = layer >= RenderLayer::Popup;
+            let preview_margin = tree.in_preview_margin(click_point);
             let start = path
                 .iter()
                 .rposition(|&id| modal && tree.get_widget_layer(id) < layer)
                 .map_or(0, |i| i + 1);
             drop(tree);
             self.dispatch_bubbling(&path[start..], event);
-            event.stopped |= modal;
+            event.stopped |= modal || preview_margin;
             return;
         }
 
@@ -180,7 +181,7 @@ impl EventDispatcher {
             && tree
                 .get_widget(event.target)
                 .is_some_and(|widget| matches!(widget.widget_type(),
-                    "ScrollView" | "Slider" | "SplitView" | "TabWidget" | "TreeView"
+                    "ScrollView" | "Slider" | "SplitView" | "TabWidget" | "TreeView" | "TextEdit" | "InputField"
                 ));
         drop(tree);
         if drag_target {
@@ -208,108 +209,9 @@ impl EventDispatcher {
                     .map(|w| w.widget_type())
                     .unwrap_or("");
                 
-                // Close any visible PopupMenu that was NOT the click target
-                // (click-outside dismiss behavior for popup menus)
-                let all_ids = tree.get_all_widget_ids();
-                let popup_ids_to_close: Vec<u64> = all_ids.iter()
-                    .filter_map(|wid| {
-                        if wid.id != g.target.id {
-                            if let Some(w) = tree.get_widget(*wid) {
-                                if w.widget_type() == "PopupMenu" {
-                                    if let Some(pm) = w.as_any().downcast_ref::<crate::widgets::PopupMenu>() {
-                                        if pm.is_visible() {
-                                            return Some(wid.id);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        None
-                    })
-                    .collect();
-                
-                // Close any open Dropdown that was NOT the click target
-                // (click-outside dismiss behavior for dropdown popups)
-                let dropdown_ids_to_close: Vec<u64> = all_ids.iter()
-                    .filter_map(|wid| {
-                        if wid.id != g.target.id {
-                            if let Some(w) = tree.get_widget(*wid) {
-                                if w.widget_type() == "Dropdown" {
-                                    if let Some(dd) = w.as_any().downcast_ref::<crate::widgets::Dropdown>() {
-                                        if dd.is_open() {
-                                            return Some(wid.id);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        None
-                    })
-                    .collect();
-                
+                tree.dismiss_others(g.target);
                 drop(tree);
-                
-                // Hide popup menus and notify C# that they closed
-                for popup_id in popup_ids_to_close {
-                    let mut tree = self.widget_tree.lock();
-                    if let Some(w) = tree.get_widget_mut(crate::WidgetId::from_raw(popup_id)) {
-                        if let Some(pm) = w.as_any_mut().downcast_mut::<crate::widgets::PopupMenu>() {
-                            pm.hide();
-                            crate::thunk::queue_callback(crate::thunk::PendingCallback::PopupMenuClose { widget_id: popup_id });
-                        }
-                    }
-                    drop(tree);
-                }
-                
-                // Close open dropdowns
-                for dropdown_id in dropdown_ids_to_close {
-                    let mut tree = self.widget_tree.lock();
-                    if let Some(w) = tree.get_widget_mut(crate::WidgetId::from_raw(dropdown_id)) {
-                        if let Some(dd) = w.as_any_mut().downcast_mut::<crate::widgets::Dropdown>() {
-                            dd.close();
-                        }
-                    }
-                    drop(tree);
-                }
-                
-                // Auto-deselect PreviewWindow when clicking on anything that is NOT PreviewWindow
-                // (click-outside deselect behavior — PreviewWindow和InputField互斥)
-                let preview_ids_to_deselect: Vec<u64> = all_ids.iter()
-                    .filter_map(|wid| {
-                        if wid.id != g.target.id {
-                            let mut tree = self.widget_tree.lock();
-                            if let Some(w) = tree.get_widget(*wid) {
-                                if w.widget_type() == "PreviewWindow" {
-                                    if let Some(pw) = w.as_any().downcast_ref::<crate::widgets::PreviewWindow>() {
-                                        if pw.is_selected() {
-                                            drop(tree);
-                                            return Some(wid.id);
-                                        }
-                                    }
-                                }
-                            }
-                            drop(tree);
-                        }
-                        None
-                    })
-                    .collect();
-                
-                for preview_id in preview_ids_to_deselect {
-                    let mut tree2 = self.widget_tree.lock();
-                    if let Some(w) = tree2.get_widget_mut(crate::WidgetId::from_raw(preview_id)) {
-                        if let Some(pw) = w.as_any_mut().downcast_mut::<crate::widgets::PreviewWindow>() {
-                            pw.set_selected(false);
-                        }
-                    }
-                    drop(tree2);
-                }
-                
-                let mut tree = self.widget_tree.lock();
-                let widget_type = tree.get_widget(g.target)
-                    .map(|w| w.widget_type())
-                    .unwrap_or("");
-                drop(tree);
-                
+
                 // Button Tap: always trigger callback regardless of event.stopped
                 if widget_type == "Button" {
                     let mut tree = self.widget_tree.lock();
@@ -349,7 +251,17 @@ impl EventDispatcher {
     fn broadcast_key_event(&mut self, event: &mut Event) {
         let mut tree = self.widget_tree.lock();
         
-        let widget_ids: Vec<WidgetId> = tree.get_all_widget_ids();
+        // 有文本焦点时，输入只发送给当前编辑控件。自定义控件仍可在未聚焦时监听按键。
+        let focused = crate::thunk::ui_get_focused_input_field();
+        if focused != 0 {
+            if let Some(widget) = tree.get_widget_mut(WidgetId::from_raw(focused)) {
+                if widget.on_event(event) == EventResult::ImmediateStop {
+                    event.immediate_stopped = true;
+                }
+                return;
+            }
+        }
+        let widget_ids = tree.get_all_widget_ids();
         
         for widget_id in widget_ids {
             if event.immediate_stopped {

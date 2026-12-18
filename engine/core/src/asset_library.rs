@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use crate::math::Transform;
-use crate::ecs::{Entity, Scene, RenderableComponent, BoundsComponent};
+use crate::ecs::{Entity, Scene};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -400,11 +400,9 @@ impl AssetLibrary {
         let asset = self.assets.get(&template_id)?;
         let template = asset.template_data.as_ref()?;
         
-        let entity = scene.create_entity();
-        
-        let mesh_path = template.mesh_type.to_mesh_path();
-        scene.world.add_component(entity, RenderableComponent::new(mesh_path));
-        scene.world.add_component(entity, BoundsComponent::cube(2.0));
+        let mesh_path = asset.custom_mesh_path.clone()
+            .unwrap_or_else(|| template.mesh_type.to_mesh_path());
+        let entity = scene.create_render_entity(mesh_path);
         
         let name = format!("{}_{}", template.name, entity.id);
         scene.set_entity_name(entity, name);
@@ -413,11 +411,7 @@ impl AssetLibrary {
     }
     
     pub fn create_entity_with_mesh(&self, mesh_type: MeshType, scene: &mut Scene) -> Entity {
-        let entity = scene.create_entity();
-        
-        let mesh_path = mesh_type.to_mesh_path();
-        scene.world.add_component(entity, RenderableComponent::new(mesh_path));
-        scene.world.add_component(entity, BoundsComponent::cube(2.0));
+        let entity = scene.create_render_entity(mesh_type.to_mesh_path());
         
         let mesh_name = match mesh_type {
             MeshType::Cube => "Cube",

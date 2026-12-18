@@ -17,13 +17,15 @@ namespace Hezhou
         public float[] Layout;
         public string WidgetPath;
 
-        internal void Capture(string path)
+        internal void Capture(string path, Action verifyFrame)
         {
             try
             {
                 int result = UI.CaptureScreenshotToFile(path);
                 TestCheck.Require(result == 0, "screenshot failed: code " + result);
                 ScreenshotPath = path;
+                // 待渲染器真正完成切换后检查，失败时仍保留该帧供排查。
+                if (verifyFrame != null) verifyFrame();
             }
             catch (Exception ex)
             {
@@ -57,12 +59,14 @@ namespace Hezhou
             private readonly string _name;
             private readonly Func<string> _run;
             public readonly int? CaptureAfterFrames;
+            public readonly Action VerifyFrame;
 
-            public Scenario(string name, Func<string> run, int? captureAfterFrames)
+            public Scenario(string name, Func<string> run, int? captureAfterFrames, Action verifyFrame)
             {
                 _name = name;
                 _run = run;
                 CaptureAfterFrames = captureAfterFrames;
+                VerifyFrame = verifyFrame;
             }
 
             public TestStep Execute()
@@ -91,20 +95,20 @@ namespace Hezhou
 
         public void Add(string name, Func<string> run)
         {
-            Register(name, run, null);
+            Register(name, run, null, null);
         }
 
-        public void Capture(string name, Action setup, int waitFrames = 3)
+        public void Capture(string name, Action setup, int waitFrames = 3, Action verifyFrame = null)
         {
             if (waitFrames < 0) throw new ArgumentOutOfRangeException("waitFrames");
-            Register(name, () => { setup(); return ""; }, waitFrames);
+            Register(name, () => { setup(); return ""; }, waitFrames, verifyFrame);
         }
 
-        private void Register(string name, Func<string> run, int? waitFrames)
+        private void Register(string name, Func<string> run, int? waitFrames, Action verifyFrame)
         {
             if (string.IsNullOrWhiteSpace(name) || !_names.Add(name))
                 throw new ArgumentException("测试用例名为空或重复: " + name);
-            _cases.Add(new Scenario(name, run, waitFrames));
+            _cases.Add(new Scenario(name, run, waitFrames, verifyFrame));
         }
     }
 

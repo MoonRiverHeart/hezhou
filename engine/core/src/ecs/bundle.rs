@@ -1,8 +1,8 @@
 //! 实体组合。普通系统使用组件元组，场景与各资产格式共用同一套默认组件和脚本装配规则。
 
 use super::{
-    BoundsComponent, Component, DirectionalLightComponent, Entity, EntityId, LocalTransform,
-    PbrMaterial, RenderableComponent, Scene, ScriptBinding, SelectionComponent, World,
+    Component, DirectionalLightComponent, Entity, EntityId, LocalTransform, PbrMaterial,
+    RenderableComponent, Scene, ScriptBinding, SelectionComponent, World,
 };
 
 /// 系统可直接组合自定义组件，如 `world.spawn((transform, player, lifetime))`。
@@ -66,7 +66,10 @@ impl Scene {
         (bundle.transform, SelectionComponent::default()).insert_into(&mut self.world, entity);
         if let Some(mut renderable) = bundle.renderable {
             renderable.pbr_material = renderable.pbr_material.map(PbrMaterial::sanitized);
-            (renderable, BoundsComponent::cube(2.0)).insert_into(&mut self.world, entity);
+            let bounds = self
+                .local_mesh_bounds(&renderable.mesh_path)
+                .unwrap_or_default();
+            (renderable, bounds).insert_into(&mut self.world, entity);
         }
         if let Some(light) = bundle.light {
             self.world.add_component(entity, light);

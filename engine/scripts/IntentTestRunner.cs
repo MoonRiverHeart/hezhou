@@ -79,9 +79,13 @@ namespace Hezhou
             plan.Add("intent.texture_bmp", TextureBmp);
             plan.Add("intent.texture_drag_dock", TextureDragDock);
             plan.Add("intent.texture_png", TexturePng);
+            plan.Add("intent.asset_grid", AssetGrid);
             plan.Add("intent.console_open_close", ConsoleOpenClose);
             plan.Add("intent.running_paused_editing", RunningPausedEditing);
             WidgetTestCases.Register(plan);
+            plan.Add("intent.pbr_scene", RenderingTestCases.PbrScene);
+            plan.Add("intent.viewport_pick", RenderingTestCases.ViewportPick);
+            plan.Add("intent.material_color", RenderingTestCases.MaterialColor);
 
             for (int i = 0; i < plan.Count; i++)
                 UITestRunner.RecordCase(plan[i].Execute());
@@ -94,9 +98,23 @@ namespace Hezhou
             TestCheck.Equal(3, count, "默认实体数量");
             TestCheck.Equal(0, EditorScript.TestGetGameState(), "new scene should be in Editing state");
             TestCheck.Require(!EditorScript.TestProjectScriptsExpanded(), "项目脚本组应默认折叠");
+            int total = EditorScript.TestProjectMatchCount();
             try
             {
+                EditorScript.TestProjectAction();
+                EditorScript.TestProjectAction();
+                TestCheck.Require(EditorScript.TestProjectScriptsExpanded(), "工具栏展开未打开脚本组");
                 EditorScript.TestSetProjectSearch("RotationScript.cs");
+                TestCheck.Equal(1, EditorScript.TestProjectMatchCount(), "脚本搜索结果数量");
+                EditorScript.TestToggleProjectScripts();
+                TestCheck.Require(!EditorScript.TestProjectScriptsExpanded(), "分组标题应支持整行折叠");
+                EditorScript.TestSetProjectSearch("__missing_project_node__");
+                TestCheck.Equal(0, EditorScript.TestProjectMatchCount(), "应显示空结果");
+                EditorScript.TestProjectAction();
+                TestCheck.Equal(total, EditorScript.TestProjectMatchCount(), "清除搜索未恢复完整项目");
+                TestCheck.Require(EditorScript.TestProjectScriptsExpanded(), "筛选期间的折叠不应覆盖原状态");
+                EditorScript.TestToggleProjectScripts();
+                EditorScript.TestSetProjectSearch("rotationscript.cs");
                 TestCheck.Require(EditorScript.TestProjectScriptsExpanded(), "搜索匹配脚本应展开脚本组");
             }
             finally
@@ -185,6 +203,27 @@ namespace Hezhou
             return "2 entities selected, batch edit + multi-delete passed";
         }
 
+        private static string AssetGrid()
+        {
+            try
+            {
+                EditorScript.TestSetAssetSearch("sphere");
+                TestCheck.Equal(1, EditorScript.TestAssetResultCount(), "按名称检索球体");
+                EditorScript.TestSetAssetSearch("__none__");
+                TestCheck.Equal(0, EditorScript.TestAssetResultCount(), "无匹配时资产面板应为空");
+                EditorScript.TestSetAssetSearch("");
+                TestCheck.Require(EditorScript.TestAssetResultCount() >= 5, "清空搜索后未恢复全部模型");
+                TestCheck.Require(EditorScript.TestSetAssetCellSize(112f), "模型缩略图放大失败");
+                TestCheck.Require(!EditorScript.TestSetAssetCellSize(0f), "接受了无效网格尺寸");
+            }
+            finally
+            {
+                EditorScript.TestSetAssetSearch("");
+                EditorScript.TestSetAssetCellSize(80f);
+            }
+            return "模型名称检索、空结果、恢复列表及缩略图尺寸";
+        }
+
         private static string TexturePng()
         {
             TestCheck.Require(EditorScript.TestHasPngTexture(), "spectrum.png texture not loaded");
@@ -257,7 +296,13 @@ namespace Hezhou
             EditorScript.TestSelectAssetTab(0);
             EditorScript.TestMoveAssetTab(0, 1);
             TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "tab reorder did not update active tab");
-            return "tab reordered";
+            EditorScript.TestProjectTab(true);
+            TestCheck.Equal(4UL, EditorScript.TestGetAssetTab(), "项目场景入口未切换到场景");
+            EditorScript.TestToggleAssetPanel();
+            EditorScript.TestProjectTab(false);
+            TestCheck.Require(!EditorScript.TestIsAssetCollapsed(), "项目入口未恢复已收起的资产面板");
+            TestCheck.Equal(1UL, EditorScript.TestGetAssetTab(), "资产入口应跟随重排后的模型页");
+            return "tab reordered, project shortcuts followed content";
         }
 
         private static string GizmoScale()
