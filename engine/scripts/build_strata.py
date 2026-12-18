@@ -22,7 +22,7 @@ def clean_env(temp):
             del env[key]
     env.update(LOCALAPPDATA=str(temp), XDG_DATA_HOME=str(temp))
     if WINDOWS:
-        env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
+        env["PATH"] = str(Path(os.environ["SYSTEMROOT"]) / "System32")
     return env
 
 
@@ -48,7 +48,7 @@ def package(dest, bins):
         instructions = (DEMO / "README.txt").read_text(encoding="utf-8")
         if WINDOWS:
             for dll in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
-                source = Path(os.environ["SystemRoot"]) / "System32" / dll
+                source = Path(os.environ["SYSTEMROOT"]) / "System32" / dll
                 if source.is_file():
                     shutil.copy2(source, game)
         else:
@@ -77,7 +77,7 @@ def replay(game, output):
         if WINDOWS:
             # Hosted runners have no physical GPU. Use the installed browser's
             # x64 SwiftShader Vulkan implementation in this disposable copy only.
-            for var in ("ProgramFiles", "ProgramFiles(x86)"):
+            for var in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
                 root = Path(os.environ[var])
                 candidates = (root / "Google/Chrome/Application", root / "Microsoft/Edge/Application")
                 for browser in candidates:
