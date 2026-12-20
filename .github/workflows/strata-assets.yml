@@ -1,0 +1,62 @@
+name: Attach Strata Valley to a release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main CI run that built the Windows game
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Verify source and download the original Windows ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$REPO/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$REPO" '
+            .head_repository.full_name == $repo and .head_branch == "main"
+            and .event == "push" and .path == ".github/workflows/ci.yml"
+            and .conclusion == "success"' run.json
+          gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?per_page=100" |
+            jq -e '.artifacts | map(select(.name == "StrataValley-Windows-x64" and .expired == false))
+                   | select(length == 1) | .[0]' > artifact.json
+          id=$(jq -r .id artifact.json)
+          digest=$(jq -r .digest artifact.json)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "repos/$REPO/actions/artifacts/$id/zip" > game.zip
+          echo "${digest#sha256:}  game.zip" | sha256sum -c -
+          unzip -tq game.zip
+          unzip -p game.zip manifest.json > manifest.json
+          jq -e '.target == "windows" and .product_name == "StrataLab"' manifest.json
+          unzip -Z1 game.zip | grep -Fx 'strata-valley.exe'
+
+      - name: Attach only to an empty draft for the same game version and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version manifest.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="strata-valley-v$version"
+          sha=$(jq -r .head_sha run.json)
+          gh release view "$tag" --repo "$REPO" --json isDraft,tagName,targetCommitish,assets |
+            jq -e --arg tag "$tag" --arg sha "$sha" '
+              .isDraft and .tagName == $tag and .targetCommitish == $sha and (.assets | length == 0)'
+          file="StrataValley-$version-Windows-x64.zip"
+          mv game.zip "$file"
+          sha256sum "$file" > "$file.sha256"
+          gh release upload "$tag" "$file" "$file.sha256" --repo "$REPO"
