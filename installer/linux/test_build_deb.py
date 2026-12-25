@@ -37,6 +37,8 @@ class DebPayloadTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
             cmd = [sys.executable, str(builder), "--mono-root", str(mono)]
+            self.assertEqual(subprocess.check_output(cmd + ["--print-version"], text=True).strip(), "1.2.3")
+            self.assertFalse((root / "dist").exists())
             subprocess.run(cmd, check=True)
             deb = root / "dist/hezhou-editor_1.2.3_amd64.deb"
             dest = root / "unpacked"

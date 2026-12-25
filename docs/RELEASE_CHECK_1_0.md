@@ -119,7 +119,7 @@ pwsh -File engine/scripts/fresh_start_smoke.ps1 -Template empty-3d -SkipBuild
 
 `.github/workflows/ci.yml` 新增独立 job：
 
-- 触发：`workflow_dispatch` 或 tag `v*`（与 package/publish 一致，但**不作为它们的依赖**）；
+- 触发：`workflow_dispatch` 或 tag `v*`（和打包并行，发布依赖检查成功）；
 - `ubuntu-latest`，安装 Rust、Mono、CMake/Ninja、Vulkan/GLFW/X11/Wayland/ALSA 依赖；
 - `cargo fetch` 预热缓存后运行：
 
@@ -128,7 +128,7 @@ pwsh -File engine/scripts/release_check.ps1 -Quick -Offline -OutDir test-results
 ```
 
 - 上传 `test-results/release-check/**` artifact；timeout 20 分钟；
-- 现有 `package-*`/`publish-release` 依赖不变，本 job 可单独失败/重跑。
+- `publish-release` 等待检查、测试、性能和打包作业全部成功，校验所有安装包与示例并生成 SHA256SUMS.txt。
 
 ## 7. 失败处理
 

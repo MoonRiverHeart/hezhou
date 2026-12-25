@@ -243,25 +243,22 @@ Add-Check -Id 'version.installers' -Name '安装包/发布说明版本一致性'
     $issues = @()
     $details = @()
 
-    $debSh = Join-Path $repoRoot 'installer/linux/build_deb.sh'
+    # Check the resolved package version before compiling the executables.
     $debPy = Join-Path $repoRoot 'installer/linux/build_deb.py'
-    if (-not (Test-Path $debSh)) { $issues += '缺少 installer/linux/build_deb.sh' }
-    else {
-        $text = Get-Content -LiteralPath $debSh -Raw
-        $m = [regex]::Match($text, 'VERSION="\$\{VERSION:-([^}]+)\}"')
-        if (-not $m.Success) { $issues += 'build_deb.sh 未找到默认 VERSION' }
-        elseif ($m.Groups[1].Value -ne $script:Version) {
-            $issues += "build_deb.sh 默认版本 $($m.Groups[1].Value) != $($script:Version)"
-        } else { $details += "deb.sh=$($m.Groups[1].Value)" }
-    }
+    $debSh = Join-Path $repoRoot 'installer/linux/build_deb.sh'
     if (-not (Test-Path $debPy)) { $issues += '缺少 installer/linux/build_deb.py' }
-    else {
-        $text = Get-Content -LiteralPath $debPy -Raw
-        $m = [regex]::Match($text, '--version",\s*default="([^"]+)"')
-        if (-not $m.Success) { $issues += 'build_deb.py 未找到默认 --version' }
-        elseif ($m.Groups[1].Value -ne $script:Version) {
-            $issues += "build_deb.py 默认版本 $($m.Groups[1].Value) != $($script:Version)"
-        } else { $details += "deb.py=$($m.Groups[1].Value)" }
+    if (-not (Test-Path $debSh)) { $issues += '缺少 installer/linux/build_deb.sh' }
+    if ($issues.Count -eq 0) {
+        $deb = Invoke-Python -Arguments @($debPy, '--print-version')
+        if ($deb.exit_code -ne 0 -or $deb.output.Trim() -ne $script:Version) {
+            $issues += "build_deb.py 解析版本失败或与 $($script:Version) 不一致，输出 $($deb.output)"
+        } else { $details += "deb.py=$($script:Version)" }
+        if ($IsLinux) {
+            $shell = Invoke-External -FilePath 'bash' -Arguments @($debSh, '--print-version') -WorkingDirectory $engineRoot
+            if ($shell.exit_code -ne 0 -or $shell.output.Trim() -ne $script:Version) {
+                $issues += "build_deb.sh 解析版本失败或与 $($script:Version) 不一致，输出 $($shell.output)"
+            } else { $details += "deb.sh=$($script:Version)" }
+        }
     }
 
     $wxs = Join-Path $repoRoot 'installer/windows/HezhouEditor.wxs'
@@ -331,6 +328,15 @@ $requiredFiles = @(
     @{ path = 'docs/SOAK_TEST_1_0.md'; kind = 'doc' },
     @{ path = 'docs/PERF_BASELINE_0_3.md'; kind = 'doc' },
     @{ path = 'docs/RELEASE_CHECK_1_0.md'; kind = 'doc' },
+    @{ path = 'docs/VOXEL_WORKFLOW.md'; kind = 'doc' },
+    @{ path = 'docs/LUMA_UI.md'; kind = 'doc' },
+    @{ path = 'engine/scripts/voxel_loop.py'; kind = 'script' },
+    @{ path = 'engine/scripts/build_strata.py'; kind = 'script' },
+    @{ path = 'engine/scripts/EditorScript.Voxel.cs'; kind = 'script' },
+    @{ path = 'engine/templates/voxel-sandbox/template.json'; kind = 'template' },
+    @{ path = 'engine/templates/voxel-sandbox/project.json'; kind = 'template' },
+    @{ path = 'engine/templates/voxel-sandbox/build.settings.json'; kind = 'template' },
+    @{ path = 'engine/templates/voxel-sandbox/assets/scenes/main.scene'; kind = 'template' },
     @{ path = 'engine/scripts/build_mono.ps1'; kind = 'script' },
     @{ path = 'engine/scripts/perf_baseline.ps1'; kind = 'script' },
     @{ path = 'engine/scripts/soak_test.ps1'; kind = 'script' },
@@ -454,10 +460,10 @@ Add-Check -Id 'workspace.build' -Name 'workspace 构建/检查' -Category 'build
     $c.detail = if ($Quick) { 'cargo check --workspace OK' } else { 'cargo build --workspace OK' }
 }
 
-Add-Check -Id 'tests.key' -Name '关键测试（core/player/net/package/plugin/physics）' -Category 'tests' -Checklist @('§2 CI/测试门禁') -Body {
+Add-Check -Id 'tests.key' -Name '关键测试（core/player/net/package/plugin/physics/voxel）' -Category 'tests' -Checklist @('§2 CI/测试门禁') -Body {
     param($c)
     $log = Join-Path $reportsDir 'key-tests.txt'
-    $packages = @('hezhou-core', 'hezhou-player', 'hezhou-net', 'hezhou-package', 'hezhou-plugin', 'hezhou-physics')
+    $packages = @('hezhou-core', 'hezhou-player', 'hezhou-net', 'hezhou-package', 'hezhou-plugin', 'hezhou-physics', 'hezhou-voxel')
     $cargoArgs = @('test')
     foreach ($package in $packages) { $cargoArgs += @('-p', $package) }
     $c.command = 'cargo ' + ($cargoArgs -join ' ')

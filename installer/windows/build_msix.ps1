@@ -18,9 +18,9 @@ if (-not $Version) {
 if (-not $SkipBuild) {
     Push-Location $Engine
     try {
-        cargo build -j 1 --release --features mono
+        cargo build -j 2 --release -p hezhou-examples --bin mono_editor_demo --bin hezhou_launcher --features mono,mcp
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-        cargo build -j 1 -p hezhou-player --release --bin hezhou-player --features mono-host
+        cargo build -j 2 -p hezhou-player --release --bin hezhou-player --features standalone,mono-host
         if ($LASTEXITCODE -ne 0) { throw "Player build failed" }
     } finally { Pop-Location }
     if (Get-Command mcs -ErrorAction SilentlyContinue) {

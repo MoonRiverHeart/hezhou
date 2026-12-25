@@ -5,9 +5,12 @@ SKIP_BUILD=0
 if [[ "${1:-}" == "--skip-build" ]]; then SKIP_BUILD=1; fi
 
 cd "$ROOT/engine"
+if [[ "${1:-}" == "--print-version" ]]; then
+  exec python3 "$ROOT/installer/linux/build_deb.py" --version "${VERSION:-}" --print-version
+fi
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  cargo build -j 1 --release --features mono
-  cargo build -j 1 -p hezhou-player --release --bin hezhou-player --features mono-host
+  cargo build -j 2 --release -p hezhou-examples --bin mono_editor_demo --features mono,mcp
+  cargo build -j 2 -p hezhou-player --release --bin hezhou-player --features standalone,mono-host
 fi
 
 # Compile editor C# scripts (mcs from mono-devel)

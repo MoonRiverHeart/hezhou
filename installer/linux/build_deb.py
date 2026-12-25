@@ -50,21 +50,27 @@ def main():
     ap.add_argument("--binary", default=str(ENGINE / "target/release/mono_editor_demo"))
     ap.add_argument("--player", help="Player executable, defaults to hezhou-player next to the editor")
     ap.add_argument("--version")
+    ap.add_argument("--print-version", action="store_true",
+                    help="Print the resolved package version without building")
     ap.add_argument("--arch", default="amd64")
     ap.add_argument("--out", default=str(ROOT / "dist"))
     ap.add_argument("--mono-root", default="/usr")
     ap.add_argument("--no-bundle-mono", action="store_true")
     args = ap.parse_args()
     if not args.version:
-        workspace = (ENGINE / "Cargo.toml").read_text().split("[workspace.package]", 1)[1]
+        workspace = (ENGINE / "Cargo.toml").read_text(encoding="utf-8").split("[workspace.package]", 1)[1]
         args.version = re.search(r'^version\s*=\s*"([^"]+)"', workspace, re.M).group(1)
+
+    if args.print_version:
+        print(args.version)
+        return
 
     binary = Path(args.binary)
     if not binary.is_file():
         raise SystemExit(f"Linux binary not found: {binary}\nBuild on Linux with: cargo build --release --features mono")
     player = Path(args.player) if args.player else binary.with_name("hezhou-player")
     if not player.is_file():
-        raise SystemExit(f"Player not found: {player}\nBuild with: cargo build --release -p hezhou-player --features mono-host")
+        raise SystemExit(f"Player not found: {player}\nBuild with: cargo build --release -p hezhou-player --features standalone,mono-host")
     script_src = ENGINE / "scripts"
     dll = script_src / "bin" / "Mono" / "EditorScript.dll"
     if not dll.is_file():
