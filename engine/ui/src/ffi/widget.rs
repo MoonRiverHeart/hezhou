@@ -99,16 +99,10 @@ pub extern "C" fn ui_widget_set_text(
         let id = WidgetId::from_raw(widget_id);
 
         if let Some(widget) = tree.get_widget_mut(id) {
-            let type_name = widget.as_ref().widget_type();
-
-            if type_name == "Button" {
-                if let Some(button) = (widget.as_mut() as *mut dyn Widget as *mut Button).as_mut() {
-                    button.set_text(&text_str);
-                }
-            } else if type_name == "Label" {
-                if let Some(label) = (widget.as_mut() as *mut dyn Widget as *mut Label).as_mut() {
-                    label.set_text(&text_str);
-                }
+            if let Some(button) = widget.as_any_mut().downcast_mut::<Button>() {
+                button.set_text(&text_str);
+            } else if let Some(label) = widget.as_any_mut().downcast_mut::<Label>() {
+                label.set_text(&text_str);
             }
         }
     }
@@ -125,20 +119,12 @@ pub extern "C" fn ui_button_set_on_click(
     }
     unsafe {
         let arc = &*(handle as *const Arc<Mutex<WidgetTree>>);
-        let mut tree = arc.lock();
-        let id = WidgetId::from_raw(widget_id);
-
-        if let Some(widget) = tree.get_widget_mut(id) {
-            let type_name = widget.as_ref().widget_type();
-
-            if type_name == "Button" {
-                if let Some(button) = (widget.as_mut() as *mut dyn Widget as *mut Button).as_mut() {
-                    let cb_wrapper: Box<dyn FnMut() + Send + Sync> = Box::new(move || {
-                        callback(widget_id);
-                    });
-                    button.set_on_click(cb_wrapper);
-                }
-            }
+        let button = arc.lock().get_widget(WidgetId::from_raw(widget_id))
+            .is_some_and(|widget| widget.as_any().is::<Button>());
+        if button {
+            // Both public entry points must run on the deferred path. A callback
+            // can rebuild the panel and acquire the tree lock again.
+            ui_register_onclick_callback(widget_id, callback);
         }
     }
 }
@@ -209,7 +195,7 @@ pub extern "C" fn ui_create_button_in_parent(
         button.set_layout(Layout::new(0.0, 0.0, width, height));
         
         let content_scale = crate::thunk::ui_get_content_scale();
-        let font_size = 16.0 * content_scale;
+        let font_size = 14.0 * content_scale;
         dfx_debug!("FFI", "CreateButton: content_scale={}, font_size={}", content_scale, font_size);
         button.set_font_size(font_size);
         
@@ -286,7 +272,7 @@ pub extern "C" fn ui_create_label_in_parent(
         label.set_layout(Layout::new(0.0, 0.0, width, height));
         
         let content_scale = crate::thunk::ui_get_content_scale();
-        let font_size = 16.0 * content_scale;
+        let font_size = 14.0 * content_scale;
         dfx_debug!("FFI", "CreateLabel: content_scale={}, font_size={}", content_scale, font_size);
         label.set_font_size(font_size);
         
@@ -350,7 +336,6 @@ pub extern "C" fn ui_create_panel_in_parent(
         panel.set_style(
             Style::new()
                 .with_background(Color::new(r, g, b, a))
-                .with_border(Color::new(0.3, 0.3, 0.3, 1.0), 1.0, 0.0)
         );
         let id = panel.id();
         
@@ -674,10 +659,8 @@ pub extern "C" fn ui_label_set_wrap_mode(
         let mut tree = arc.lock();
         let id = WidgetId::from_raw(widget_id);
         if let Some(widget) = tree.get_widget_mut(id) {
-            if widget.widget_type() == "Label" {
-                if let Some(label) = (widget.as_mut() as *mut dyn Widget as *mut crate::widgets::Label).as_mut() {
-                    label.set_wrap_mode(crate::widgets::label::WrapMode::from(mode));
-                }
+            if let Some(label) = widget.as_any_mut().downcast_mut::<Label>() {
+                label.set_wrap_mode(WrapMode::from(mode));
             }
         }
     }
@@ -754,4 +737,17 @@ pub extern "C" fn ui_icon_set_color(
 #[unsafe(no_mangle)]
 pub extern "C" fn ui_icon_count() -> u32 {
     crate::icons::ICON_COUNT
+}
+
+/// Set the optional leading icon without creating a separate hit target.
+///
+/// # Safety
+/// The handle must be null or refer to the host's live widget tree.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ui_button_set_icon(handle: *mut std::ffi::c_void, id: u64, icon: u32) {
+    let Some(tree) = (unsafe { (handle as WidgetTreeHandle).as_ref() }) else { return };
+    if let Some(button) = tree.lock().get_widget_mut(WidgetId::from_raw(id))
+        .and_then(|w| w.as_any_mut().downcast_mut::<Button>()) {
+        button.set_icon(crate::icons::icon(icon).map(|_| icon));
+    }
 }

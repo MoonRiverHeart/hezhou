@@ -137,3 +137,13 @@ pub extern "C" fn ui_input_field_set_placeholder(
         }
     }
 }
+/// # Safety
+/// The handle must be null or refer to the live widget tree.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ui_input_field_focus(handle: *mut std::ffi::c_void, id: u64) {
+    let Some(tree) = (unsafe { (handle as WidgetTreeHandle).as_ref() }) else { return };
+    if let Some(field) = tree.lock().get_widget_mut(WidgetId::from_raw(id))
+        .and_then(|w| w.as_any_mut().downcast_mut::<InputField>()) {
+        field.focus();
+    }
+}

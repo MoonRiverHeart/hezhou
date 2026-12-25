@@ -15,12 +15,16 @@ namespace Hezhou
         private static void PixelButton(ulong row, string label, string op)
         {
             ulong id = UI.CreateButton(row, 0f, 0f, label);
+            if (op == "run") UI.ButtonSetIcon(id, IconId.Play);
+            if (op == "new") UI.ButtonSetIcon(id, IconId.Plus);
+            if (op == "build") UI.ButtonSetIcon(id, IconId.Save);
+            if (op == "remove") UI.ButtonSetIcon(id, IconId.Trash);
             PixelActions[id] = op;
             UI.SetOnClick(id, PixelClick);
             if (op != "run")
             {
                 UI.ThemeSetBackground(id, ThemeRole.ButtonSecondaryBg);
-                UI.ThemeSetText(id, ThemeRole.TextPrimary);
+                UI.ThemeSetText(id, op == "remove" ? ThemeRole.Danger : ThemeRole.TextPrimary);
             }
         }
 

@@ -365,6 +365,20 @@ namespace Hezhou
             func(_widgetTree, nodeId, text);
         }
         
+        public static void FocusInputField(ulong id)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_input_field_focus == IntPtr.Zero) return;
+            var focus = Marshal.GetDelegateForFunctionPointer<InputFieldFocusDelegate>(_ffi.ui_input_field_focus);
+            focus(_widgetTree, id);
+        }
+
+        public static void ButtonSetIcon(ulong id, IconId? icon)
+        {
+            if (_widgetTree == IntPtr.Zero || _ffi.ui_button_set_icon == IntPtr.Zero) return;
+            var set = Marshal.GetDelegateForFunctionPointer<ButtonSetIconDelegate>(_ffi.ui_button_set_icon);
+            set(_widgetTree, id, icon.HasValue ? (uint)icon.Value : uint.MaxValue);
+        }
+
         public static void TreeNodeSetIcon(ulong nodeId, IconId icon)
         {
             if (_widgetTree == IntPtr.Zero || _ffi.ui_tree_node_set_icon == IntPtr.Zero) return;

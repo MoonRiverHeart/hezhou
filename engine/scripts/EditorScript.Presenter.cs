@@ -197,19 +197,21 @@ namespace Hezhou
                 return;
             }
 
-            if (pressed && ctrl && !shift && keycode == KEY_G)
-            {
-                TestGizmoCycleMode();
-                return;
-            }
             if (pressed && ctrl && shift && keycode == KEY_P)
             {
                 ToggleCommandPalette();
                 return;
             }
-            if (pressed && keycode == KEY_ESC && IsCommandPaletteOpen)
+            if (pressed && IsCommandPaletteOpen)
             {
-                HideCommandPalette();
+                if (keycode == KEY_ESC) HideCommandPalette();
+                else if (keycode == 38 && _uniqueCommand != 0) OnCommandClicked(_uniqueCommand);
+                return;
+            }
+            if (pressed && keycode == KEY_ESC && DismissMenus()) return;
+            if (pressed && ctrl && !shift && keycode == KEY_G)
+            {
+                TestGizmoCycleMode();
                 return;
             }
 
@@ -1408,19 +1410,33 @@ namespace Hezhou
 
         // === Menu Event Handlers ===
 
+        // 先关闭当前弹出层，避免 Esc 同时结束试玩或清空场景选区。
+        private static bool DismissMenus()
+        {
+            bool closed = _contextMenuId != 0 && UI.PopupMenuIsVisible(_contextMenuId);
+            CloseTreeMenu();
+            foreach (ulong menu in new[] { _fileMenuId, _openMenuId, _saveMenuId })
+            {
+                if (menu == 0 || !UI.PopupMenuIsVisible(menu)) continue;
+                UI.PopupMenuHide(menu);
+                closed = true;
+            }
+            return closed;
+        }
+
         private static void OnNewClick(ulong widgetId)
         {
-            UI.PopupMenuShow(_fileMenuId, 40f + 0 * (_screenWidth < 1150f ? 56f : 90f), TOOLBAR_HEIGHT);
+            UI.PopupMenuShow(_fileMenuId, _menuOrigin[0], TOOLBAR_HEIGHT);
         }
         
         private static void OnOpenClick(ulong widgetId)
         {
-            UI.PopupMenuShow(_openMenuId, 40f + 1 * (_screenWidth < 1150f ? 56f : 90f), TOOLBAR_HEIGHT);
+            UI.PopupMenuShow(_openMenuId, _menuOrigin[1], TOOLBAR_HEIGHT);
         }
         
         private static void OnSaveClick(ulong widgetId)
         {
-            UI.PopupMenuShow(_saveMenuId, 40f + 2 * (_screenWidth < 1150f ? 56f : 90f), TOOLBAR_HEIGHT);
+            UI.PopupMenuShow(_saveMenuId, _menuOrigin[2], TOOLBAR_HEIGHT);
         }
         
         private static void OnRunClick(ulong widgetId)
@@ -1469,6 +1485,7 @@ namespace Hezhou
                 UI.SetText(_runButtonId, "停止");
                 LayoutToolbar();
                 UI.SetText(_pauseButtonId, "暂停");
+                UI.ButtonSetIcon(_pauseButtonId, IconId.Pause);
                 // Set preview border blue for Running
                 UI.ThemeSetBackground(_previewWindowId, ThemeRole.SelectionBg);
                 _statusItem.Text = "状态: 运行中";
@@ -1499,6 +1516,7 @@ namespace Hezhou
             UI.SetPreviewWindowSelected(_previewWindowId, false);
             UI.SetText(_runButtonId, "运行");
             UI.SetText(_pauseButtonId, "暂停");
+            UI.ButtonSetIcon(_pauseButtonId, IconId.Pause);
             LayoutToolbar();
             UI.ThemeSetBackground(_previewWindowId, ThemeRole.Canvas);
             _cameraX = _savedCameraX;
@@ -2323,6 +2341,7 @@ namespace Hezhou
                 _gameScene.SetGameState(GameState.Paused);
                 UI.SetRendererGameState(2);
                 UI.SetText(_pauseButtonId, "继续");
+                UI.ButtonSetIcon(_pauseButtonId, IconId.Play);
                 UI.ThemeSetBackground(_previewWindowId, ThemeRole.Success);
                 _statusItem.Text = "状态: 已暂停";
                 Log.Info("Editor", "Pause: Running → Paused");
@@ -2333,6 +2352,7 @@ namespace Hezhou
                 _gameScene.SetGameState(GameState.Running);
                 UI.SetRendererGameState(1);
                 UI.SetText(_pauseButtonId, "暂停");
+                UI.ButtonSetIcon(_pauseButtonId, IconId.Pause);
                 UI.ThemeSetBackground(_previewWindowId, ThemeRole.SelectionBg);
                 _statusItem.Text = "状态: 运行中";
                 Log.Info("Editor", "Pause: Paused → Running");
@@ -2630,7 +2650,7 @@ namespace Hezhou
         {
             if (_gameScene == null) return;
             CancelPendingDelete();
-            CloseTreeMenu();
+            DismissMenus();
             _selectionAnchorEntityId = 0;
             RecreateAllScriptInstances(values);
 
@@ -2662,10 +2682,7 @@ namespace Hezhou
             // 按 parent/children 递归重建，保留父子层级。
             RefreshEntityTree();
 
-            if (_projectItem != null && Project.IsLoaded())
-            {
-                _projectItem.Text = "项目: " + Project.GetName();
-            }
+            if (_projectItem != null) _projectItem.Text = ProjectStatus();
         }
 
         // === Undo / Redo (场景 JSON 快照) ===

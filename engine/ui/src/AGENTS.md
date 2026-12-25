@@ -3,29 +3,18 @@
 Widget tree, Canvas, FontAtlas, EventDispatcher, FFI bridge, thunk callback system.
 
 ## Structure
-```
-ui/src/
-├── 🏗️ lib.rs          # 18 pub modules, get_font_atlas (OnceLock)
-├── 🌳 widget_tree.rs  # 1426 lines — WidgetTree, measure_and_layout, render data generation
-├── 🎨 canvas.rs       # DrawCommand enum (Rect, Text, Line, Image, Shadow, ClipRect, Triangle, RectOutline, SetTransform, ResetTransform)
-├── 🔤 font_atlas.rs   # 677 lines — FontAtlas, rasterize_char_with_fallback (emoji/CJK support)
-├── 🧩 widget.rs       # Widget trait definition (6 required methods + optional)
-├── 🖱️ event_dispatcher.rs # Mouse/key/focus event routing, hit_test
-├── 🌉 ffi/            # 20 files — extern "C" FFI bridge (see below)
-├── 📦 widgets/        # 25 files — 18 widget implementations (see widgets/AGENTS.md)
-├── 🔗 thunk/          # 7 files — callback system (see below)
-├── 📐 types.rs        # Point, Rect, Color, Layout, Event, EventResult, WidgetState
-├── ✏️ text_layout.rs  # Text measurement and glyph positioning
-├── 🎞️ animation.rs    # Animation easing functions
-├── ⏱️ animation_engine.rs # Animation timeline system
-├── 👆 gesture.rs      # Gesture recognition types
-├── 🖖 gesture_recognizer.rs # Swipe/pan/pinch gesture handlers
-├── 🎨 style.rs        # Style struct (background, border, padding)
-├── 📐 layout.rs       # Layout struct (x, y, width, height)
-├── 🔮 msdf.rs         # MSDF font rendering (optional feature)
-└── 🖥️ platform/
-    └── 🖱️ input_handler.rs # Platform input event conversion
-```
+
+Generic controls are maintained in the Luma UI repository under `retained/src`.
+The widget, canvas, event, atlas, animation and layout paths below refer to that
+crate. Keep this engine crate focused on the native and managed host adapters.
+Update both Luma dependency revisions together and verify the pinned Git build.
+
+- `lib.rs` exposes the Luma API and wires up the editor session.
+- `font_atlas.rs` installs packaged fonts and vector icons into the shared atlas.
+- `thumbnail.rs` converts engine meshes to grid previews.
+- `ffi/`, `thunk/`, `inspector.rs` and `workspace.rs` connect scripts to Luma.
+- `platform/` converts input events and `render_plan/` prepares Vulkan batches.
+- `pixel.rs` and `pixel/` draw the pixel game's scene and Luma HUD.
 
 ## Where To Look
 | Task | File | Notes |

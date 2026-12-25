@@ -205,3 +205,22 @@ fn glyphs_use_atlas_uvs_and_missing_font_slots_are_safe() {
         [glyph.uv_x + glyph.uv_w, glyph.uv_y + glyph.uv_h]
     );
 }
+
+#[test]
+fn rounded_stroke_respects_corners_in_the_same_batch() {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::new(5., 5., 40., 20.),
+        &Style::new()
+            .with_background(Color::white())
+            .with_border(Color::black(), 1., 6.),
+    );
+    let plan = compile(&[item(RenderLayer::Content, canvas.get_commands())]);
+    assert_eq!(plan.batches().len(), 1);
+    let outline: Vec<_> = plan.vertices().iter().filter(|v| v[2] == 0.).collect();
+    assert!(!outline.is_empty());
+    for v in outline {
+        assert!((5. ..=45.).contains(&v[0]) && (5. ..=25.).contains(&v[1]));
+        assert!((v[0] - 11.).hypot(v[1] - 11.) >= 4.99);
+    }
+}

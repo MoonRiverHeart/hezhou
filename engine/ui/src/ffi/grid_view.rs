@@ -255,7 +255,7 @@ pub extern "C" fn ui_grid_view_set_item_thumbnail(
         } else {
             Some(CStr::from_ptr(thumbnail).to_string_lossy().into_owned())
         };
-        let value = value.map(crate::widgets::grid_view::thumbnail::prepare);
+        let value = value.map(crate::thumbnail::prepare);
         let arc = &*(handle as *const Arc<Mutex<WidgetTree>>);
         let mut tree = arc.lock();
         let id = WidgetId::from_raw(grid_id);

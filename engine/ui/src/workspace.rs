@@ -1,20 +1,53 @@
 //! 工作区跨语言适配。浮点包只传递几何与约束，控件 ID 始终单独以 u64 传递。
 use crate::types::WidgetId;
 use luma_ui::{
-    Rect,
     dock::{Axis, Split},
-    workspace::{Fold, Side, constrain_window, drop_target},
+    workspace::{constrain_window, drop_target, Fold, Side},
+    Rect,
 };
 
 const SPLIT: u32 = 0;
 const HIT: u32 = 1;
 const MOVE: u32 = 2;
+const TOOLBAR: u32 = 3;
+
+// Wire format: available width and gap followed by (width, anchor, priority)
+// per action. Return (x, width, visible) in the same slots.
+fn toolbar(width: f32, gap: f32, slots: &mut [f32]) -> bool {
+    use luma_ui::toolbar::{self, Anchor, Tool};
+    if width < 0. || gap < 0. || slots.is_empty() || slots.len() % 3 != 0 {
+        return false;
+    }
+    let mut tools = Vec::with_capacity(slots.len() / 3);
+    for item in slots.chunks_exact(3) {
+        let anchor = match item[1] {
+            0. => Anchor::Start,
+            1. => Anchor::Center,
+            2. => Anchor::End,
+            _ => return false,
+        };
+        if item[0] < 0. || !(0. ..=255.).contains(&item[2]) {
+            return false;
+        }
+        tools.push(Tool {
+            width: item[0],
+            anchor,
+            priority: item[2] as u8,
+        });
+    }
+    let result = toolbar::layout(Rect::new(0., 0., width, 1.), gap, &tools);
+    for (slot, rect) in slots.chunks_exact_mut(3).zip(result) {
+        slot.copy_from_slice(&rect.map_or([0.; 3], |r| [r.x, r.w, 1.]));
+    }
+    true
+}
 
 fn update(data: &mut [f32], action: u32) -> bool {
     if !data.iter().all(|v| v.is_finite()) {
         return false;
     }
     match (action, data) {
+        (TOOLBAR, [width, gap, slots @ ..]) => return toolbar(*width, *gap, slots),
         (SPLIT, [ratio, min, max, second, collapsed, visible]) => {
             let side = if *second == 0.0 {
                 Side::First
@@ -49,7 +82,13 @@ fn update(data: &mut [f32], action: u32) -> bool {
 /// data 必须指向调用期间独占且对齐的 len 个 f32。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ui_dock_update(data: *mut f32, len: usize, action: u32) -> bool {
-    if data.is_null() || len != 6 {
+    if data.is_null()
+        || (if action == TOOLBAR {
+            !(5..=194).contains(&len)
+        } else {
+            len != 6
+        })
+    {
         return false;
     }
     update(unsafe { std::slice::from_raw_parts_mut(data, len) }, action)
@@ -79,7 +118,7 @@ pub unsafe extern "C" fn ui_dock_transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WidgetTree, widget::Widget, widgets::TabWidget};
+    use crate::{widget::Widget, widgets::TabWidget, WidgetTree};
 
     #[test]
     fn dock_contract_rejects_bad_input_and_preserves_expanded_position() {
@@ -89,6 +128,15 @@ mod tests {
         let mut data = [0.4, 0.1, 0.6, 0., 1., 0.];
         assert!(update(&mut data, SPLIT));
         assert_eq!(data, [0.4, 0., 0., 0., 1., 0.]);
+    }
+
+    #[test]
+    fn toolbar_rejects_malformed_packets_before_writing() {
+        assert!(!update(&mut [100., 2., 10., 0.], TOOLBAR));
+        assert!(!update(&mut [100., 2., 10., 3., 1.], TOOLBAR));
+        let mut data = [100., 6., 55., 0., 1., 60., 1., 4.];
+        assert!(update(&mut data, TOOLBAR));
+        assert_eq!(&data[2..], &[0., 0., 0., 20., 60., 1.]);
     }
 
     #[test]

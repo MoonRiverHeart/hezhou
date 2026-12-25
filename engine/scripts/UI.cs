@@ -1119,6 +1119,12 @@ namespace Hezhou
         private delegate int GridViewHitTestDelegate(IntPtr handle, ulong gridId, float x, float y);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void InputFieldFocusDelegate(IntPtr handle, ulong id);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void ButtonSetIconDelegate(IntPtr handle, ulong id, uint icon);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void TreeNodeSetIconDelegate(IntPtr handle, ulong nodeId, uint icon);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -1531,6 +1537,8 @@ namespace Hezhou
             public IntPtr editor_prepare_pbr_texture;
             public IntPtr voxel_command;
             public IntPtr pixel_command;
+            public IntPtr ui_button_set_icon;
+            public IntPtr ui_input_field_focus;
         }
 
         public static void InitFromContext(IntPtr contextPtr)

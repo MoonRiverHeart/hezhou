@@ -10,9 +10,7 @@ hezhou-dfx = { path = "../dfx" }
 hezhou-rhi = { path = "../rhi" }
 hezhou-platform = { path = "../platform" }
 parking_lot = "0.12"
-uuid = { version = "1.10", features = ["v4", "serde"] }
-png = "0.18"
-arboard = "3.4"
+luma-retained.workspace = true
 
 [features]
 default = []

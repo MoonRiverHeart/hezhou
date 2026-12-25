@@ -75,9 +75,9 @@ namespace Hezhou
             }
         }
 
-        private static readonly DockPane _workspace = new DockPane(0.72f, 0.4f, 0.9f, false);
-        private static readonly DockPane _assets = new DockPane(0.70f, 0.3f, 0.85f, true);
-        private static readonly DockPane _project = new DockPane(0.38f, 0.15f, 0.5f, false);
+        private static readonly DockPane _workspace = new DockPane(0.735f, 0.4f, 0.9f, false);
+        private static readonly DockPane _assets = new DockPane(0.735f, 0.3f, 0.85f, true);
+        private static readonly DockPane _project = new DockPane(0.295f, 0.15f, 0.5f, false);
         private static readonly UI.SplitViewRatioChangeCallbackDelegate _dockRatioChanged = OnDockRatioChanged;
 
         // 布局文件只保存页面的语义名称。原生控件 ID 会随重启和主题切换改变。

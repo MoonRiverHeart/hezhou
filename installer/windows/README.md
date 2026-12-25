@@ -38,7 +38,7 @@ For a standard Windows installation, open the MSI. It needs no separate certific
 
 For the self-signed MSIX, verify the matching certificate from the same release
 and its fingerprint before trusting it in Local Machine → Trusted People.
-Then run `Add-AppxPackage .\HezhouEditor-1.2.0.msix`.
+Then run `Add-AppxPackage .\HezhouEditor-1.2.1.msix`.
 
 Both packages include the Player, templates, package registry and plugins.
 When using `-SkipBuild`, prepare the editor and its managed DLL, then build the

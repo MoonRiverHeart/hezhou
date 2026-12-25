@@ -394,6 +394,8 @@ ui_widget_get_layout: unsafe { std::mem::transmute(ui_ffi::ui_widget_get_layout 
         editor_prepare_pbr_texture: pbr_sync::editor_prepare_pbr_texture,
         voxel_command: scene_ffi_impl::voxel_command,
         pixel_command: scene_ffi_impl::pixel_command,
+        ui_button_set_icon: ui_ffi::ui_button_set_icon,
+        ui_input_field_focus: ui_ffi::ui_input_field_focus,
     };
     ffi_ctx
 }

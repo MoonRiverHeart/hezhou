@@ -3,7 +3,6 @@
 use super::UiVertex;
 use crate::{Color, DrawCommand, FontAtlas, HorizontalAlignment, Point, Rect, VerticalAlignment};
 use luma_ui::typography::{Align, LayoutOptions};
-use std::f32::consts::FRAC_PI_2;
 
 fn vertex(x: f32, y: f32, color: Color, u: f32, v: f32) -> UiVertex {
     [x, y, color.r, color.g, color.b, color.a, u, v]
@@ -41,25 +40,68 @@ fn fill(out: &mut Vec<UiVertex>, rect: Rect, color: Color, radius: f32) {
         quad(out, rect, color, Rect::zero());
         return;
     }
-    // 每角六段弧线，以上一条边的终点为下一条边的起点，无需临时周长数组。
+    let center = Point::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+    let mut prev = Point::new(rect.x + radius, rect.y);
+    perimeter(rect, radius, |point, _, _| {
+        triangle(out, center, prev, point, color);
+        prev = point;
+    });
+}
+
+// Reuse the same 15-degree samples for the fill and stroke. This also
+// keeps the per-frame cost independent of DPI and avoids trig per vertex.
+fn perimeter(rect: Rect, radius: f32, mut emit: impl FnMut(Point, f32, f32)) {
+    const ARC: [(f32, f32); 7] = [
+        (1., 0.),
+        (0.9659258, 0.25881904),
+        (0.8660254, 0.5),
+        (
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ),
+        (0.5, 0.8660254),
+        (0.25881904, 0.9659258),
+        (0., 1.),
+    ];
     let (x, y) = (rect.x, rect.y);
     let (r, b) = (x + rect.width, y + rect.height);
-    let center = Point::new((x + r) * 0.5, (y + b) * 0.5);
-    let mut prev = Point::new(x + radius, y);
-    let corners = [
-        (r - radius, y + radius, -1.),
-        (r - radius, b - radius, 0.),
-        (x + radius, b - radius, 1.),
-        (x + radius, y + radius, 2.),
-    ];
-    for (cx, cy, start) in corners {
-        for i in 0..=6 {
-            let (sin, cos) = ((start + i as f32 / 6.) * FRAC_PI_2).sin_cos();
-            let point = Point::new(cx + radius * cos, cy + radius * sin);
-            triangle(out, center, prev, point, color);
-            prev = point;
+    for (cx, cy, dx, dy) in [
+        (r - radius, y + radius, 0., -1.),
+        (r - radius, b - radius, 1., 0.),
+        (x + radius, b - radius, 0., 1.),
+        (x + radius, y + radius, -1., 0.),
+    ] {
+        for (cos, sin) in ARC {
+            let (nx, ny) = (dx * cos - dy * sin, dy * cos + dx * sin);
+            emit(Point::new(cx + nx * radius, cy + ny * radius), nx, ny);
         }
     }
+}
+
+fn rounded_outline(out: &mut Vec<UiVertex>, rect: Rect, color: Color, width: f32, radius: f32) {
+    let radius = radius.min(rect.width * 0.5).min(rect.height * 0.5);
+    if width <= 0. || color.a <= 0. {
+        return;
+    }
+    if radius <= 0.5 {
+        return outline(out, rect, color, width);
+    }
+    let thickness = width.min(rect.width * 0.5).min(rect.height * 0.5);
+    let mut outer = Point::new(rect.x + radius, rect.y);
+    let mut inner = Point::new(rect.x + radius.max(thickness), rect.y + thickness);
+    perimeter(rect, radius, |point, nx, ny| {
+        let side = |v: f32, n: f32, origin: f32, span: f32| {
+            (v - n * thickness.min(radius)).clamp(origin + thickness, origin + span - thickness)
+        };
+        let next = Point::new(
+            side(point.x, nx, rect.x, rect.width),
+            side(point.y, ny, rect.y, rect.height),
+        );
+        triangle(out, outer, point, inner, color);
+        triangle(out, point, next, inner, color);
+        outer = point;
+        inner = next;
+    });
 }
 
 fn outline(out: &mut Vec<UiVertex>, rect: Rect, color: Color, width: f32) {
@@ -97,7 +139,7 @@ pub(super) fn emit(out: &mut Vec<UiVertex>, command: &DrawCommand, atlas: &FontA
             let rect = Rect::new(bounds.x, bounds.y, width, height);
             fill(out, rect, fill_color, border_radius);
             if let Some(stroke) = stroke_color {
-                outline(out, rect, stroke, stroke_width);
+                rounded_outline(out, rect, stroke, stroke_width, border_radius);
             }
         }
         DrawCommand::RectOutline {

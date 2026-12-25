@@ -8,7 +8,7 @@ Windows x64 请选择 `.msi`，安装后从开始菜单打开 **Hezhou Editor**�
 
 ## 星灯岛与像素关卡编辑器
 
-使用 [1.2.0 开发版](RELEASE_NOTES_1.2.0.md) 编辑器，在「文件 → 新建项目」选择「星灯岛 · 像素 2D 闯关」。从底部图块面板选择笔刷，在场景里拖绘，用右侧检查器调整跳力、排列关卡、试玩或构建独立游戏。详见[关卡制作与 AI 回放指南](docs/PIXEL_WORKFLOW.md)。已发布的 v1.1.0 安装包尚未包含此模板。
+使用 [1.2.1 开发版](RELEASE_NOTES_1.2.1.md) 编辑器，在「文件 → 新建项目」选择「星灯岛 · 像素 2D 闯关」。从底部图块面板选择笔刷，在场景里拖绘，用右侧检查器调整跳力、排列关卡、试玩或构建独立游戏。详见[关卡制作与 AI 回放指南](docs/PIXEL_WORKFLOW.md)。已发布的 v1.1.0 安装包尚未包含此模板。
 
 ## 层岩谷与 AI 编辑器
 
@@ -18,7 +18,7 @@ Windows x64 请选择 `.msi`，安装后从开始菜单打开 **Hezhou Editor**�
 
 ## 共用 Luma UI
 
-编辑器和 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/tree/main) 共用字体与排版、树视图、停靠布局、属性检查器、颜色选择器、素材网格和预览视口。Cargo 会获取固定版本的 Luma UI。工程、实体、脚本和撤销由 Hezhou 管理，编辑器与 Player 共用帧调度和渲染准备逻辑。
+编辑器使用 [Luma Retained](https://github.com/MoonRiverHeart/luma-ui/tree/main/retained) 管理控件树、主题与动效、文字排版、输入分发、停靠、属性检查器、资源浏览、菜单和对话框。Ctrl+Shift+P 打开命令面板，输入名称或快捷键即可查找操作。Cargo 会获取固定版本的 Luma UI。工程、实体、脚本和撤销由 Hezhou 管理，编辑器与 Player 共用帧调度和渲染准备逻辑。
 
 [架构与验证指南](docs/LUMA_UI.md)介绍模块边界、版本、工作台和回归测试。在 `engine/` 中运行 `python3 scripts/verify.py contract` 即可先检查 Rust 与 C# 接口。
 

@@ -302,6 +302,13 @@ jobs:
           & "$root/hezhou-player.exe" --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Upload the standalone MSI for Windows users
+        uses: actions/upload-artifact@v4
+        with:
+          name: hezhou-editor-windows-msi
+          path: dist/*.msi
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: hezhou-editor-windows-msix
@@ -776,7 +783,10 @@ jobs:
           echo "notes=RELEASE_NOTES_$version.md" >> "$GITHUB_OUTPUT"
           deb="hezhou-editor_${version}_amd64.deb"
           mkdir -p dist
-          for file in "HezhouEditor-$version.msi" "HezhouEditor-$version.msix" HezhouEditor.cer "$deb" \
+          msi="HezhouEditor-$version.msi"
+          cp "artifacts/hezhou-editor-windows-msi/$msi" "dist/$msi"
+          test -s "dist/$msi"
+          for file in "HezhouEditor-$version.msix" HezhouEditor.cer "$deb" \
                       hezhou-third-person-player-windows.zip hezhou-third-person-player-linux.tar.gz; do
             cp artifacts/*/"$file" "dist/$file"
             test -s "dist/$file"

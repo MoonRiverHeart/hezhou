@@ -237,6 +237,7 @@ namespace Hezhou
         {
             _keyLeftPressed = _keyRightPressed = _keyUpPressed = _keyDownPressed = false;
             UI.SetText(_runButtonId, "停止 AI");
+            LayoutToolbar();
             UI.SetText(_voxelAction, "AI 试玩中  ·  按 Esc 结束");
             UI.TabWidgetSelectContent(_propsTabWidget.Id, _geometryTabContentId);
             string state;
@@ -259,6 +260,7 @@ namespace Hezhou
             else if (wasPlaying)
             {
                 UI.SetText(_runButtonId, "运行");
+                LayoutToolbar();
                 ApplyOrbitCamera();
                 VoxelFeedback("AI 试玩已结束，已恢复编辑场景");
             }

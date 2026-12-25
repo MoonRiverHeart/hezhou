@@ -5,14 +5,14 @@
 **Branch:** main
 
 ## Overview
-Cross-platform game engine: Rust core + C# scripting (Mono JIT/NativeAOT). Vulkan rendering, custom UI system with 18 widget types, ECS Scene, asset library, project file system. Inverted dependency: core depends on scripting (for FfiContext types).
+Cross-platform game engine: Rust core + C# scripting (Mono JIT/NativeAOT). Vulkan rendering, Luma UI retained controls, ECS Scene, asset library, project file system. Inverted dependency: core depends on scripting (for FfiContext types).
 
 ## Structure
 ```
 engine/
 ├── 🧩 core/           # ECS Scene, Transform, AssetLibrary, Project (see core/src/AGENTS.md)
-├── 🖼️ ui/             # Widget system, Canvas, FontAtlas, EventDispatcher (see ui/src/AGENTS.md)
-│   └── 📦 widgets/    # 18 widget types (see widgets/AGENTS.md)
+├── 🖼️ ui/             # Luma UI integration, rendering and font resources (see ui/src/AGENTS.md)
+│   └── 📦 widgets/    # Luma control integration notes (see ui/src/widgets/AGENTS.md)
 │   └── 🔗 thunk/      # Callback dispatch (see ui/src/AGENTS.md)
 │   └── 🌉 ffi/        # FFI bridge layer (see ui/src/AGENTS.md)
 ├── 🎨 rhi/            # Abstract RHI trait layer (see rhi/src/AGENTS.md)
@@ -42,9 +42,9 @@ engine/
 ## Where To Look
 | Task | Location | Notes |
 |------|----------|-------|
-| Add new widget | `ui/src/widgets/` + `ui/src/ffi/` + `ui/src/thunk/` + `scripting/src/ffi_context/` + `scripts/UI.cs` | 4 Rust files + 2 C# files + FfiContext (16-step checklist) |
+| Add new widget | Luma UI `retained/src/widgets/` + `ui/src/ffi/` + `ui/src/thunk/` + `scripting/src/ffi_context/` + `scripts/UI.cs` | 4 Rust files + 2 C# files + FfiContext (16-step checklist) |
 | Fix rendering | `rhi-vulkan/src/ui_vulkan_renderer.rs` | 4094 lines, game+UI+outline passes |
-| Fix UI layout | `ui/src/widget_tree.rs` measure_and_layout | Add type-specific layout in match |
+| Fix UI layout | Luma UI `retained/src/widget_tree.rs` measure_and_layout | Add type-specific layout in match |
 | Fix callback deadlock | `ui/src/thunk/` | queue_callback + flush_pending_callbacks, NEVER trigger inside lock |
 | Add FFI function | `ui/src/ffi/` + `scripting/src/ffi_context/` + `scripts/UI.cs` | Type alias + FfiContext field + C# delegate |
 | Edit C# editor | `scripts/EditorScript.View.cs` + `.Presenter.cs` + `.State.cs` | Partial classes, 4 files |
@@ -194,7 +194,7 @@ glslc shaders/rotation.frag -o shaders/rotation.frag.spv
 **现象**: tab文字截断时显示`…`(单个Unicode省略号)而非`...`；max_text_width<=0时返回空串
 **根因**: `…`(U+2026)在fontdue中可能是placeholder字符；`max_text_width<=0`直接返回空串而非原始文字
 **修复**: `…`→`"..."`(3个ASCII点，确保fontdue支持)；`max_text_width<=0`时返回原始文字(溢出比消失好)
-**文件**: `ui/src/widgets/tab.rs`
+**文件**: Luma UI `retained/src/widgets/tab.rs`
 
 ### 5. Font atlas尺寸增大
 **现象**: CJK+emoji字符多，4096px atlas不够用，新glyph无法放入
@@ -246,7 +246,7 @@ glslc shaders/rotation.frag -o shaders/rotation.frag.spv
 ### 11. ensure_text_rasterized兜底 — 常见特殊字符预光栅化
 **现象**: 搜索placeholder"搜索"中的CJK字符可能不在widget的get_text()中，未被预光栅化
 **修复**: `ensure_text_rasterized`在遍历widget前，先光栅化14个常见特殊字符(…↑↓←→📁📄✓✗★●■▶◀)在所有字号
-**文件**: `ui/src/widget_tree.rs`
+**文件**: Luma UI `retained/src/widget_tree.rs`
 
 ### 12. MeshVertex加UV + Shader纹理 + Per-entity texture
 **现象**: Entity mesh渲染只有颜色，没有纹理贴图

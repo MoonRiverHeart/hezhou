@@ -121,6 +121,7 @@ pub(crate) fn remove_dialog_result_callback(widget_id: u64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ui_register_dialog_result_callback(widget_id: u64, callback: DialogResultCallback) {
+    luma_retained::signals::set_dialog_cleanup(remove_dialog_result_callback);
     let mut callbacks = UI_CALLBACKS.lock();
     callbacks.on_dialog_result.insert(widget_id, callback);
     dfx_info!("UI", "注册DialogResult回调: widget={} callback={:?}", widget_id, callback);

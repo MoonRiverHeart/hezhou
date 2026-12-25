@@ -237,16 +237,17 @@ namespace HezhouScripts
 
         private static void ShowWelcome()
         {
-            ulong id = UI.CreateDialog(UI.GetRootId(), "Hezhou  ·  开始创作", 460f, 174f);
+            ulong id = UI.CreateDialog(UI.GetRootId(), "欢迎使用 Hezhou", 464f, 186f);
             _welcomeDialog = id;
             UI.DialogSetOnResult(id, _welcomeCallback);
             ulong body = UI.CreateVStack(id, 8f);
-            UI.CreateLabel(body, 420f, 28f, "选择像素闯关或体素沙盒等模板，也可打开已有项目。");
-            UI.CreateLabel(body, 420f, 24f, "也可以先探索示例场景，保存时再创建项目。");
+            UI.CreateLabel(body, 420f, 28f, "从像素闯关、体素沙盒或空白项目开始。");
+            ulong note = UI.CreateLabel(body, 420f, 24f, "也可以直接探索示例场景，保存时再创建项目。");
+            UI.ThemeSetText(note, ThemeRole.TextSecondary);
             UI.DialogSetContent(id, body);
-            UI.DialogAddButton(id, "新建项目", 1);
+            UI.DialogAddButton(id, "新建项目", 0);
             UI.DialogAddButton(id, "打开项目", 2);
-            UI.DialogAddButton(id, "探索示例", 0);
+            UI.DialogAddButton(id, "探索示例", 1);
             UI.DialogShow(id);
         }
 
@@ -254,7 +255,7 @@ namespace HezhouScripts
         {
             UI.DialogHide(id);
             _welcomeDialog = 0;
-            if (action == 1) OnNewProjectClick(0);
+            if (action == 0) OnNewProjectClick(0);
             if (action == 2) ShowOpenProjectDialog();
         }
 

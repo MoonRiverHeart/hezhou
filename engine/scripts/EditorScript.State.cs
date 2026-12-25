@@ -7,8 +7,8 @@ namespace Hezhou
     public static partial class EditorScript
     {
         // === Layout Constants ===
-        private const float TOOLBAR_HEIGHT = 40f;
-        private const float STATUS_BAR_HEIGHT = 40f;
+        private const float TOOLBAR_HEIGHT = 48f;
+        private const float STATUS_BAR_HEIGHT = 30f;
         private const float LEFT_PANEL_WIDTH = 250f;   // kept for backward compat (property widget sizing)
 
         // === SplitView Layout Widget IDs ===
@@ -27,8 +27,10 @@ namespace Hezhou
 
         // === Legacy (kept for backward compat references in Presenter) ===
         private static Panel _propertiesPanel;           // Now null; _rightPanel used instead
-        private static Panel _toolbar;
-        private static HStack _toolbarButtons;
+        private static Panel _toolbar, _dockHost;
+        private static ulong _workbenchTitle, _commandButtonId, _toolbarRule;
+        private static readonly float[] _menuOrigin = new float[3];
+        private static readonly UI.WidgetCallbackDelegate OpenCommands = OnOpenCommands;
 
         // === Property Panel 5-Tab References ===
         private static TabWidget _propsTabWidget;

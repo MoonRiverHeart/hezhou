@@ -518,6 +518,8 @@ fn main() {
         editor_prepare_pbr_texture: stub_editor_prepare_pbr_texture,
         voxel_command: stub_voxel_command,
         pixel_command: stub_voxel_command,
+        ui_button_set_icon: ui_ffi::ui_button_set_icon,
+        ui_input_field_focus: ui_ffi::ui_input_field_focus,
     };
     hezhou_scripting::ffi_context::set_ffi_context(ffi_ctx);
     let ffi_ptr = hezhou_scripting::ffi_context::get_ffi_context_ptr();

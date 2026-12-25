@@ -159,13 +159,13 @@ RESTORED = ({7, 10, 12}, {13, 15}, {22, 24, 27}, {29, 32}, {30, 31, 33})
 # 前、后、受影响区域（左、上、右、下）、最少变化采样点数。
 # 搜索与打开控制台前的初始布局比较，避免关闭控制台本身掩盖无效搜索。
 PANEL_CHANGES = (
-    (1, 3, (0, 448, 932, 676), 100),       # 资产搜索
-    (1, 4, (0, 76, 320, 420), 100),        # 项目搜索
+    (1, 3, (0, 556, 932, 684), 100),       # 资产搜索
+    (1, 4, (0, 76, 276, 420), 100),        # 项目搜索
     (4, 5, (940, 72, 1280, 608), 100),     # 多选检查器
-    (12, 13, (0, 56, 320, 420), 100),      # Shift 范围选择
+    (12, 13, (0, 56, 276, 420), 100),      # Shift 范围选择
     (15, 16, (940, 72, 1280, 608), 100),   # 属性行
-    (16, 17, (0, 56, 320, 420), 100),      # 层级拖动
-    (21, 22, (0, 440, 940, 572), 16),      # 重排标签
+    (16, 17, (0, 56, 276, 420), 100),      # 层级拖动
+    (21, 22, (0, 524, 940, 552), 16),      # 重排标签
 )
 
 
@@ -193,7 +193,7 @@ def verify_panel_pixels(frames: list[tuple[bytes, ...]]) -> list[str]:
 
 def verify_scene_pixels(samples: list[tuple[bytes, ...]]) -> list[str]:
     frames = [{(x, y): image[y // 4][x // 4 * 3:x // 4 * 3 + 3]
-               for y in range(80, 488, 4) for x in range(396, 896, 4)} for image in samples[33:38]]
+               for y in range(92, 504, 4) for x in range(296, 924, 4)} for image in samples[33:38]]
     scene, letterbox, material, grid_off, normals = frames
     issues = []
     # 统计整块区域，允许不同 GPU 的抗锯齿和色调映射存在细微差异。
@@ -203,8 +203,18 @@ def verify_scene_pixels(samples: list[tuple[bytes, ...]]) -> list[str]:
 
     if count(scene, lambda r, g, b: b > r + 50 and b > g + 20) < 300:
         issues.append("默认 PBR 场景未出现蓝色主体")
-    if sum(scene[p] != letterbox[p] for p in scene if p[1] <= 84) < 100:
-        issues.append("切换 4:3 后缺少画幅留白")
+    # 1280 × 720 默认视口为 639 × 419。切换 4:3 后两边应露出视口背景。
+    # 从视口外沿取色，排除仅改变投影或网格、没有留白的情况。
+    margin = samples[34][56][210:213]  # (280, 224)
+    for edge in (296, 900):
+        if sum(rgb == margin and scene[x, y] != margin for (x, y), rgb in letterbox.items()
+               if edge <= x < edge + 24) < 500:
+            issues.append("切换 4:3 后缺少画幅留白")
+            break
+    # 模型卡片下方应显示浅色名称。状态栏始于 y=690，不能盖住这一行。
+    if sum(min(row[x:x + 3]) > 150 for row in samples[33][164:169]
+           for x in range(0, 600, 3)) < 8:
+        issues.append("模型卡片名称缺失或被状态栏遮挡")
     if count(material, lambda r, g, b: r > b + 65 and r > g + 25) < 300:
         issues.append("修改基础色后主体未转为橙色")
     if sum(max(abs(a - b) for a, b in zip(rgb, grid_off[p])) > 8

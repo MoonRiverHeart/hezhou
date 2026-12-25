@@ -115,5 +115,7 @@ pub type PreviewPickFn =
     unsafe extern "C" fn(WidgetTreeHandle, u64, f32, f32, *mut f32, *mut f32) -> bool;
 pub type GridViewSetCellSizeFn = unsafe extern "C" fn(WidgetTreeHandle, u64, f32) -> bool;
 pub type GridViewHitTestFn = unsafe extern "C" fn(WidgetTreeHandle, u64, f32, f32) -> i32;
+pub type InputFieldFocusFn = unsafe extern "C" fn(WidgetTreeHandle, u64);
+pub type ButtonSetIconFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u32);
 pub type TreeNodeSetIconFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u32);
 pub type TabWidgetSelectContentFn = unsafe extern "C" fn(WidgetTreeHandle, u64, u64) -> bool;

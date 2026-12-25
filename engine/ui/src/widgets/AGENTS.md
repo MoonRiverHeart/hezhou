@@ -1,6 +1,8 @@
 # UI Widgets
 
-17 widget types for the game editor UI system.
+The widget implementations are in the Luma UI repository under
+`retained/src/widgets/`. Apply these integration notes when updating the
+upstream crate. Keep only host adapters under Hezhou's `ui/src/ffi/`.
 
 ## Overview
 Each widget implements `Widget` trait (id, parent, children, layout, style, state, measure, draw, on_event). Created via FFI, wrapped in C#. All visual sizes multiplied by content_scale.

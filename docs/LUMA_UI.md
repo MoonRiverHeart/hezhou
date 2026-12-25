@@ -1,23 +1,34 @@
 # Hezhou 与 Luma UI
 
-Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/main) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/74044575a07e7e22507673c29c9b3db75248edec/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
+Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/main) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/7e9e56babb4569816f3bf73246033298c90df2d9/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
 
 ## 依赖和版本
 
-[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [7404457](https://github.com/MoonRiverHeart/luma-ui/commit/74044575a07e7e22507673c29c9b3db75248edec)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
+[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [7e9e56b](https://github.com/MoonRiverHeart/luma-ui/commit/7e9e56babb4569816f3bf73246033298c90df2d9)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
 
 ```sh
-cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.path="../../luma-ui"' test -p hezhou-ui
+cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.path="../../luma-ui"' \
+      --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-retained.path="../../luma-ui/retained"' \
+      test -p hezhou-ui
 ```
 
 新增通用接口时，先在 Luma 中实现、测试并提交到对应仓库，再修改 Hezhou 的 `rev`，验证使用 Git 版本时也能通过。工作区内只有 `hezhou-ui` 直接依赖 Luma。
+
+## 编辑器和 Player 的分工
+
+`hezhou-ui` 重新导出 [luma-retained](https://github.com/MoonRiverHeart/luma-ui/blob/7e9e56babb4569816f3bf73246033298c90df2d9/retained/src/lib.rs) 的保留模式 API。控件树、基础控件、树和网格、检查器、对话框、文件浏览器、输入编辑、图集缓存、语义主题、布局与分层绘制列表都由 Luma 提供。Hezhou 负责项目与场景绑定、字体和图标资源、三维模型缩略图、平台输入转换以及 Vulkan 提交。像素关卡的 HUD 使用同一提交的即时模式 API。
+
+- `toolbar::layout` 在窗口变化时按优先级分配两端和居中的操作。主分栏的父面板扣除顶部和状态栏高度。已有布局仍按用户保存的比例恢复。
+- 标题和快捷键通过制表符分栏，分别度量和截断。Ctrl+Shift+P 或工具栏的「命令」会聚焦搜索框。只有一个匹配项时可按 Enter 执行，Esc 退出。
+- `WidgetTree::render_at` 以统一时钟采样 `ControlMotion`，允许关闭交互动效。每个控件的绘制命令在原向量中平移，避免重复复制文字。图块缩略图在设置时合并相邻同色像素。
+- 先派发事件，再释放树锁并调用 `flush_pending_callbacks`。按钮回调、输入变化、全局点击和弹窗操作均经过延迟队列。新的 FFI 字段追加在表末，构建时同时更新原生程序和 `EditorScript.dll`。
 
 ## 两个宿主如何组合控件
 
 | 模块 | Luma UI | Hezhou |
 | --- | --- | --- |
 | `moments`、`MotionMode::Expressive` | 墨水开关、翘板开关、动效调度 | [像素关卡](PIXEL_WORKFLOW.md)的网格与碰撞层、视口命中与按需重绘 |
-| `controls` | 基础控件绘制、滑块轨道和滚动条 | 语义主题、焦点、输入法事件和脚本通知 |
+| `controls` | 语义主题、焦点、基础控件绘制、滑块轨道和滚动条 | 平台输入转换和脚本通知 |
 | `FontStack`、`typography`、`TextCache` | 字体回退、字形、测量、对齐、换行、选区和命中 | 字体打包、图集 UV、可见文字的顶点和增量上传 |
 | `viewport` | 画幅留白、物理尺寸、图像与指针坐标换算 | 相机姿态、场景拾取、离屏附件和辅助轴 |
 | `tree` | 层级、展开、标记、范围选择、视口行和命中 | 将节点键映射到实体、脚本路径及用户数据，同步项目树和场景页 |
@@ -25,7 +36,7 @@ cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.pa
 | `inspector`、`color_picker` | 分组、空状态、输入校验、只读行为、分量与颜色布局 | 将实体反射、脚本属性和材质映射为属性行，应用多选及撤销 |
 | `grid` | 行列几何、可见范围、滚动后指针命中 | 图标、纹理缩略图、模型和材质操作 |
 
-[ScaledCanvas](../engine/ui/src/luma.rs) 将 Luma 逻辑坐标写入 Hezhou 的 Canvas，控件树统一处理父级偏移和嵌套裁剪。复杂控件沿用稳定的控件 ID。跨面板转移纹理页会改变原页面的父节点，保留其子树、文本和回调。收起面板时只改变可见比例，展开比例单独持久化。编辑数字时，减号等中间输入仍显示在控件内，只有可解析的值才进入修改和撤销路径。
+[ScaledCanvas](https://github.com/MoonRiverHeart/luma-ui/blob/7e9e56babb4569816f3bf73246033298c90df2d9/retained/src/luma.rs) 将 Luma 逻辑坐标写入保留模式 Canvas，控件树统一处理父级偏移和嵌套裁剪。复杂控件沿用稳定的控件 ID。跨面板转移纹理页会改变原页面的父节点，保留其子树、文本和回调。收起面板时只改变可见比例，展开比例单独持久化。编辑数字时，减号等中间输入仍显示在控件内，只有可解析的值才进入修改和撤销路径。
 
 资产栏和属性栏给每个标签预留 44 个逻辑像素。宽度不足时，Luma 将标签分成多页，点击两端箭头即可切换。标题绘制、点选、关闭和排序使用同一组索引。Hezhou 以稳定的页面名称保存顺序和活动页，仍可读取旧布局的数字下标。当前只有纹理页支持跨区停靠。
 
@@ -43,7 +54,7 @@ cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.pa
 
 编辑器窗口沿用 Hezhou 的事件循环和 Vulkan 合成。所有 Canvas 文字命令使用 Luma 的字体栈和排版。普通标签、截断标题、输入框及多行编辑器共用字素边界和度量。控件提交内容后，[绘制计划](../engine/ui/src/render_plan.rs)只准备出现的文字和字号，避免逐帧遍历所有隐藏文本。启动时保留常用 ASCII 的预热。字形首次写入会使旧布局失效，动态文本超过 256 字节时绕过 512 项的布局缓存。
 
-[图集](../engine/ui/src/font_atlas/updates.rs)用版本号跟踪修改。新窗口只上传已使用区域，之后按变化范围加一像素采样边界上传。8192 × 8192 RGBA 图集仍预留 256 MiB 的逻辑空间，首次上传缩小不会改变纹理分配上限。项目树按可见行构建画面，预览和弹出控件分别登记，命中和图像分配不扫描每个项目节点。相关测量及已知限制见[视口、材质与编辑器对照](RENDERING_PARITY.md)。
+[图集](https://github.com/MoonRiverHeart/luma-ui/blob/7e9e56babb4569816f3bf73246033298c90df2d9/retained/src/font_atlas/updates.rs)用版本号跟踪修改。新窗口只上传已使用区域，之后按变化范围加一像素采样边界上传。8192 × 8192 RGBA 图集仍预留 256 MiB 的逻辑空间，首次上传缩小不会改变纹理分配上限。项目树按可见行构建画面，预览和弹出控件分别登记，命中和图像分配不扫描每个项目节点。相关测量及已知限制见[视口、材质与编辑器对照](RENDERING_PARITY.md)。
 
 ## 引擎和渲染
 
@@ -76,8 +87,8 @@ cargo test --release -p hezhou-rhi-vulkan --lib ui_vulkan_renderer::window_tests
 cargo run --release -p hezhou-ui --example text_profile
 ```
 
-托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表已从 348 个字段扩展为 360 个，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性、关键操作前后的变化和场景颜色、留白、网格、法线，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
+托管脚本清单为 [editor-sources.rsp](../engine/scripts/editor-sources.rsp)。安装包、编译脚本、热重载与测试均使用这份清单。接口表有 363 个字段，更新时同时构建 Rust 程序与 `EditorScript.dll`。用例注册见 [IntentTestRunner](../engine/scripts/IntentTestRunner.cs) 和 [VisualTestRunner](../engine/scripts/VisualTestRunner.cs)。截图检查覆盖文件、尺寸、PNG 完整性、关键操作前后的变化和场景颜色、留白、网格、法线，独立的 [GPU 测试](../engine/rhi-vulkan/tests/ui_frame_gpu.rs) 会读取部分像素验证合成和颜色。没有全屏逐像素基线。
 
 ## 兼容性
 
-C# 控件入口及旧工程文件格式保留。Rust 侧 `SplitView` 的比例、边界等状态现在由 Luma 的 `Split` 持有，外部代码请使用 `get_split_ratio`、`set_split_ratio`、`set_min_ratio`、`set_max_ratio`。构造 `RenderContext` 的完整结构体字面量时，须指定 `fallback_model` 或使用默认值。Windows Player 的 Vulkan 退出回收继续沿用原策略，需在实体设备上复测。编辑器保留 C# 宿主和 Hezhou 控件树，菜单、对话框、代码编辑器等仍有引擎专用实现。
+C# 控件入口及旧工程文件格式保留。Rust 侧 `SplitView` 的比例、边界等状态现在由 Luma 的 `Split` 持有，外部代码请使用 `get_split_ratio`、`set_split_ratio`、`set_min_ratio`、`set_max_ratio`。构造 `RenderContext` 的完整结构体字面量时，须指定 `fallback_model` 或使用默认值。Windows Player 的 Vulkan 退出回收继续沿用原策略，需在实体设备上复测。控件树、菜单、对话框与多行编辑器由 Luma Retained 提供。C# 宿主负责装配界面，处理项目操作和脚本保存。

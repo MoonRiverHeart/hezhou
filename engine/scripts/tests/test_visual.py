@@ -57,6 +57,21 @@ class VisualTests(unittest.TestCase):
         for index in replaced:
             self.assertTrue(any(visual.EXPECTED[index - 1] in e and "重复" in e for e in errors))
 
+    def test_four_three_requires_both_side_margins_and_visible_asset_names(self):
+        def frame(right):
+            row = b"\x18" * 3 * 83 + b"\x80" * 3 * 139 + bytes([right]) * 3 * 98
+            return (row,) * 180
+
+        self.frames[33] = tuple(b"\x80" * 960 for _ in range(180))
+        self.frames[34] = frame(128)
+        errors = visual.verify_scene_pixels(self.frames)
+        self.assertTrue(any("留白" in e for e in errors))
+        self.assertTrue(any("卡片名称" in e for e in errors))
+        self.frames[33] = self.frames[33][:166] + (b"\xff" * 960,) + self.frames[33][167:]
+        self.frames[34] = frame(24)
+        errors = visual.verify_scene_pixels(self.frames)
+        self.assertFalse(any("留白" in e or "卡片名称" in e for e in errors))
+
     def test_unrelated_changes_do_not_mask_a_stuck_tab_bar(self):
         self.frames[21] = self.frames[21][:90] + self.frames[20][90:]
         errors = visual.verify_panel_pixels(self.frames)

@@ -394,7 +394,7 @@ namespace Hezhou
                     UI.AudioSetListener(_cameraX, _cameraY, _cameraZ);
                     if (_assetItem != null)
                     {
-                        _assetItem.Text = "资产: " + ShortenFfiSummary(UI.AssetGetSummary(), 18);
+                        _assetItem.Text = "资产  " + UI.AssetCount() + " 项";
                     }
                     if (_audioItem != null)
                     {
@@ -501,7 +501,7 @@ namespace Hezhou
                 if (preset == 3 && _shadingButton != 0) SetSceneViewMode(0);
                 if (_qualityButtonId != 0)
                 {
-                    UI.SetText(_qualityButtonId, "画质: " + UI.RendererQualityName(preset));
+                    UI.SetText(_qualityButtonId, "画质  " + UI.RendererQualityName(preset));
                 }
                 string summary = UI.RendererGetPbrSummary();
                 if (_statusItem != null)
@@ -634,7 +634,7 @@ namespace Hezhou
         /// <summary>刷新状态栏资产/音频摘要（失败不影响编辑器）。</summary>
         private static void RefreshAssetAudioStatus()
         {
-            if (_assetItem != null) _assetItem.Text = "资产: " + ShortenFfiSummary(UI.AssetGetSummary(), 18);
+            if (_assetItem != null) _assetItem.Text = "资产  " + UI.AssetCount() + " 项";
             if (_audioItem != null) _audioItem.Text = "音频: " + AudioShortLabel(UI.AudioGetSummary());
             if (_assetDbSummaryLabelId != 0)
             {
@@ -649,7 +649,7 @@ namespace Hezhou
             return summary.Length <= max ? summary : summary.Substring(0, max - 3) + "...";
         }
 
-        /// <summary>音频摘要 → 状态栏短标签（ON/backend 或 OFF）。</summary>
+        /// <summary>状态栏显示实际音频后端，空后端显示为无设备。</summary>
         private static string AudioShortLabel(string summary)
         {
             if (string.IsNullOrEmpty(summary) || summary.IndexOf("audio=on") < 0)
@@ -664,7 +664,7 @@ namespace Hezhou
             string rest = summary.Substring(backend + 8);
             int space = rest.IndexOf(' ');
             string name = space > 0 ? rest.Substring(0, space) : rest;
-            return "ON/" + name;
+            return name == "null" ? "无设备" : name;
         }
 
         // === 0.2 Prefab / SceneManager / Player 导出（task-21） ===
@@ -2432,14 +2432,7 @@ namespace Hezhou
                 UpdatePropertiesPanel(selected);
             }
 
-            if (_statusItem != null)
-            {
-                _statusItem.Text = Theme.IsDark ? "主题: 深色" : "主题: 浅色";
-            }
-            if (_themeItem != null)
-            {
-                _themeItem.Text = Theme.IsDark ? "主题: 深色" : "主题: 浅色";
-            }
+            UpdateStatusBar();
             UpdateSelectionStatus();
         }
 

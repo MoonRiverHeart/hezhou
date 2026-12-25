@@ -76,18 +76,15 @@ namespace Hezhou
             if (_aspectButton == 0 || _workspace.Collapsed) return;
             float width = _screenWidth * UI.SplitViewGetSplitRatio(_outerSplitViewId)
                 * (1f - UI.SplitViewGetSplitRatio(_innerHorizontalSplitViewId)) - 16f;
-            bool compact = width < 528f;
-            float x = compact ? 74f : 86f;
+            bool compact = width < 555f;
+            float start = compact ? 66f : 80f;
             ulong[] ids = { _aspectButton, _viewButton, _shadingButton, _gridButton, _frameButton, _homeButton };
-            float[] widths = compact ? new float[] { 68, 48, 64, 48, 62, 48 }
-                                     : new float[] { 82, 64, 74, 58, 72, 62 };
-            for (int i = 0; i < ids.Length; ++i)
-            {
-                bool fits = x + widths[i] <= width && (!_pixelActive || i == 0);
-                UI.SetWidgetVisible(ids[i], fits);
-                if (fits) UI.SetWidgetLayout(ids[i], x, 7f, widths[i], 26f);
-                x += widths[i] + (compact ? 4f : 6f);
-            }
+            float[] slots = { Math.Max(0f, width - start), compact ? 4f : 6f,
+                compact ? 68f : 82f, 0, 8, compact ? 48f : 64f, 0, 5, compact ? 64f : 74f, 0, 4,
+                compact ? 48f : 58f, 0, 2, compact ? 62f : 72f, 0, 3, compact ? 48f : 62f, 0, 1 };
+            if (_pixelActive)
+                for (int i = 1; i < ids.Length; i++) slots[2 + 3 * i] = 0;
+            PlaceTools(ids, slots, start, 7f, 26f);
         }
 
         private static void ToggleGrid()

@@ -12,7 +12,7 @@ namespace Hezhou
         private static ulong _commandTitleId;
         private static ulong _commandInputId;
         private static ulong _commandListId;
-        private static ulong _commandEmptyId;
+        private static ulong _commandEmptyId, _uniqueCommand;
         private static UI.WidgetCallbackDelegate _commandClickCallback;
         private static UI.InputFieldChangeCallbackDelegate _commandInputCallback;
         private static readonly Dictionary<ulong, string> _commandLabels = new Dictionary<ulong, string>();
@@ -36,7 +36,10 @@ namespace Hezhou
             "收起/展开项目面板",
             "收起/展开资产面板",
             "浮动资产面板",
-            "纹理页停靠右侧/回到底部"
+            "纹理页停靠右侧/回到底部",
+            "切换渲染画质",
+            "试听或停止音频",
+            "打开脚本编辑器"
         };
 
         public static bool IsCommandPaletteOpen { get { return _commandPanelId != 0; } }
@@ -51,11 +54,12 @@ namespace Hezhou
         {
             string query = (text ?? "").Trim();
             int matches = 0;
+            _uniqueCommand = 0;
             foreach (var entry in _commandLabels)
             {
                 bool visible = entry.Value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
                 UI.SetWidgetVisible(entry.Key, visible);
-                if (visible) matches++;
+                if (visible) _uniqueCommand = ++matches == 1 ? entry.Key : 0;
             }
             // ScrollView 只排列可见行，保留原按钮 ID 和对应的命令。
             UI.SetWidgetVisible(_commandEmptyId, matches == 0);
@@ -100,6 +104,9 @@ namespace Hezhou
                 case 12: ToggleAssetPanel(); break;
                 case 13: ToggleFloatingAssetPanel(); break;
                 case 14: ToggleTextureDock(); break;
+                case 15: OnQualityClick(_qualityButtonId); break;
+                case 16: OnAudioTestClick(_audioTestButtonId); break;
+                case 17: _toggleEditorClickCallback(_toggleEditorBtn.Id); break;
             }
         }
 
@@ -112,6 +119,7 @@ namespace Hezhou
         public static void ShowCommandPalette()
         {
             if (_commandPanelId != 0) return;
+            DismissMenus();
             if (_commandClickCallback == null) _commandClickCallback = OnCommandClicked;
             if (_commandInputCallback == null) _commandInputCallback = OnCommandPaletteInput;
 
@@ -120,10 +128,12 @@ namespace Hezhou
             UI.SetWidgetLayer(_commandPanelId, 3);
 
             _commandCardId = UI.CreatePanel(_commandPanelId, 0f, 0f, 0f, 0f, ThemeRole.Elevated);
-            _commandTitleId = UI.CreateLabel(_commandCardId, 0f, 0f, "命令面板  ·  Ctrl+Shift+P");
+            _commandTitleId = UI.CreateLabel(_commandCardId, 0f, 0f, "命令面板    /    Ctrl+Shift+P");
             _commandInputId = UI.CreateInputField(_commandCardId, 0f, 0f);
-            UI.InputFieldSetPlaceholder(_commandInputId, "输入命令...");
+            UI.InputFieldSetPlaceholder(_commandInputId, "搜索命令或快捷键，唯一匹配时按 Enter 执行");
             UI.InputFieldSetOnChange(_commandInputId, _commandInputCallback);
+            UI.FocusInputField(_commandInputId);
+            _uniqueCommand = 0;
 
             _commandListId = UI.CreateScrollView(_commandCardId, 0f, 0f, 0f, 0f);
             LayoutCommandPalette();
@@ -158,7 +168,10 @@ namespace Hezhou
 
         private static ulong AddCommandButton(string label)
         {
-            ulong button = UI.CreateButton(_commandListId, CommandCardWidth, CommandRowHeight, label);
+            int split = label.IndexOf("  ", StringComparison.Ordinal);
+            string title = split < 0 ? label : label.Substring(0, split);
+            string shortcut = split < 0 ? "" : label.Substring(split).Trim();
+            ulong button = UI.CreateButton(_commandListId, CommandCardWidth, CommandRowHeight, title + "\t" + shortcut);
             UI.SetOnClick(button, _commandClickCallback);
             UI.ThemeSetBackground(button, ThemeRole.ButtonSecondaryBg);
             UI.ThemeSetText(button, ThemeRole.TextPrimary);

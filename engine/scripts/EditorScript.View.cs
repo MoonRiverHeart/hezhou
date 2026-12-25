@@ -63,82 +63,36 @@ namespace Hezhou
 
             // === Toolbar (fixed, top) ===
             _toolbar = new Panel(rootId, 0, toolbarY, _screenWidth, TOOLBAR_HEIGHT, ThemeRole.ToolbarBg);
-            _toolbarButtons = new HStack(_toolbar.Id, 10f);
-            _toolbarButtons.SetPosition(10f, 5f);
-
-            // 工具栏底部强调线，划分工具栏与主工作区。
-            new Panel(rootId, 0, TOOLBAR_HEIGHT - 2f, _screenWidth, 2f, ThemeRole.Accent);
-
-            ulong appIcon = UI.CreateIcon(_toolbarButtons.Id, 0f, 0f, 20f, 20f, IconId.Cube);
-            UI.ThemeSetIconColor(appIcon, ThemeRole.Accent);
+            _toolbarRule = UI.CreatePanel(_toolbar.Id, 0f, TOOLBAR_HEIGHT - 1f, _screenWidth, 1f, ThemeRole.Border);
+            _workbenchTitle = ToolbarAction("Hezhou", OpenCommands, IconId.Cube);
+            UI.ThemeSetText(_workbenchTitle, ThemeRole.Accent);
             CreateToolbarMenus();
-            
-            var fileMenuLabel = _toolbarButtons.AddLabel(80f, 30f, "文件");
-            UI.SetOnClick(fileMenuLabel, _newClickCallback);
-            UI.ThemeSetBackground(fileMenuLabel, ThemeRole.ToolbarBg);
-            UI.ThemeSetText(fileMenuLabel, ThemeRole.TextPrimary);
-            _menuBarLabelIds[0] = fileMenuLabel;
-            
-            var openMenuLabel = _toolbarButtons.AddLabel(80f, 30f, "打开");
-            UI.SetOnClick(openMenuLabel, _openClickCallback);
-            UI.ThemeSetBackground(openMenuLabel, ThemeRole.ToolbarBg);
-            UI.ThemeSetText(openMenuLabel, ThemeRole.TextPrimary);
-            _menuBarLabelIds[1] = openMenuLabel;
-            
-            var saveMenuLabel = _toolbarButtons.AddLabel(80f, 30f, "保存");
-            UI.SetOnClick(saveMenuLabel, _saveClickCallback);
-            UI.ThemeSetBackground(saveMenuLabel, ThemeRole.ToolbarBg);
-            UI.ThemeSetText(saveMenuLabel, ThemeRole.TextPrimary);
-            _menuBarLabelIds[2] = saveMenuLabel;
-            
-            var runBtn = _toolbarButtons.AddButton(100f, 30f, "运行");
-            _runButtonId = runBtn.Id;
-            runBtn.SetOnClick(_runClickCallback);
-            UI.ThemeSetBackground(_runButtonId, ThemeRole.Success);
-            
-            _pauseButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "暂停");
-            UI.SetOnClick(_pauseButtonId, _pauseClickCallback);
-            UI.ThemeSetBackground(_pauseButtonId, ThemeRole.Warning);
-            
-            _toggleEditorBtn = new Button(_toolbar.Id, 100f, 30f, "编辑器");
+            _menuBarLabelIds[0] = ToolbarAction("文件", _newClickCallback);
+            _menuBarLabelIds[1] = ToolbarAction("打开", _openClickCallback, IconId.Folder);
+            _menuBarLabelIds[2] = ToolbarAction("保存", _saveClickCallback, IconId.Save);
+            _undoButtonId = ToolbarAction("撤销", _undoClickCallback, IconId.Undo);
+            _redoButtonId = ToolbarAction("重做", _redoClickCallback, IconId.Redo);
+
+            _runButtonId = ToolbarAction("运行", _runClickCallback, IconId.Play);
+            _pauseButtonId = ToolbarAction("暂停", _pauseClickCallback, IconId.Pause);
+            UI.ThemeSetBackground(_pauseButtonId, ThemeRole.ButtonSecondaryBg);
+
+            _commandButtonId = ToolbarAction("命令", OpenCommands, IconId.Search);
+            _audioTestButtonId = ToolbarAction("音频", _audioTestCallback);
+            _qualityButtonId = ToolbarAction("画质  " + UI.RendererQualityName(_qualityPreset), _qualityClickCallback);
+            _themeButtonId = ToolbarAction(Theme.IsDark ? "浅色" : "深色", _themeClickCallback,
+                Theme.IsDark ? IconId.Sun : IconId.Moon);
+            _consoleButtonId = ToolbarAction("控制台", _consoleClickCallback, IconId.Console);
+            _toggleEditorBtn = new Button(_toolbar.Id, 98f, 30f, "脚本编辑");
             _toggleEditorBtn.SetOnClick(_toggleEditorClickCallback);
-            UI.ThemeSetBackground(_toggleEditorBtn.Id, ThemeRole.Accent);
-
-            _undoButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "撤销");
-            UI.SetOnClick(_undoButtonId, _undoClickCallback);
-            UI.ThemeSetBackground(_undoButtonId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(_undoButtonId, ThemeRole.TextPrimary);
-
-            _redoButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "重做");
-            UI.SetOnClick(_redoButtonId, _redoClickCallback);
-            UI.ThemeSetBackground(_redoButtonId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(_redoButtonId, ThemeRole.TextPrimary);
-
-            _consoleButtonId = UI.CreateButton(_toolbar.Id, 80f, 30f, "控制台");
-            UI.SetOnClick(_consoleButtonId, _consoleClickCallback);
-            UI.ThemeSetBackground(_consoleButtonId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(_consoleButtonId, ThemeRole.TextPrimary);
-
-            _themeButtonId = UI.CreateButton(_toolbar.Id, 90f, 30f, Theme.IsDark ? "浅色" : "深色");
-            UI.SetOnClick(_themeButtonId, _themeClickCallback);
-            UI.ThemeSetBackground(_themeButtonId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(_themeButtonId, ThemeRole.TextPrimary);
-
-            _qualityButtonId = UI.CreateButton(_toolbar.Id, 120f, 30f, "画质: " + UI.RendererQualityName(_qualityPreset));
-            UI.SetOnClick(_qualityButtonId, _qualityClickCallback);
-            UI.ThemeSetBackground(_qualityButtonId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(_qualityButtonId, ThemeRole.TextPrimary);
-
-            // 0.2 音频调试按钮：播放/停止工程内第一个音频资产（无资产时内置测试音）
-            _audioTestButtonId = UI.CreateButton(_toolbar.Id, 90f, 30f, "音频测试");
-            UI.SetOnClick(_audioTestButtonId, _audioTestCallback);
-            UI.ThemeSetBackground(_audioTestButtonId, ThemeRole.ButtonSecondaryBg);
-            UI.ThemeSetText(_audioTestButtonId, ThemeRole.TextPrimary);
-
+            UI.ThemeSetBackground(_toggleEditorBtn.Id, ThemeRole.ButtonSecondaryBg);
+            UI.ThemeSetText(_toggleEditorBtn.Id, ThemeRole.TextPrimary);
+            UI.ButtonSetIcon(_toggleEditorBtn.Id, IconId.File);
             LayoutToolbar();
 
             // 工作区由三个可嵌套分栏组成。先固定子面板顺序，再装配各自内容。
-            _outerSplitViewId = _workspace.Attach(rootId, 0, mainY, _screenWidth, mainHeight);
+            _dockHost = new Panel(rootId, 0f, mainY, _screenWidth, mainHeight, ThemeRole.Canvas);
+            _outerSplitViewId = _workspace.Attach(_dockHost.Id, 0, 0f, _screenWidth, mainHeight);
             _leftCenterPanel = new Panel(_outerSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
             _workspace.Bind(_leftCenterPanel);
             _rightPanel = new Panel(_outerSplitViewId, 0, 0, 0, 0, ThemeRole.Panel);
@@ -670,13 +624,18 @@ namespace Hezhou
 
         // === Resize Handling ===
 
+        private static string ProjectStatus()
+        {
+            return "项目: " + (Project.IsLoaded() ? Project.GetName() : "未命名");
+        }
+
         private static void CreateStatusBar(ulong root, float y)
         {
             _statusBar = new Panel(root, 0, y, _screenWidth, STATUS_BAR_HEIGHT, ThemeRole.ToolbarBg);
             _statusItems = new List(_statusBar.Id, 0f, true);
             _fpsItem = _statusItems.AddItem("FPS: 0");
             _statusItem = _statusItems.AddItem("状态: 就绪", true);
-            _projectItem = _statusItems.AddItem("项目: 未命名", true);
+            _projectItem = _statusItems.AddItem(ProjectStatus(), true);
             _selectionItem = _statusItems.AddItem("选择: 0", true);
             _themeItem = _statusItems.AddItem(Theme.IsDark ? "主题: 深色" : "主题: 浅色", true);
             _renderItem = _statusItems.AddItem("渲染: Legacy", true);
@@ -688,35 +647,53 @@ namespace Hezhou
 
         private static ulong _consoleButtonId;
 
-        // 工具栏两端从各自的边缘布局，优先保留运行控制和编辑器入口。
+        private static void OnOpenCommands(ulong id) { ToggleCommandPalette(); }
+
+        private static ulong ToolbarAction(string text, UI.WidgetCallbackDelegate callback, IconId? icon = null)
+        {
+            ulong id = UI.CreateButton(_toolbar.Id, 1f, 30f, text);
+            UI.SetOnClick(id, callback);
+            UI.ThemeSetBackground(id, ThemeRole.ToolbarBg);
+            UI.ThemeSetText(id, ThemeRole.TextPrimary);
+            if (icon.HasValue) UI.ButtonSetIcon(id, icon);
+            return id;
+        }
+
+        // IDs stay in managed code. Luma places the three groups and omits
+        // lower priority actions when the available width becomes too small.
+        private static void PlaceTools(ulong[] ids, float[] slots, float inset, float top, float height)
+        {
+            if (slots.Length != 2 + ids.Length * 3 || !UI.DockUpdate(slots, 3)) return;
+            for (int i = 0; i < ids.Length; ++i)
+            {
+                int offset = 2 + i * 3;
+                bool show = slots[offset + 2] != 0;
+                UI.SetWidgetVisible(ids[i], show);
+                if (show) UI.SetWidgetLayout(ids[i], slots[offset] + inset, top, slots[offset + 1], height);
+            }
+        }
+
         private static void LayoutToolbar()
         {
             if (_toggleEditorBtn == null || _audioTestButtonId == 0) return;
             bool playing = _gameScene != null && _gameScene.GetGameState() != GameState.Editing;
             bool compact = _screenWidth < 1150f;
-            float menu = compact ? 46f : 80f;
-            float run = compact ? 62f : 100f;
-            foreach (ulong label in _menuBarLabelIds) UI.SetWidgetLayout(label, 0, 0, menu, 30f);
-            UI.SetWidgetLayout(_runButtonId, 0, 0, run, 30f);
-            float left = 40f + (menu + 10f) * 3f + run + 10f;
-            UI.SetWidgetVisible(_pauseButtonId, playing);
-            if (playing)
-            {
-                UI.SetWidgetLayout(_pauseButtonId, left, 5f, 62f, 30f);
-                left += 72f;
-            }
-            float x = _screenWidth - 12f;
-            ulong[] items = { _toggleEditorBtn.Id, _consoleButtonId, _redoButtonId, _undoButtonId,
-                              _themeButtonId, _qualityButtonId, _audioTestButtonId };
-            float[] widths = compact ? new float[] { 72, 68, 54, 54, 54, 116, 80 }
-                                     : new float[] { 100, 80, 80, 80, 90, 120, 90 };
-            for (int i = 0; i < items.Length; ++i)
-            {
-                x -= widths[i];
-                UI.SetWidgetVisible(items[i], x >= left);
-                if (x >= left) UI.SetWidgetLayout(items[i], x, 5f, widths[i], 30f);
-                x -= compact ? 6f : 10f;
-            }
+            float inset = compact ? 6f : 12f;
+            float tool = compact ? 60f : 68f;
+            UI.SetWidgetLayout(_toolbarRule, 0f, TOOLBAR_HEIGHT - 1f, _screenWidth, 1f);
+            bool stopping = playing || _agentPreview;
+            UI.ThemeSetBackground(_runButtonId, stopping ? ThemeRole.Danger : ThemeRole.Success);
+            UI.ThemeSetText(_runButtonId, Theme.IsDark ? ThemeRole.Canvas : ThemeRole.TextOnAccent);
+            UI.ButtonSetIcon(_runButtonId, stopping ? IconId.Close : IconId.Play);
+            ulong[] ids = { _workbenchTitle, _menuBarLabelIds[0], _menuBarLabelIds[1], _menuBarLabelIds[2],
+                _undoButtonId, _redoButtonId, _runButtonId, _pauseButtonId, _commandButtonId, _audioTestButtonId,
+                _qualityButtonId, _themeButtonId, _consoleButtonId, _toggleEditorBtn.Id };
+            float[] slots = { Math.Max(0f, _screenWidth - 2 * inset), compact ? 2f : 4f,
+                94, 0, 9, 48, 0, 19, tool, 0, 11, tool, 0, 12, tool, 0, 8, tool, 0, 7,
+                compact ? 78f : 100f, 1, 21, playing ? 70f : 0f, 1, 20,
+                tool, 2, 18, 48, 2, 2, 114, 2, 3, tool, 2, 6, 82, 2, 10, 98, 2, 13 };
+            PlaceTools(ids, slots, inset, 8f, 31f);
+            for (int i = 0; i < 3; ++i) _menuOrigin[i] = slots[5 + i * 3] + inset;
         }
 
         private static void LayoutStatusBar()
@@ -727,11 +704,14 @@ namespace Hezhou
             ListItem[] items = { _fpsItem, _statusItem, _projectItem, _selectionItem, _themeItem,
                                  _renderItem, _assetItem, _audioItem, _errorItem };
             // 长消息、工程名和渲染摘要分配更多空间，边界由父容器宽度决定。
-            float[] weights = { 7, 20, 12, 8, 9, 17, 10, 10, 7 };
+            float[] weights = width >= 1090f ? new float[] { 7, 19, 14, 7, 8, 16, 12, 10, 7 }
+                : width >= 800f ? new float[] { 9, 23, 17, 10, 0, 20, 0, 12, 9 }
+                : new float[] { 12, 36, 25, 14, 0, 0, 0, 0, 13 };
             for (int i = 0; i < items.Length; ++i)
             {
+                UI.SetWidgetVisible(items[i].Id, weights[i] > 0f);
                 UI.SetWidgetLayout(items[i].Id, 0f, 2f, width * weights[i] / 100f, STATUS_BAR_HEIGHT - 4f);
-                UI.SetListItemFontSize(items[i].Id, width < 1040 ? 12f : 14f);
+                UI.SetListItemFontSize(items[i].Id, width < 1040 ? 12f : 13f);
             }
         }
 
@@ -758,7 +738,7 @@ namespace Hezhou
 
             // Outer SplitView: fills the main area between toolbar and status bar
             if (_outerSplitViewId != 0)
-                UI.SetWidgetLayout(_outerSplitViewId, 0, mainY, _screenWidth, mainHeight);
+                UI.SetWidgetLayout(_dockHost.Id, 0, mainY, _screenWidth, mainHeight);
             
             // SplitView handles child panel sizing automatically via layout_split_view_children
             
@@ -892,20 +872,20 @@ namespace Hezhou
             if (_projectAction == 0 || _project.Collapsed) return;
             float width = _screenWidth * UI.SplitViewGetSplitRatio(_outerSplitViewId)
                 * UI.SplitViewGetSplitRatio(_innerHorizontalSplitViewId);
-            bool shortcuts = width >= 250f;
-            bool fullTitle = shortcuts ? width >= 288f : width >= 176f;
+            bool shortcuts = width >= 228f;
+            bool fullTitle = shortcuts ? width >= 267f : width >= 176f;
             UI.SetText(_projectTitle, fullTitle ? "项目层级" : "项目");
             UI.SetWidgetVisible(_projectTitle, width >= 84f);
             UI.SetWidgetVisible(_projectModels, shortcuts);
             UI.SetWidgetVisible(_projectScene, shortcuts);
             UI.SetWidgetVisible(_projectAction, width >= 136f);
-            float x = Math.Max(0f, width - 66f);
+            float x = Math.Max(0f, width - 57f);
             if (shortcuts)
             {
-                UI.SetWidgetLayout(_projectModels, x - 112f, 7f, 50f, 26f);
-                UI.SetWidgetLayout(_projectScene, x - 56f, 7f, 50f, 26f);
+                UI.SetWidgetLayout(_projectModels, x - 98f, 7f, 44f, 26f);
+                UI.SetWidgetLayout(_projectScene, x - 49f, 7f, 44f, 26f);
             }
-            UI.SetWidgetLayout(_projectAction, x, 7f, 50f, 26f);
+            UI.SetWidgetLayout(_projectAction, x, 7f, 44f, 26f);
             UI.SetText(_projectModels, _pixelActive ? "图块" : "资产");
             UI.InputFieldSetPlaceholder(_projectSearchInputId, width < 150f ? "搜索" :
                 (_pixelActive ? "搜索关卡、实体或脚本" : "搜索实体或脚本"));
