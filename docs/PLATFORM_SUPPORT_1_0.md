@@ -1,21 +1,20 @@
-# Hezhou 平台支持矩阵（1.0 方向，2026-11）
+# Hezhou 1.1 平台支持矩阵
 
-> 基线：仓库 **0.4.0 RC**；最近发布 **v0.3.0**；1.0 尚未发布。
-> 本文件明确「已支持 / 实验 / 未实现」，避免把路线图当承诺。实际验收以 [1.0_RELEASE_CHECKLIST.md](1.0_RELEASE_CHECKLIST.md) 为准。
+安装方式见[入门指南](GETTING_STARTED_1_0.md)。[发布说明](../RELEASE_NOTES_1.1.0.md)介绍了本版新增功能和升级注意事项。
 
 ## 1. 平台矩阵总览
 
 | 平台 | 编辑器 | Player 导出 | 安装包 | 状态 | 说明 |
 |---|---|---|---|---|---|
 | **Windows 10/11 x64** | ✅ 支持 | ✅ 支持（当前平台构建） | ✅ MSI + MSIX | **发布平台** | 主开发/CI 平台；Vulkan 渲染 + Mono 内置 |
-| **Linux x64** | ✅ 支持 | ✅ 支持（当前平台构建） | ✅ DEB | **发布平台** | Ubuntu 20.04+；内置 Mono runtime；X11/Wayland + Vulkan |
-| **macOS** | ❌ 未实现 | ❌ 未实现 | ❌ | 未实现 | 无 Metal 后端/打包；不在 0.4/1.0 承诺范围 |
+| **Linux x64** | ✅ 支持 | ✅ 支持（当前平台构建） | ✅ DEB | **发布平台** | Ubuntu 22.04 构建；内置 Mono runtime；X11/Wayland + Vulkan |
+| **macOS** | ❌ 未实现 | ❌ 未实现 | ❌ | 未实现 | 无 Metal 后端/打包；不在 1.1 支持范围 |
 | **Android** | ❌ 未实现 | ❌ 未实现 | ❌ | 未实现 | 无 Vulkan/NDK/触摸/输入适配；路线待定 |
 | **Web (WASM)** | ❌ 未实现 | ❌ 未实现 | ❌ | 未实现 | 无 WebGPU/WASM 打包；路线待定 |
 | **HarmonyOS** | ⚠️ 实验 | ❌ | ❌ | 实验 | `harmony` crate 提供 OpenHarmony 原生窗口实验接口，未进入发布/CI 矩阵 |
 
-> **0.4/1.0 承诺范围**：Windows x64 与 Linux x64 的编辑器 + Player（当前平台构建）。
-> macOS/Android/Web 不在 1.0 承诺内；HarmonyOS 仅保留实验接口。
+> **1.1 支持范围**：Windows x64 与 Linux x64 的编辑器 + Player（当前平台构建）。
+> macOS/Android/Web 尚未支持；HarmonyOS 仅保留实验接口。
 
 ## 2. Windows（发布平台）
 
@@ -35,13 +34,13 @@
 
 **已知限制**
 - 只构建当前平台；跨平台需在对应平台构建（PlayerBuilder 限制）。
-- CI 第三人称 demo 使用 `window-host,mono-host` 构建，`--run --host window` 可运行；源码默认 feature 构建仍可能返回 host pending（退出码 3）。
+- CI 第三人称 demo 使用 `standalone,mono-host` 构建，`--run --host window` 可运行；源码默认 feature 构建仍可能返回 host pending（退出码 3）。
 - 安装目录只读：运行态写 `%LOCALAPPDATA%\Hezhou\Editor`。
 
 ## 3. Linux（发布平台）
 
 **已支持**
-- 编辑器：与 Windows 同能力（Vulkan + Mono + C# UI/脚本）；DEB 安装。
+- 编辑器：与 Windows 同能力（Vulkan + Luma UI + Mono C# 脚本）；DEB 安装。
 - Player：当前平台构建；`--validate` 启动检查；能力演示 tar.gz。
 - CI：`package-linux`、`player-build`（ubuntu runner）等。
 
@@ -86,15 +85,15 @@ sudo apt-get install -y build-essential cmake ninja-build pkg-config python3 \
 | 能力 | Windows | Linux | 说明 |
 |---|---|---|---|
 | Vulkan 渲染（PBR/阴影/后处理） | ✅ | ✅ | 需 Vulkan 驱动 |
-| 编辑器 UI/Dock/Inspector | ✅ | ✅ | Mono C# UI |
+| 编辑器 UI/Dock/Inspector | ✅ | ✅ | Luma UI 控件与 C# 编辑器逻辑 |
 | C# 脚本/热重载 | ✅ | ✅ | 需 mcs 编译 |
 | 资产管线（glTF/cook/AssetId） | ✅ | ✅ | headless 可用 |
 | 骨骼动画/蒙皮数据 | ✅（数据/预览） | ✅ | 角色渲染接入仍有限 |
 | 物理/角色/动作（数据层） | ✅ | ✅ | headless 能力演示可跑 |
 | 音频（cpal/null） | ✅ | ✅ | Linux 需 ALSA/Pulse |
-| 网络（UDP/TCP/快照/RPC） | ✅（实验） | ✅（实验） | 无加密/预测/AOI；1.0 前保持实验 |
+| 网络（UDP/TCP/快照/RPC） | ✅（实验） | ✅（实验） | 无加密/预测/AOI |
 | Player 导出 + validate | ✅ | ✅ | 当前平台 |
-| Player 完整游戏 host | ⚠️ 部分 | ⚠️ 部分 | 默认 host pending；1.0 待完成 |
+| Player 完整游戏 host | ⚠️ 部分 | ⚠️ 部分 | 安装版默认打开游戏窗口，显式指定 `--host default` 仍为占位实现 |
 | 项目模板/包管理器/插件 | ✅ | ✅ | 0.4 起；插件为声明式 |
 | 诊断包/soak/性能基线 | ✅ | ✅ | PowerShell 7 跨平台 |
 

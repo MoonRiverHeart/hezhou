@@ -33,9 +33,8 @@ libraries) and removes Mono from the package dependencies. Vulkan/GLFW/X11
 system libraries remain package dependencies because GPU drivers are host-specific.
 
 
-The normal build enables the Player `mono-host` feature, which includes the
-window host. When reusing binaries, build that executable from `engine/` with
-`cargo build --release -p hezhou-player --bin hezhou-player --features mono-host`.
+The packaged Player starts its window without arguments and supports Mono scripts. When reusing binaries, build that executable from `engine/` with
+`cargo build --release -p hezhou-player --bin hezhou-player --features standalone,mono-host`.
 The editor, Player, fonts, templates, packages and plugins are staged together.
 Run `python3 installer/linux/test_build_deb.py` from the repository root to
 check a small archive and its file permissions with `dpkg-deb`.

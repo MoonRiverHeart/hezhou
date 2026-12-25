@@ -1,16 +1,12 @@
-# Hezhou 入门指南（1.0 方向，适用于当前 0.4 RC）
+# Hezhou 1.1 入门指南
 
-> 目标：让**非团队开发者**从 0 到「用模板新建工程 → 编辑场景/材质 → 导出 Player → 启动检查」完成一次闭环。
-> 基线：仓库当前版本 **0.4.0（RC）**；最近已发布版本 **v0.3.0**；1.0 尚未发布。
-> 文档中命令均已在本仓库/本机核对（见 §11 验证记录）。平台边界见 [PLATFORM_SUPPORT_1_0.md](PLATFORM_SUPPORT_1_0.md)。
-
----
+从[最新发布页](https://github.com/MoonRiverHeart/hezhou/releases/latest)下载安装包。想立即试用方块编辑、试玩、导出和 AI 工具，请看[层岩谷操作指南](VOXEL_WORKFLOW.md)。旧工程升级前先阅读[发布说明](../RELEASE_NOTES_1.1.0.md)。
 
 ## 1. 前置条件
 
 | 项目 | 要求 |
 |---|---|
-| 操作系统 | Windows 10/11 x64 或 Linux x64（Ubuntu 20.04+ 推荐） |
+| 操作系统 | Windows 10/11 x64 或 Linux x64（DEB 在 Ubuntu 22.04 上构建） |
 | GPU | 支持 Vulkan 1.1+ 的显卡与驱动（编辑器渲染必需） |
 | 安装包 | Windows：MSI（推荐）或 MSIX；Linux：DEB |
 | 源码构建（可选） | Rust 1.95、Mono 6.12（mcs）、Python 3.11、CMake/Ninja、Vulkan/GLFW/X11/Wayland 开发包（Linux） |
@@ -21,72 +17,49 @@
 
 ## 2. 下载与安装
 
-发布页：<https://github.com/MoonRiverHeart/hezhou/releases>
+在发布页展开 **Assets**。下载与系统对应的文件和 `SHA256SUMS.txt`。Windows 用 `Get-FileHash .\HezhouEditor-1.1.0.msi -Algorithm SHA256` 检查下载内容，Linux 用 `sha256sum hezhou-editor_1.1.0_amd64.deb`。将结果与同一版本校验文件里的对应行比对。
 
-当前已发布的最新版本是 **v1.0.1**；包含项目模板、包管理器、插件 API、网络与第三人称 Player demo。
+### 2.1 Windows x64
 
-### 2.1 Windows
+- 推荐双击 `HezhouEditor-1.1.0.msi` 安装。从开始菜单打开 **Hezhou Editor**，无需单独安装证书。
+- 也可使用 `HezhouEditor-1.1.0.msix`。请核验同版 `HezhouEditor.cer` 的来源与指纹。确认信任后，将其导入「本地计算机 → 受信任的人」，再用 PowerShell 执行 `Add-AppxPackage .\HezhouEditor-1.1.0.msix`。
+- 第三人称示例放在 `hezhou-third-person-player-windows.zip` 中。完整解压后运行 `third-person-demo.exe`。
 
-| 文件 | 说明 |
-|---|---|
-| `HezhouEditor-<version>.msi` | 推荐；开始菜单快捷方式指向 `hezhou_launcher.exe`（无控制台） |
-| `HezhouEditor-<version>.msix` + `HezhouEditor.cer` | MSIX 应用包；安装前需把 `.cer` 导入「受信任的根证书颁发机构」或使用 `-SkipBuild` 本地打包时禁用签名 |
-| `hezhou-third-person-player-windows.zip` | 第三人称 Player demo（含 Mono runtime，WASD/Space） |
-
-```powershell
-# MSI（示例：0.3.0）
-msiexec /i HezhouEditor-0.3.0.msi /qn
-
-# MSIX（先信任证书）
-Import-Certificate -FilePath HezhouEditor.cer -CertStoreLocation Cert:\LocalMachine\Root
-Add-AppxPackage -Path HezhouEditor-<version>.msix
-```
-
-启动：开始菜单 → **Hezhou Editor**（实际入口 `hezhou_launcher.exe`）。开发调试可直接运行
-`engine/target/release/mono_editor_demo.exe`（会保留控制台）。
-
-### 2.2 Linux
+### 2.2 Linux amd64
 
 ```bash
-sudo dpkg -i hezhou-editor_<version>_amd64.deb
-# 若缺依赖：
-sudo apt-get -f install
+sudo apt install ./hezhou-editor_1.1.0_amd64.deb
 hezhou-editor
 ```
 
-DEB 安装到 `/opt/hezhou/editor`，内置 Mono runtime；需要系统 Vulkan 驱动与图形桌面会话。
-第三人称 Player：`hezhou-third-person-player-linux.tar.gz`（解压后执行 `./third-person-demo --run --host window ...`）。
+编辑器安装在 `/opt/hezhou/editor`，需要图形桌面会话。第三人称示例放在 `hezhou-third-person-player-linux.tar.gz` 中。解压后执行 `./third-person-demo`。
 
 ---
 
-## 3. 从源码构建（1.0.1 开发版）
+## 3. 从源码构建
 
-已发布 1.0.1 安装包包含模板/包管理器/插件 Tab；从源码构建用于开发：
+安装包已包含编辑器和 Player。若要本地编译相同版本，请使用对应的标签。
 
 ```bash
-git clone https://github.com/MoonRiverHeart/hezhou.git
+git clone --branch v1.1.0 https://github.com/MoonRiverHeart/hezhou.git
 cd hezhou/engine
-
-# 1) C# 编辑器程序集（mcs，必须）
-pwsh -File scripts/build_mono.ps1           # Windows
-# Linux: bash ../installer/linux/build_deb.sh 或手动 mcs 后 cargo build
-
-# 2) 编辑器（release，mono feature）
-cargo build --release --features mono
-
-# 3) 启动编辑器（开发调试；安装版用 launcher）
-cargo run --bin mono_editor_demo --features mono --release
+pwsh -File scripts/build_mono.ps1
+cargo build --release -p hezhou-examples --bin mono_editor_demo --features mono,mcp
+cargo build --release -p hezhou-player --bin hezhou-player --features standalone,mono-host
+cargo run --release -p hezhou-examples --bin mono_editor_demo --features mono,mcp
 ```
 
-环境变量/依赖排障见 §10。
+排障请参见第 9 节。
 
 ---
 
-## 4. 用模板新建工程（0.4+）
+## 4. 用模板新建工程
 
 1. 启动编辑器，左侧资产面板切到 **「工程」** Tab；
 2. 点 **「新建项目（模板）」**；
 3. 选择模板：
+   - `voxel-sandbox` 提供「层岩谷」方块世界，支持采集、搭建、合成与存档。
+   - `third-person` 提供第三人称示例。
    - `empty-3d`：空场景 + project.json + build.settings.json + assets/scripts 占位；
    - `action-sandbox`：Cube（PBR 橙色材质 + `RotatingEntity` 脚本绑定）+ 方向光 + 场景；
 4. 填**项目名**（如 `MyGame`）与**目标目录**（如 `D:/Projects/MyGame`，必须不存在或为空目录）；
@@ -184,16 +157,9 @@ cargo run -p hezhou-player --bin hezhou-player-build -- \
 <product-exe> --validate --player-root <包目录> --manifest <包目录>/manifest.json
 ```
 
-- `--validate`：启动检查（manifest/资产/脚本/运行时/字体/资产索引），通过退出码 0；
-- `--run` / `--host default|headless|null`：默认 host 当前会明确报告「等待 game host 接入」并退出 **3**
-  （不是崩溃；完整游戏循环 host 是 1.0 待完成项，见 [1.0_RELEASE_CHECKLIST.md](1.0_RELEASE_CHECKLIST.md)）；
-- 构建 Player 时启用 `window-host` feature 会创建窗口 host（CI 能力演示包使用），但普通游戏逻辑接入仍未完成。
-
-CI 的第三人称 Player 包可直接运行：
-
-```bash
-third-person-demo --run --host window --manifest <解压目录>/manifest.json --log-dir <日志目录>
-```
+- `--validate` 检查清单、资产、脚本、运行时、字体和资产索引，成功时返回 0。
+- 安装版导出的游戏可以直接启动。保留完整导出目录，双击其中的游戏程序即可。需要指定路径时，使用 `--run --host window --player-root <包目录>`。
+- 源码构建请启用 `standalone,mono-host`。显式指定 `--host default` 的占位实现仍会返回 3。
 
 WASD/方向键移动，Space 跳跃，关闭窗口退出。默认运行到用户关闭窗口；CI/冒烟可用 `HEZHOU_PLAYER_WINDOW_FRAMES=30` 限帧。
 
@@ -216,9 +182,9 @@ WASD/方向键移动，Space 跳跃，关闭窗口退出。默认运行到用户
 2. **C# 编辑器无 UI / 方法数 0**：`EditorScript.dll` 未用 `mcs` 编译或未部署；执行 `pwsh -File engine/scripts/build_mono.ps1`。
 3. **Vulkan 初始化失败**：更新显卡驱动、确认 `vulkaninfo --summary` 可运行；远程桌面/虚拟机可能无 Vulkan。
 4. **安装目录写文件失败**：安装目录只读；编辑器会把 scripts/assets/fonts 复制到用户数据目录，请勿手动改安装目录。
-5. **Player `--validate` 报引擎版本不兼容**：用与 `manifest.json` 同版本构建的 `hezhou-player`；升级版本后重建 `cargo build -p hezhou-player`（旧 target 产物会版本不符）。
+5. **Player `--validate` 报引擎版本不兼容**：用与 `manifest.json` 同版本构建的 `hezhou-player`；升级版本后按第 3 节重新构建 Player（旧 target 产物会版本不符）。
 6. **导出 Player 失败**：先确认 `build.settings.json` 校验通过、`assets/` 中有场景文件；查看 Console/状态栏与 `logs/player_dry_run`/输出的错误摘要。
-7. **模板列表为空**：项目模板来自仓库 `engine/templates`（源码构建需在 `engine/` 目录启动编辑器）；安装版模板目录随包分发仍在 1.0 打包项中。插件来自 `<工程>/plugins/`，两者不要混淆。
+7. **模板列表为空**：项目模板来自仓库 `engine/templates`（源码构建需在 `engine/` 目录启动编辑器）；安装版随包提供模板，请核对安装目录下的 `templates`。插件来自 `<工程>/plugins/`，两者不要混淆。
 8. **性能/卡顿**：打开「Profiler」Tab 看 FPS/帧时间/实体/PBR/蒙皮/资产统计；详见 [PERF_BASELINE_0_3.md](PERF_BASELINE_0_3.md)。
 
 ### 9.1 诊断包（报障必交）
@@ -245,7 +211,8 @@ pwsh -File engine/scripts/diagnostics.ps1 -SelfTest -OutDir test-results/diagnos
 cd engine
 
 # 构建
-cargo build --release --features mono
+cargo build --release -p hezhou-examples --bin mono_editor_demo --features mono,mcp
+cargo build --release -p hezhou-player --bin hezhou-player --features standalone,mono-host
 pwsh -File scripts/build_mono.ps1
 
 # 本地 CI（离线）：Rust 测试 + fuzz smoke + FFI contract + C# 编译 + 图标一致性
@@ -283,7 +250,7 @@ CI 发布 tag `v*` 时构建并上传 MSI/MSIX/DEB 与能力演示 Player 包（
 
 ---
 
-## 11. 本次文档核对记录（2026-11-08，本机 Windows）
+## 11. 历史验证记录（2026-11-08，本机 Windows）
 
 | 命令/脚本 | 结果 |
 |---|---|
@@ -297,6 +264,4 @@ CI 发布 tag `v*` 时构建并上传 MSI/MSIX/DEB 与能力演示 Player 包（
 | `target/debug/hezhou-player --help` | 参数与 §7 一致（exit 0） |
 | `pwsh -File engine/scripts/build_mono.ps1` | exit 0（DLL 已部署，本会话多次验证） |
 | `pwsh -File engine/scripts/ci_local.ps1 -SkipBuild` | `CI LOCAL OK`（本会话任务验证） |
-| 模板→新建工程→加载 | 编辑器启动自检 **PASS=117** 含模板/包/插件；需当前 0.4 RC（已发布 0.3.0 安装包无模板） |
-
-> 注：本机 `target/debug/hezhou-player.exe` 可能是旧版本产物（升级到 0.4.0 后需 `cargo build -p hezhou-player` 重建）。
+| 模板→新建工程→加载 | 编辑器启动自检 **PASS=117** 含模板/包/插件 |

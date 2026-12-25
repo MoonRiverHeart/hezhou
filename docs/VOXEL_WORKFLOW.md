@@ -11,7 +11,7 @@ WASD 移动，空格跳跃，Shift 加速，Q 采集，E 放置，1 到 8 选材
 ```bash
 cd engine
 cargo build --release -p hezhou-examples --bin mono_editor_demo --features mono,mcp
-cargo build --release -p hezhou-player --bin hezhou-player --features mono-host
+cargo build --release -p hezhou-player --bin hezhou-player --features standalone,mono-host
 mkdir -p scripts/bin/Mono
 (cd scripts && mcs -target:library -define:MONO -out:bin/Mono/EditorScript.dll @editor-sources.rsp)
 target/release/mono_editor_demo --ai --ai-port 37631 --ai-workspace "$HOME/HezhouLab"

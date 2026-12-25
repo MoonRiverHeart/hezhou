@@ -1,7 +1,10 @@
-# Hezhou Engine Demo Programs
+# Hezhou Engine
 
 > 引擎版本见 [engine/Cargo.toml](engine/Cargo.toml) 的 `workspace.package.version`。
-> 发布页：<https://github.com/MoonRiverHeart/hezhou/releases>
+
+[下载 Hezhou 编辑器](https://github.com/MoonRiverHeart/hezhou/releases/latest) · [1.1.0 更新与升级指南](RELEASE_NOTES_1.1.0.md) · [安装与入门](docs/GETTING_STARTED_1_0.md)
+
+Windows x64 请选择 `.msi`，安装后从开始菜单打开 **Hezhou Editor**。Linux amd64 请选择 `.deb`。两个系统均需支持 Vulkan 的显卡驱动。想直接试玩层岩谷，请下载[独立的 Windows 游戏](https://github.com/MoonRiverHeart/hezhou/releases/tag/strata-valley-v1.0.0)。
 
 ## 层岩谷与 AI 编辑器
 
