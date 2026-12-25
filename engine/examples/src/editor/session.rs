@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 struct Session {
     renderer: Box<UIVulkanRenderer>,
+    pixel_input: hezhou_core::pixel::Input,
     executor: Rc<RefCell<MonoUIExecutor>>,
     ffi: Arc<FfiContext>,
     tree: Box<Arc<Mutex<WidgetTree>>>,
@@ -83,6 +84,7 @@ impl Session {
         // FFI 注册只在主线程生效。Box 保证窗口和两个 Arc 句柄在会话移动时地址稳定。
         RENDERER.set(Some(std::ptr::from_mut(&mut *renderer)));
         let session = Self {
+            pixel_input: Default::default(),
             renderer,
             executor: Rc::new(RefCell::new(executor)),
             ffi,
@@ -106,7 +108,8 @@ impl Session {
         let delta_ms = frame.delta.as_secs_f32() * 1000.;
         match stage {
             Stage::Input => {
-                self.renderer.process_events();
+                let events = self.renderer.process_player_input();
+                self.pixel_input = self.renderer.pixel_input(&events);
                 if self.renderer.should_close() {
                     return match mode {
                         Mode::Interactive => Ok(Control::Exit),
@@ -121,6 +124,21 @@ impl Session {
                 }
                 audio_asset_ffi::tick(frame.delta.as_secs_f32());
                 ui_ffi::ui_trigger_update(frame.wall_delta.as_secs_f32() * 1000.);
+                if let Some(ptr) = scene_ffi_impl::current() {
+                    let scene = unsafe { &mut *ptr };
+                    if let Some(stage) = &mut scene.pixel {
+                        use hezhou_core::GameState;
+                        if scene.state == GameState::Editing {
+                            stage.game = None;
+                        } else {
+                            if stage.game.is_none() {
+                                stage.start(false);
+                            }
+                            stage.paused = scene.state == GameState::Paused;
+                            stage.advance(frame.delta.as_secs_f32(), self.pixel_input);
+                        }
+                    }
+                }
             }
             Stage::Prepare => {
                 #[cfg(feature = "mcp")]
@@ -145,7 +163,9 @@ impl Session {
             }
             Stage::Draw => {
                 dfx_trace_begin!("DrawFrame", "render");
-                let draw = self.renderer.draw_prepared_frame(delta_ms);
+                // 窗口缩放可触发托管回调，绘制不跨回调借用原场景。
+                let pixel = scene_ffi_impl::current().and_then(|p| unsafe { (*p).pixel.clone() });
+                let draw = self.renderer.draw_scene_frame(delta_ms, pixel.as_ref());
                 dfx_trace_end!("DrawFrame", "render");
                 if !draw? {
                     return match mode {

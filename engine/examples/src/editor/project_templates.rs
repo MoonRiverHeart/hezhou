@@ -398,6 +398,7 @@ mod tests {
         let ids: Vec<&str> = templates.iter().map(|template| template.id.as_str()).collect();
         assert!(ids.contains(&"empty-3d"), "ids={ids:?}");
         assert!(ids.contains(&"action-sandbox"), "ids={ids:?}");
+        assert!(ids.contains(&"pixel-quest"), "ids={ids:?}");
         assert!(ids.contains(&"voxel-sandbox"), "ids={ids:?}");
         for template in &templates {
             assert!(!template.name.is_empty());
@@ -450,6 +451,23 @@ mod tests {
         let scene = std::fs::read_to_string(target.join("assets").join(settings.start_scene)).unwrap();
         let scene: serde_json::Value = serde_json::from_str(&scene).unwrap();
         assert_eq!(scene["name"], format!("{name} Scene"));
+        std::fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn pixel_quest_shares_the_start_scene_with_the_player() {
+        let target = unique_target("pixel");
+        create_project_from_template("pixel-quest", target.to_str().unwrap(), "星灯岛").unwrap();
+        let settings = super::super::build_settings::load_or_default(&target);
+        assert_eq!(settings.product_name, "星灯岛");
+        assert!(!settings.third_person_demo);
+        let read = |path: PathBuf| -> hezhou_core::ProjectFile {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let project = read(target.join("project.json"));
+        let scene = read(target.join("assets").join(settings.start_scene));
+        assert_eq!(project.pixel, scene.pixel);
+        assert_eq!(scene.pixel.unwrap().levels.len(), 3);
         std::fs::remove_dir_all(target).unwrap();
     }
 

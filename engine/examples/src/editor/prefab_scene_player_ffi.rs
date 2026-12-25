@@ -414,17 +414,16 @@ fn prepare_build_input(
         input.runtime = RuntimePayload::from_dir(&paths.runtime_dir)
             .map_err(|error| format!("读取运行时目录 {} 失败：{error}", paths.runtime_dir.display()))?;
     }
-    // A voxel HUD needs the same Luma font when the Player is moved away
-    // from the editor. Do not duplicate it for headless/ordinary projects.
+    // 独立游戏界面随包携带和编辑器相同的 Luma 字体。
     let scene = paths.project_root.join("assets").join(&paths.start_scene);
     let needs_font = std::fs::read(scene).ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|doc| doc["voxel"].is_object());
+        .is_some_and(|doc| doc["voxel"].is_object() || doc["pixel"].is_object());
     let key = "fonts/HarmonyOS_Sans_SC.ttf";
     if needs_font && !input.runtime.files.iter().any(|file| file.relative_path == key) {
         let installed = editor_directory()?.join(key);
         let font = if installed.is_file() { installed } else { PathBuf::from(key) };
-        let size_bytes = font.metadata().map_err(|error| format!("缺少体素界面字体 {key} {error}"))?.len();
+        let size_bytes = font.metadata().map_err(|error| format!("缺少游戏界面字体 {key} {error}"))?.len();
         input.runtime.files.push(hezhou_player::RuntimeFileSource {
             relative_path: key.into(),
             source: font,

@@ -22,6 +22,7 @@ use crate::bridge::{EngineBridge, SchemaU64, SchemaU32, SchemaF32, SchemaUsize};
 // Automation entry points live on the same router as scene and asset tools.
 use crate::bridge::ProjectInfo;
 use crate::voxel::*;
+use crate::pixel::{Action as PixelAction, PixelResult, PixelEdit, Replay};
 use crate::workspace::{self, BuildStatus, CreateProject, NoArgs, OpenProject, ProjectAction, TemplateProject};
 use serde::Serialize;
 
@@ -196,7 +197,7 @@ impl HezhouMcpServer {
         self.bridge.project_action(ProjectAction::Create(req.name)).map(Json).map_err(action_error)
     }
 
-    #[tool(description = "从编辑器模板在工作区创建并打开新工程。模板有 empty-3d、third-person、action-sandbox 和 voxel-sandbox。先保存当前场景，明确传入 discard_changes=true。")]
+    #[tool(description = "从编辑器模板在工作区创建并打开新工程。模板有 empty-3d、third-person、action-sandbox、pixel-quest 和 voxel-sandbox。先保存当前场景，明确传入 discard_changes=true。")]
     async fn project_from_template(&self, Parameters(req): Parameters<TemplateProject>) -> Result<Json<ProjectInfo>, ErrorData> {
         if !req.discard_changes {
             return Err(ErrorData::invalid_params("Opening a template replaces the current scene. Save first or set discard_changes=true.", None));
@@ -221,6 +222,30 @@ impl HezhouMcpServer {
     #[tool(description = "查看最近一次请求的构建阶段和结果摘要。只有 succeeded 表示构建成功。")]
     async fn project_build_status(&self, _params: Parameters<NoArgs>) -> Result<Json<BuildStatus>, ErrorData> {
         Ok(Json(workspace::build_status()))
+    }
+
+    fn pixel_result(&self, action: PixelAction) -> Result<Json<PixelResult>, ErrorData> {
+        let value = self.bridge.pixel_command(action)
+            .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
+        let serde_json::Value::Object(state) = value else {
+            return Err(ErrorData::internal_error("2D 关卡结果无效", None));
+        };
+        Ok(Json(PixelResult { state }))
+    }
+
+    #[tool(description = "读取像素关卡的版本、参数与全部地图。selected 从 0 开始，工具的 level 从 1 开始。")]
+    async fn pixel_inspect(&self) -> Result<Json<PixelResult>, ErrorData> {
+        self.pixel_result(PixelAction::Inspect)
+    }
+
+    #[tool(description = "原子编辑像素关卡。左上角坐标 0,0。图块 .空 #地形 =单向台 ^刺 *星晶 C复活 F出口 P出生 S弹簧 M巡逻怪。可 dry_run。")]
+    async fn pixel_edit(&self, Parameters(req): Parameters<PixelEdit>) -> Result<Json<PixelResult>, ErrorData> {
+        self.pixel_result(PixelAction::Edit(req))
+    }
+
+    #[tool(description = "在关卡副本上按每秒 60 帧模拟输入，最多 3600 帧。返回通关、位置、复活与收集状态。")]
+    async fn pixel_replay(&self, Parameters(req): Parameters<Replay>) -> Result<Json<PixelResult>, ErrorData> {
+        self.pixel_result(PixelAction::Replay(req))
     }
 
     #[tool(description = "向当前场景添加唯一的体素世界。已存在时拒绝覆盖，先用 voxel_inspect 检查。")]
@@ -520,8 +545,8 @@ mod tests {
         }
         
         eprintln!("\nTotal tools registered: {}", tools.len());
-        assert_eq!(tools.len(), 30);
-        for expected in ["voxel_create", "voxel_inspect", "voxel_raycast", "voxel_edit",
+        assert_eq!(tools.len(), 33);
+        for expected in ["pixel_inspect", "pixel_edit", "pixel_replay", "voxel_create", "voxel_inspect", "voxel_raycast", "voxel_edit",
             "voxel_play", "voxel_history", "project_create", "project_open", "project_save",
             "project_build", "project_build_status", "editor_status", "capture_screenshot", "project_from_template"] {
             assert!(tools.iter().any(|tool| tool.name == expected), "Missing {expected}");

@@ -63,7 +63,7 @@ impl Runtime {
         let gameplay = PlayerGameplayRuntime::new(context.start_scene);
         context.log.host_log(LogLevel::Info, &gameplay.summary());
 
-        let third_person = context.manifest.third_person_demo && context.start_scene.voxel().is_none();
+        let third_person = context.manifest.third_person_demo && context.start_scene.voxel().is_none() && context.start_scene.pixel.is_none();
         if third_person {
             context.log.host_log(
                 LogLevel::Info,

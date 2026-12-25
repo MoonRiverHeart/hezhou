@@ -1,0 +1,14 @@
+[
+  {"ticks": 46, "axis": 1, "jump": false, "held": true},
+  {"ticks": 62, "axis": 1, "jump": true, "held": true},
+  {"ticks": 53, "axis": 1, "jump": true, "held": true},
+  {"ticks": 90, "axis": 1, "jump": true, "held": true},
+  {"ticks": 39, "axis": 1, "jump": true, "held": true},
+  {"ticks": 53, "axis": 1, "jump": true, "held": true},
+  {"ticks": 47, "axis": 1, "jump": true, "held": true},
+  {"ticks": 65, "axis": 1, "jump": true, "held": true},
+  {"ticks": 147, "axis": 1, "jump": true, "held": true},
+  {"ticks": 100, "axis": 1, "jump": true, "held": true},
+  {"ticks": 40, "axis": 1, "jump": true, "held": true},
+  {"ticks": 58, "axis": 1, "jump": true, "held": true}
+]

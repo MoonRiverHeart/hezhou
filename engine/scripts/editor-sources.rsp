@@ -21,6 +21,8 @@ EditorScript.CommandPalette.cs
 EditorScript.Gizmo.cs
 EditorScript.Viewport.cs
 EditorScript.Voxel.cs
+EditorScript.Pixel.cs
+EditorScript.Tiles.cs
 EditorScript.FloatingPanel.cs
 EditorScript.TextureThumb.cs
 EditorScript.Assets.cs

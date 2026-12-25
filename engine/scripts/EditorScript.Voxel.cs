@@ -137,6 +137,7 @@ namespace Hezhou
 
         private static void RefreshVoxelScene(bool opening)
         {
+            RefreshPixelScene(opening);
             bool previous = _voxelActive;
             _voxelActive = _gameScene != null && _voxelPanel != 0 &&
                 (opening || !previous ? ReadVoxel(2, 0, 2, true, true) : ReadVoxel(_vx, _vy, _vz, false, true));

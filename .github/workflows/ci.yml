@@ -296,7 +296,7 @@ jobs:
           $root = Join-Path $env:ProgramFiles "Hezhou"
           foreach ($file in @("hezhou_launcher.exe", "mono_editor_demo.exe", "hezhou-player.exe",
                               "scripts/bin/Mono/EditorScript.dll", "fonts/HarmonyOS_Sans_SC.ttf",
-                              "templates/voxel-sandbox/project.json", "runtime/mono/lib/mono/4.5/mscorlib.dll")) {
+                              "templates/voxel-sandbox/project.json", "templates/pixel-quest/project.json", "runtime/mono/lib/mono/4.5/mscorlib.dll")) {
             if (!(Test-Path (Join-Path $root $file) -PathType Leaf)) { throw "Missing installed file $file" }
           }
           & "$root/hezhou-player.exe" --version
@@ -366,6 +366,7 @@ jobs:
           LD_BIND_NOW=1 ./hezhou-player --version
           runtime/mono/bin/mcs --version
           test -s templates/voxel-sandbox/project.json
+          test -s templates/pixel-quest/project.json
           test -s scripts/bin/Mono/EditorScript.dll
 
       - uses: actions/upload-artifact@v4
@@ -542,12 +543,22 @@ jobs:
           cargo build --release -p hezhou-player --bin hezhou-player --features standalone,mono-host
           xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/voxel_loop.py --check-shortcuts --bin-dir target/release --out "$RUNNER_TEMP/voxel-check"
 
-      - name: Retain voxel diagnostics
+      - name: Paint, undo, export and finish a pixel platformer
+        if: runner.os == 'Linux'
+        working-directory: engine
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' python3 scripts/pixel_loop.py --check-shortcuts --bin-dir target/release --out "$RUNNER_TEMP/pixel-check"
+
+      - name: Retain voxel and pixel diagnostics
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: voxel-diagnostics
           path: |
+            ${{ runner.temp }}/pixel-check/*/*.log
+            ${{ runner.temp }}/pixel-check/*/*.json*
+            ${{ runner.temp }}/pixel-check/*/workspace/*.png
+            ${{ runner.temp }}/pixel-check/*/captures/*.png
             ${{ runner.temp }}/voxel-check/*/*.log
             ${{ runner.temp }}/voxel-check/*/*.json*
             ${{ runner.temp }}/voxel-check/*/workspace/*.png

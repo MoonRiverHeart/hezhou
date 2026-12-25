@@ -83,12 +83,12 @@ fn initialize(
 ) -> Result<Option<PlayerGameScript>, String> {
     // The built-in EditorScript demo creates test cubes and a controller.
     // Keep explicitly supplied game scripts active in sandbox packages.
-    let voxel = context.start_scene.voxel().is_some();
-    let Some((name, path)) = find_script_entry(context.manifest, context.root, voxel)
+    let native = context.start_scene.voxel().is_some() || context.start_scene.pixel.is_some();
+    let Some((name, path)) = find_script_entry(context.manifest, context.root, native)
         .map_err(|error| format!("解析脚本路径失败：{error}"))?
     else {
-        if voxel {
-            context.log.host_log(LogLevel::Info, "体素世界使用原生角色，跳过内置脚本示例");
+        if native {
+            context.log.host_log(LogLevel::Info, "场景使用原生角色，跳过内置脚本示例");
             return Ok(None);
         }
         return Err("manifest.scripts 没有 .dll，跳过 C# 入口".to_owned());

@@ -222,6 +222,12 @@ namespace Hezhou
                 }
                 else if (_gameScene != null)
                 {
+                    if (_pixelActive)
+                    {
+                        ShowPixelPalette(true);
+                        if (_statusItem != null) _statusItem.Text = "2D 关卡请用图块绘制";
+                        return;
+                    }
                     CaptureUndoSnapshot();
                     ulong entity = AssetLibrary.CreateEntityFromTemplate(_gameScene.ScenePtr, id);
                     if (entity == 0) return;

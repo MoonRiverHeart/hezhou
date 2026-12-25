@@ -1,10 +1,10 @@
 # Hezhou 与 Luma UI
 
-Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/main) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/5bce4c12eb4565a126662814719f62c69b9f6963/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
+Hezhou 管理工程、实体、组件、脚本、撤销和预览。可复用的交互和几何算法在 [Luma UI 仓库](https://github.com/MoonRiverHeart/luma-ui/tree/main) 维护。编辑器和独立的 [Luma 工作台](https://github.com/MoonRiverHeart/luma-ui/blob/74044575a07e7e22507673c29c9b3db75248edec/examples/workbench.rs) 使用相同的树、分栏、标签、属性行与网格模型。工作台可以在没有 Mono 和 Vulkan 的环境运行。
 
 ## 依赖和版本
 
-[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [5bce4c1](https://github.com/MoonRiverHeart/luma-ui/commit/5bce4c12eb4565a126662814719f62c69b9f6963)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
+[工作区清单](../engine/Cargo.toml) 固定到 Luma 提交 [7404457](https://github.com/MoonRiverHeart/luma-ui/commit/74044575a07e7e22507673c29c9b3db75248edec)，关闭 `desktop` 默认功能，启用 `color-glyphs`。单独克隆 Hezhou 即可构建。Cargo 首次构建需要联网下载该版本。共同开发两个仓库时，可从 `hezhou/engine` 临时使用本地源码。
 
 ```sh
 cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.path="../../luma-ui"' test -p hezhou-ui
@@ -16,6 +16,7 @@ cargo --config 'patch."https://github.com/MoonRiverHeart/luma-ui.git".luma-ui.pa
 
 | 模块 | Luma UI | Hezhou |
 | --- | --- | --- |
+| `moments`、`MotionMode::Expressive` | 墨水开关、翘板开关、动效调度 | [像素关卡](PIXEL_WORKFLOW.md)的网格与碰撞层、视口命中与按需重绘 |
 | `controls` | 基础控件绘制、滑块轨道和滚动条 | 语义主题、焦点、输入法事件和脚本通知 |
 | `FontStack`、`typography`、`TextCache` | 字体回退、字形、测量、对齐、换行、选区和命中 | 字体打包、图集 UV、可见文字的顶点和增量上传 |
 | `viewport` | 画幅留白、物理尺寸、图像与指针坐标换算 | 相机姿态、场景拾取、离屏附件和辅助轴 |

@@ -33,6 +33,7 @@ impl Default for ScriptBinding {
 
 pub struct Scene {
     pub world: World,
+    pub pixel: Option<crate::pixel::Stage>,
     voxel: Option<hezhou_voxel::Sandbox>,
     /// 已加载的 CPU 网格与场景同寿命，渲染和拾取持有同一份顶点与索引。
     pub(super) meshes: parking_lot::RwLock<HashMap<String, super::picking::RegisteredMesh>>,
@@ -52,6 +53,7 @@ impl Scene {
         world.add_system(Box::new(crate::ecs::components::AnimationSystem));
         Self {
             world,
+            pixel: None,
             voxel: None,
             meshes: parking_lot::RwLock::default(),
             state: GameState::Editing,
@@ -91,6 +93,9 @@ impl Scene {
             }
             let Create { op, seed } = serde_json::from_value(request).map_err(|e| e.to_string())?;
             debug_assert_eq!(op, "create");
+            if self.pixel.is_some() {
+                return Err("当前是 2D 关卡".into());
+            }
             if self.voxel.is_some() {
                 return Err("场景已有体素世界，无法覆盖".into());
             }
@@ -132,6 +137,7 @@ impl Scene {
                 }
                 WorldChange::Cleared => {
                     self.voxel = None;
+                    self.pixel = None;
                     self.selected_entities.clear();
                     self.entity_scripts.clear();
                     self.entity_bindings.clear();

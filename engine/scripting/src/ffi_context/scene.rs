@@ -1,6 +1,7 @@
 use std::ffi::{c_void, c_char};
 
-pub type VoxelCommandFn = unsafe extern "C" fn(*const c_char, *mut c_char, i32) -> i32;
+pub type VoxelCommandFn = SceneCommandFn;
+pub type SceneCommandFn = unsafe extern "C" fn(*const c_char, *mut c_char, i32) -> i32;
 pub type SceneCreateFn = extern "C" fn() -> *mut c_void;
 pub type SceneDestroyFn = extern "C" fn(*mut c_void);
 pub type SceneGetExistingPtrFn = extern "C" fn() -> *mut c_void;

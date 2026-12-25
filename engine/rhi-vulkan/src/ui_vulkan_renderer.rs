@@ -26,6 +26,7 @@ use crate::skinned_mesh::{
 
 mod game_pass;
 mod material_textures;
+mod pixel;
 mod player_input;
 pub use player_input::PlayerInputFrame;
 mod mesh_storage;
@@ -312,6 +313,7 @@ pub struct UIVulkanRenderer {
     
     // 动态mesh管理（自定义OBJ模型）
     custom_meshes: HashMap<String, CustomMeshInfo>,
+    pixel_pass: pixel::PixelPass,
     voxels: voxels::VoxelCache,
     mesh_used: mesh_storage::Counts,
     mesh_capacity: mesh_storage::Counts,
@@ -1911,6 +1913,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 mesh_used: mesh_storage::Counts::primitives(),
                 mesh_capacity,
                 mesh_sources: HashMap::new(),
+                pixel_pass: Default::default(),
                 voxels: voxels::VoxelCache::default(),
                 texture_cache: HashMap::new(),
                 material_textures: Default::default(),
@@ -2909,7 +2912,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                 array_layers: 1,
                 samples: vk::SampleCountFlags::TYPE_1,
                 tiling: vk::ImageTiling::OPTIMAL,
-                usage: vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC,
+                usage: vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
                 sharing_mode: vk::SharingMode::EXCLUSIVE,
                 ..Default::default()
             }, None).map_err(|e| format!("Failed to create offscreen image: {}", e))?;
@@ -3595,6 +3598,14 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
     }
 
     pub fn draw_prepared_frame(&mut self, delta_ms: f32) -> Result<bool, String> {
+        self.draw_scene_frame(delta_ms, None)
+    }
+
+    pub fn draw_scene_frame(
+        &mut self,
+        delta_ms: f32,
+        pixel: Option<&hezhou_core::pixel::Stage>,
+    ) -> Result<bool, String> {
         if self.should_close() {
             return Ok(false);
         }
@@ -3631,7 +3642,12 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             let Some(image_index) = self.begin_frame()? else {
                 return Ok(true);
             };
-            self.record_game_pass(image_index as usize, delta_ms)?;
+            if let Some(stage) = pixel {
+                self.record_pixel(image_index as usize, stage)?;
+            } else {
+                self.detach_pixel();
+                self.record_game_pass(image_index as usize, delta_ms)?;
+            }
             self.record_ui_pass(image_index as usize)?;
             self.submit_frame(image_index)?;
         }
@@ -3733,6 +3749,9 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                     let x = self.window.get_cursor_pos().0 as f32;
                     let y = self.window.get_cursor_pos().1 as f32;
                     
+                    if button == glfw::MouseButtonLeft {
+                        self.pixel_pointer(x, y, Some(action == Action::Press));
+                    }
                     let ui_button = match button {
                         glfw::MouseButtonLeft => MouseButton::Left,
                         glfw::MouseButtonRight => MouseButton::Right,
@@ -3765,6 +3784,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                     self.input_handler.lock().on_mouse_event(&mouse_event, self.frame_count);
                 }
                 WindowEvent::CursorPos(x, y) => {
+                    self.pixel_pointer(x as f32, y as f32, None);
                     let mouse_event = MouseEvent {
                         action: MouseAction::Move,
                         button: MouseButton::Left,
@@ -3851,6 +3871,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
                     self.window.set_should_close(true);
                 }
                 WindowEvent::Focus(false) => {
+                    self.pixel_pointer(-1., -1., Some(false));
                     self.clear_key_state();
                     frame = PlayerInputFrame::default();
                     frame.focus_lost = true;
@@ -4690,6 +4711,7 @@ p_multisample_state: &vk::PipelineMultisampleStateCreateInfo {
             self.device.destroy_image(self.default_texture_image, None);
             self.device.free_memory(self.default_texture_memory, None);
             
+            self.pixel_pass.cleanup(&self.device);
             self.voxels.destroy(&self.device);
             self.device.destroy_buffer(self.game_mesh_buffer, None);
             self.device.free_memory(self.game_mesh_buffer_memory, None);

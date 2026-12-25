@@ -124,6 +124,18 @@ fn screenshot_uses_editor_return_codes() {
 }
 
 impl EngineBridge for FfiBridge {
+    fn pixel_command(&self, action: crate::pixel::Action) -> Result<serde_json::Value> {
+        self.with_scene(|scene| {
+            let write = matches!(&action, crate::pixel::Action::Edit(req) if !req.dry_run);
+            let before = write.then(|| snapshot(scene)).transpose()?;
+            let result = crate::pixel::dispatch(scene, action)?;
+            if let Some(before) = before.filter(|_| result["changed"] == true) {
+                enqueue_snapshot(before);
+            }
+            Ok(result)
+        })
+    }
+
     fn voxel_command(&self, command: serde_json::Value) -> Result<serde_json::Value> {
         self.with_scene(|scene| {
             let record = matches!(command["op"].as_str(), Some("create" | "edit" | "undo" | "redo"))
@@ -411,6 +423,7 @@ impl EngineBridge for FfiBridge {
             "set_entity_position", "set_entity_scale", "rotate_entity",
             "set_game_state", "project_save", "capture_screenshot", "set_camera",
             "editor_status", "project_open", "project_create", "project_build", "project_build_status",
+            "pixel_inspect", "pixel_edit", "pixel_replay",
             "voxel_create", "voxel_edit", "voxel_inspect", "voxel_history", "voxel_play", "voxel_raycast",
             "create_entity", "remove_entity", "create_widget",
             "create_entity_from_template",

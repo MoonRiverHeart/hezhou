@@ -28,11 +28,11 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 
 [workspace.dependencies]
-luma-ui = { git = "https://github.com/MoonRiverHeart/luma-ui.git", rev = "5bce4c12eb4565a126662814719f62c69b9f6963", default-features = false }
+luma-ui = { git = "https://github.com/MoonRiverHeart/luma-ui.git", rev = "74044575a07e7e22507673c29c9b3db75248edec", default-features = false }
 parking_lot = "0.12"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 wrapped_mono = "0.3.1"

@@ -1,0 +1,14 @@
+{
+  "id": "pixel-quest",
+  "name": "星灯岛 · 像素 2D 闯关",
+  "version": "1.0.0",
+  "description": "用图块绘制关卡。收齐星晶，避开尖刺，点亮信标，穿过星门。可直接试玩和导出。",
+  "min_engine_version": "1.2.0",
+  "files": [
+    "project.json",
+    "build.settings.json",
+    "README.md",
+    "assets/scenes/main.scene",
+    "scripts/README.md"
+  ]
+}

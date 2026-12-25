@@ -33,6 +33,19 @@ namespace Hezhou
         {
             if (_gameScene == null) return;
 
+            if (_pixelActive && !_floatingDragging)
+            {
+                if (!dragging) _pixelStroke = _pixelPath = _pixelBlocked = false;
+                else if (_gameScene.GetGameState() == GameState.Editing)
+                {
+                    if (UI.PreviewPick(_previewWindowId, x, y, out _, out _))
+                    {
+                        PaintPixel(x, y, true);
+                        return;
+                    }
+                    _pixelBlocked = true;
+                }
+            }
             // === 浮动面板拖拽 ===
             if (_floatingDragging)
             {
@@ -137,7 +150,7 @@ namespace Hezhou
             GameState state = _gameScene.GetGameState();
             
             // Editing mode: orbit camera zoom
-            if (!_agentPreview && state == GameState.Editing && _previewSelected)
+            if (!_pixelActive && !_agentPreview && state == GameState.Editing && _previewSelected)
             {
                 _orbitDistance = Math.Max(0.3f, Math.Min(80f,
                     _orbitDistance * (float)Math.Exp(-0.14f * deltaY)));
@@ -266,7 +279,7 @@ namespace Hezhou
             if (pressed && currentState == GameState.Editing && !ctrl && !IsCommandPaletteOpen && !_scriptEditorVisible)
             {
                 if (keycode == KEY_F && (_selectedEntityId != 0 || (_voxelActive && selected))) { FrameSelection(); return; }
-                if (keycode == KEY_G && selected) { ToggleGrid(); return; }
+                if (keycode == KEY_G && selected && !_pixelActive) { ToggleGrid(); return; }
             }
 
             // Delete key: delete selected entity (with confirmation dialog)
@@ -316,6 +329,7 @@ namespace Hezhou
                 if (currentState == GameState.Editing && _gameScene != null)
                 {
                     if (!UI.PreviewPick(_previewWindowId, x, y, out _, out _)) return;
+                    if (_pixelActive) { PaintPixel(x, y, false); return; }
                     ulong hitEntity = PickPreview(x, y);
                     if (hitEntity == 0 && _voxelActive && PickVoxel(x, y)) return;
                     if (hitEntity != 0)
@@ -342,6 +356,10 @@ namespace Hezhou
             bool voxelPanel = _voxelActive && (_selectedEntityId == 0 || _agentPreview);
             string title = voxelPanel ? "属性检查器  /  体素" : "属性检查器";
             bool playing = _playSnapshot != null || _agentPreview;
+            bool pixelPanel = _pixelActive && _selectedEntityId == 0;
+            if (pixelPanel) title = "属性检查器  /  2D 关卡";
+            if (_pixelPanel != 0) UI.SetWidgetVisible(_pixelPanel, pixelPanel && !playing);
+            if (_pixelHelp != 0) UI.SetWidgetVisible(_pixelHelp, pixelPanel && playing);
             if (_voxelPanel != 0) UI.SetWidgetVisible(_voxelPanel, voxelPanel && !playing);
             if (_voxelBag != 0) UI.SetWidgetVisible(_voxelBag, voxelPanel && playing);
             if (_agentPreview) title = "AI 试玩  /  体素";
@@ -353,7 +371,7 @@ namespace Hezhou
             bool active = !_agentPreview && _gameScene != null && _selectedEntityId != 0;
             foreach (KeyValuePair<ulong, ulong> page in _inspectorPages)
             {
-                UI.SetWidgetVisible(page.Key, !active && (!voxelPanel || page.Key != _voxelPlaceholder));
+                UI.SetWidgetVisible(page.Key, !active && (!(voxelPanel || pixelPanel) || page.Key != _voxelPlaceholder));
                 UI.SetWidgetVisible(page.Value, active);
             }
         }
@@ -1031,6 +1049,11 @@ namespace Hezhou
         private static void SyncEntityNodeSelection(ulong tree, Dictionary<ulong, ulong> nodes)
         {
             if (tree == 0) return;
+            if (_pixelActive && tree == _projectTreeViewId && _selectedEntityId == 0)
+            {
+                HighlightPixelLevel(_pixelLevel);
+                return;
+            }
             if (nodes.TryGetValue(_selectedEntityId, out ulong primary))
                 UI.TreeViewSetSelected(tree, primary);
             else
@@ -1120,6 +1143,7 @@ namespace Hezhou
         private static void OnProjectSearchChange(ulong widgetId, string text)
         {
             _projectSearchQuery = text ?? "";
+            if (_pixelActive) RefreshPixelTree();
             RefreshProjectSearch();
         }
 
@@ -1148,11 +1172,12 @@ namespace Hezhou
                 _entitiesExpanded = _scriptsExpanded = !_entitiesExpanded && !_scriptsExpanded;
                 SetProjectGroup(_entitiesNodeId, _entitiesExpanded);
                 SetProjectGroup(_scriptsNodeId, _scriptsExpanded);
+                if (_pixelRoot != 0) SetProjectGroup(_pixelRoot, _entitiesExpanded);
                 UpdateProjectAction();
                 return;
             }
             if (_assetTabWidget == null) return;
-            ulong content = id == _projectScene ? _assetSceneTreeId : _modelTabContent;
+            ulong content = id == _projectScene ? _assetSceneTreeId : (_pixelActive ? _pixelPalette : _modelTabContent);
             if (UI.TabWidgetSelectContent(_assetTabWidget.Id, content) && _assets.Collapsed)
                 ToggleAssetPanel();
         }
@@ -1161,7 +1186,7 @@ namespace Hezhou
         private static void UpdateProjectResults()
         {
             bool searching = !string.IsNullOrEmpty(_projectSearchQuery);
-            bool empty = searching && _entityNodeMap.Count == 0 && _projectScriptNodes.Count == 0;
+            bool empty = searching && PixelNodes.Count == 0 && _entityNodeMap.Count == 0 && _projectScriptNodes.Count == 0;
             UI.SetWidgetVisible(_projectTreeViewId, !empty);
             UI.SetWidgetVisible(_projectNoResults, empty);
             SetProjectGroup(_scriptsNodeId, searching ? _projectScriptNodes.Count > 0 : _scriptsExpanded);
@@ -1205,6 +1230,7 @@ namespace Hezhou
         private static void OnTreeNodeSelect(ulong widgetId, ulong userData)
         {
             // 分组整行可展开，点击标题不应清除场景中的选择。
+            if (SelectPixelNode(widgetId)) return;
             if (widgetId == _scriptsNodeId || widgetId == _entitiesNodeId)
             {
                 SetProjectGroup(widgetId, !UI.TreeViewIsNodeExpanded(_projectTreeViewId, widgetId));
@@ -1436,6 +1462,10 @@ namespace Hezhou
                     UI.VoxelCommand("{\"op\":\"inspect\"}", out string state);
                     ApplyVoxelEye(state);
                 }
+                if (_pixelActive) {
+                    UI.SetPreviewWindowSelected(_previewWindowId, true);
+                    UpdateInspectorTitle();
+                }
                 UI.SetText(_runButtonId, "停止");
                 LayoutToolbar();
                 UI.SetText(_pauseButtonId, "暂停");
@@ -1457,6 +1487,7 @@ namespace Hezhou
                 return;
             }
             _playSnapshot = null;
+            if (_pixelActive) UpdateInspectorTitle();
             if (_voxelActive)
             {
                 ResetVoxelInput();
@@ -2361,6 +2392,10 @@ namespace Hezhou
             ulong[] ids = _gameScene.EntityIds();
             for (int i = ids.Length - 1; i >= 0; i--) _gameScene.RemoveEntity(ids[i]);
 
+            if (_pixelActive) {
+                UI.PixelCommand("{\"op\":\"detach\"}", out _);
+                RefreshPixelScene(false);
+            }
             if (_voxelActive)
             {
                 string ignored;

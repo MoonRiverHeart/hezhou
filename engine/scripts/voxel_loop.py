@@ -256,7 +256,7 @@ def replay(product, output, env):
     return len(frames)
 
 
-def run(args, out):
+def run(args, out, author_session=author, replay_session=replay, project="StrataLab"):
     stage = out / "session"
     workspace = out / "workspace"
     workspace.mkdir()
@@ -297,7 +297,7 @@ def run(args, out):
                 raise RuntimeError("Editor MCP did not start")
             client = Client(port, out)
             client.start()
-            product, summary = author(client, workspace, "StrataLab", proc.pid if args.check_shortcuts else None)
+            product, summary = author_session(client, workspace, project, proc.pid if args.check_shortcuts else None)
         finally:
             stop.touch()
             try:
@@ -307,13 +307,13 @@ def run(args, out):
                 proc.wait()
     require(proc.returncode == 0, f"Editor exited with status {proc.returncode}")
     summary["shortcuts"] = args.check_shortcuts
-    summary["frames"] = replay(product, out, env)
+    summary["frames"] = replay_session(product, out, env)
     summary["ok"] = True
     return summary
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(author_session=author, replay_session=replay, project="StrataLab", prefix="voxel-", description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--bin-dir", type=Path, default=ENGINE / "target/debug")
     parser.add_argument("--dll", type=Path)
@@ -324,11 +324,11 @@ def main():
         parser.error("--rounds must be positive")
     args.out.mkdir(parents=True, exist_ok=True)
     for _ in range(args.rounds):
-        out = Path(tempfile.mkdtemp(prefix="voxel-", dir=args.out.resolve()))
+        out = Path(tempfile.mkdtemp(prefix=prefix, dir=args.out.resolve()))
         print(out, flush=True)
         result = {"ok": False}
         try:
-            result = run(args, out)
+            result = run(args, out, author_session, replay_session, project)
         except Exception as error:
             result["error"] = str(error)
             raise

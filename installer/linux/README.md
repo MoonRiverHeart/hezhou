@@ -22,7 +22,7 @@ Output: `dist/hezhou-editor_<version>_amd64.deb`
 Install:
 
 ```bash
-sudo apt install ./dist/hezhou-editor_1.1.0_amd64.deb
+sudo apt install ./dist/hezhou-editor_1.2.0_amd64.deb
 hezhou-editor
 ```
 

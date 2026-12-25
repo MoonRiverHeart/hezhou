@@ -3,6 +3,7 @@
 
 #[cfg(feature = "mono-host")]
 mod mono;
+mod pixel;
 mod runtime;
 mod startup;
 mod voxel;
@@ -103,6 +104,13 @@ impl WindowPlayerHost {
         renderer: &mut UIVulkanRenderer,
     ) -> Result<HostOutcome, HostError> {
         // runtime 在脚本之前创建并保持在原位，脚本退出后才释放其引用的运行时数据。
+        let mut replay = if let Some(stage) = &mut context.start_scene.pixel {
+            stage.start(true);
+            pixel::Replay::load(self.frame_limit)?
+        } else {
+            None
+        };
+        let mut pixel_input = hezhou_core::pixel::Input::default();
         let mut sandbox = voxel::Session::start(context, renderer, self.frame_limit)?;
         let limit = sandbox.as_ref().map_or(self.frame_limit, |s| s.frame_limit);
         let mut runtime = runtime::Runtime::new(context, renderer);
@@ -125,6 +133,9 @@ impl WindowPlayerHost {
                             .ok_or_else(|| HostError::new("体素场景已卸载"))?;
                         session.sample(&events, renderer, player.avatar.selected, dt);
                     }
+                    if context.start_scene.pixel.is_some() {
+                        pixel_input = renderer.pixel_input(&events);
+                    }
                     runtime.sample_input(renderer);
                 }
                 Stage::Update => {
@@ -136,6 +147,13 @@ impl WindowPlayerHost {
                             .voxel_mut()
                             .ok_or_else(|| HostError::new("体素场景已卸载"))?;
                         session.update(world, context.log, frame.index, dt)?;
+                    }
+                    if let Some(stage) = &mut context.start_scene.pixel {
+                        if let Some(replay) = replay.as_mut() {
+                            replay.step(stage);
+                        } else {
+                            stage.advance(dt, pixel_input);
+                        }
                     }
                     runtime.update(context.start_scene, dt);
                 }
@@ -151,9 +169,11 @@ impl WindowPlayerHost {
                     renderer.sync_scene_materials(context.start_scene);
                 }
                 Stage::Draw => {
-                    let running = renderer.draw_prepared_frame(dt * 1000.0).map_err(|error| {
-                        HostError::new(format!("渲染第 {} 帧失败：{error}", frame.index))
-                    })?;
+                    let running = renderer
+                        .draw_scene_frame(dt * 1000.0, context.start_scene.pixel.as_ref())
+                        .map_err(|error| {
+                            HostError::new(format!("渲染第 {} 帧失败：{error}", frame.index))
+                        })?;
                     if !running {
                         return Ok(Control::Exit);
                     }
@@ -162,7 +182,14 @@ impl WindowPlayerHost {
                     if let Some(session) = &sandbox {
                         session.after_draw(renderer, frame.index)?;
                     }
-                    if frame.index == 1 {
+                    if let Some(stage) = &context.start_scene.pixel {
+                        if frame.index == 1 {
+                            context.log.host_log(LogLevel::Info, "像素 2D 视口已启用");
+                        }
+                        if let Some(replay) = replay.as_ref() {
+                            replay.record(stage, renderer, context.log)?;
+                        }
+                    } else if frame.index == 1 {
                         context.log.host_log(
                             LogLevel::Info,
                             &format!(

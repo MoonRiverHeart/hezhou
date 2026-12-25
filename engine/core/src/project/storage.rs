@@ -132,11 +132,13 @@ impl Project {
             }
             let raw = fs::read(&path)?;
             let active: ProjectFile = serde_json::from_slice(&raw)?;
+            active.validate_world()?;
             self.revisions.insert(path, revision(&raw));
             // Existing scene files are authoritative unless a legacy editor
             // has actually saved a newer snapshot in project.json.
             if !legacy || active.modified_at >= self.file.modified_at {
                 self.file.entities = active.entities;
+                self.file.pixel = active.pixel;
                 self.file.voxel = active.voxel;
                 self.file.current_state = active.current_state;
             }
@@ -274,6 +276,7 @@ fn document(mut data: Value, old: Option<&[u8]>, scene: bool) -> Result<Value, P
         // This is an owned scene field, not an extension. Never resurrect a
         // detached world when preserving metadata from the previous document.
         if let Some(object) = existing.as_object_mut() {
+            object.remove("pixel");
             object.remove("voxel");
         }
         let rows = existing["entities"]
@@ -298,6 +301,9 @@ fn document(mut data: Value, old: Option<&[u8]>, scene: bool) -> Result<Value, P
         if scene {
             // Preserve the scene's own title, settings, scripts and assets.
             let mut merged = existing;
+            if let Some(pixel) = data.get_mut("pixel") {
+                merged["pixel"] = pixel.take();
+            }
             if let Some(voxel) = data.get_mut("voxel") {
                 merged["voxel"] = voxel.take();
             }

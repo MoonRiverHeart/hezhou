@@ -780,6 +780,26 @@ pub unsafe extern "C" fn voxel_command(
     response: *mut std::ffi::c_char,
     capacity: i32,
 ) -> i32 {
+    unsafe { scene_command(request, response, capacity, false) }
+}
+
+/// 2D 与体素共用 UTF-8 缓冲区约定，命令和场景状态相互隔离。
+/// # Safety
+/// 请求须以 NUL 结尾，返回缓冲区必须可写且至少为 capacity 字节。
+pub unsafe extern "C" fn pixel_command(
+    request: *const std::ffi::c_char,
+    response: *mut std::ffi::c_char,
+    capacity: i32,
+) -> i32 {
+    unsafe { scene_command(request, response, capacity, true) }
+}
+
+unsafe fn scene_command(
+    request: *const std::ffi::c_char,
+    response: *mut std::ffi::c_char,
+    capacity: i32,
+    pixel: bool,
+) -> i32 {
     use serde_json::{json, Value};
     if response.is_null() || capacity < 1 {
         return -1;
@@ -794,6 +814,16 @@ pub unsafe extern "C" fn voxel_command(
             return Err("请求过长".into());
         }
         let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if pixel {
+            return SCENES.with_borrow_mut(|scenes| {
+                let scene = scenes.last_mut().ok_or("场景尚未初始化")?;
+                if value["op"] == "detach" {
+                    scene.pixel = None;
+                    return Ok(json!({"detached":true}));
+                }
+                scene.pixel.as_mut().ok_or("当前场景没有 2D 关卡")?.command(&value)
+            });
+        }
         #[cfg(feature = "mcp")]
         if value["op"] == "take_retired_instance" {
             let (class_name, instance_id) = hezhou_mcp::take_retired_instance()
@@ -815,7 +845,7 @@ pub unsafe extern "C" fn voxel_command(
             scene.voxel_command(value)
         })
     };
-    let result = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("体素操作已中断".into()));
+    let result = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("场景操作已中断".into()));
     let (mut status, mut text) = match result {
         Ok(value) => (0, value.to_string()),
         Err(error) => (-1, json!({"error":error}).to_string()),

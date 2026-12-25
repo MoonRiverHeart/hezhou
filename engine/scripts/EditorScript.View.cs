@@ -548,6 +548,7 @@ namespace Hezhou
             {
                 _voxelPlaceholder = empty;
                 CreateVoxelInspector(contentId);
+                CreatePixelInspector(contentId);
             }
             return fields;
         }
@@ -905,7 +906,9 @@ namespace Hezhou
                 UI.SetWidgetLayout(_projectScene, x - 56f, 7f, 50f, 26f);
             }
             UI.SetWidgetLayout(_projectAction, x, 7f, 50f, 26f);
-            UI.InputFieldSetPlaceholder(_projectSearchInputId, width < 150f ? "搜索" : "搜索实体或脚本");
+            UI.SetText(_projectModels, _pixelActive ? "图块" : "资产");
+            UI.InputFieldSetPlaceholder(_projectSearchInputId, width < 150f ? "搜索" :
+                (_pixelActive ? "搜索关卡、实体或脚本" : "搜索实体或脚本"));
         }
 
         private static void CreateProjectStructureTree()

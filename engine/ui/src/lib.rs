@@ -10,6 +10,7 @@ pub mod gesture_recognizer;
 pub mod icons;
 pub mod layout;
 pub mod luma;
+pub mod pixel;
 pub mod inspector;
 pub mod workspace;
 pub mod platform;

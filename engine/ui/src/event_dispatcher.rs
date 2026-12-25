@@ -35,6 +35,10 @@ impl EventDispatcher {
         Arc::as_ptr(&self.widget_tree)
     }
 
+    pub(crate) fn preview_at(&self, target: WidgetId, point: Point) -> bool {
+        self.widget_tree.lock().preview_pick(target, point).is_some()
+    }
+
     pub(crate) fn modal_dialog(&self) -> Option<WidgetId> {
         self.widget_tree.lock().modal_dialog()
     }
@@ -250,7 +254,7 @@ impl EventDispatcher {
                     
                     // Widget types that handle their own click callbacks — skip global_click
                     const GLOBAL_CLICK_EXCLUDE: &[&str] = &[
-                        "PopupMenu", "PreviewWindow", "Dialog",
+                        "PopupMenu", "Dialog",
                         "TreeView", "TreeNode", "GridView", "Dropdown", "InputField",
                         "ScrollView", "Label", "VStack", "HStack", "Panel",
                         "Checkbox", "Slider", "TextEdit", "TabWidget", "Image",

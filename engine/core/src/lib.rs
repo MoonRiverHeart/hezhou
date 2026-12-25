@@ -1,4 +1,5 @@
 pub mod frame;
+pub mod pixel;
 pub mod ecs;
 pub mod event;
 pub mod ffi;

@@ -6,6 +6,10 @@
 
 Windows x64 请选择 `.msi`，安装后从开始菜单打开 **Hezhou Editor**。Linux amd64 请选择 `.deb`。两个系统均需支持 Vulkan 的显卡驱动。想直接试玩层岩谷，请下载[独立的 Windows 游戏](https://github.com/MoonRiverHeart/hezhou/releases/tag/strata-valley-v1.0.0)。
 
+## 星灯岛与像素关卡编辑器
+
+使用 [1.2.0 开发版](RELEASE_NOTES_1.2.0.md) 编辑器，在「文件 → 新建项目」选择「星灯岛 · 像素 2D 闯关」。从底部图块面板选择笔刷，在场景里拖绘，用右侧检查器调整跳力、排列关卡、试玩或构建独立游戏。详见[关卡制作与 AI 回放指南](docs/PIXEL_WORKFLOW.md)。已发布的 v1.1.0 安装包尚未包含此模板。
+
 ## 层岩谷与 AI 编辑器
 
 在「新建项目」中选择「层岩谷 · 体素沙盒」。点选地形、编辑方块，按运行进入第一人称试玩。独立游戏支持采集、合成、搭建和存档。

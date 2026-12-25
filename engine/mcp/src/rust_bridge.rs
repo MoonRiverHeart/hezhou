@@ -116,6 +116,10 @@ impl EngineBridge for RustBridge {
         crate::scene_query::one(self.scene_ref()?, entity_id)
     }
 
+    fn pixel_command(&self, action: crate::pixel::Action) -> Result<serde_json::Value> {
+        crate::pixel::dispatch(self.scene_mut()?, action)
+    }
+
     fn voxel_command(&self, command: serde_json::Value) -> Result<serde_json::Value> {
         crate::voxel::dispatch(self.scene_mut()?, command)
     }
@@ -280,6 +284,7 @@ impl EngineBridge for RustBridge {
         let mut caps: Vec<String> = vec![
             "get_scene_tree", "list_entities", "get_entity_info",
             "get_project_info", "editor_status", "project_open", "project_create",
+            "pixel_inspect", "pixel_edit", "pixel_replay",
             "project_build", "project_build_status", "voxel_create", "voxel_edit",
             "voxel_inspect", "voxel_history", "voxel_play", "voxel_raycast",
             "set_entity_position", "set_entity_scale", "rotate_entity",

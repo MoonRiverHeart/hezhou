@@ -248,6 +248,16 @@ pub struct ProjectFile {
     pub active_scene: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_voxel")]
     pub voxel: Option<hezhou_voxel::SandboxData>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_pixel")]
+    pub pixel: Option<crate::pixel::Campaign>,
+}
+
+fn read_pixel<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<crate::pixel::Campaign>, D::Error> {
+    let data = Option::<crate::pixel::Campaign>::deserialize(reader)?;
+    if let Some(levels) = &data {
+        levels.validate().map_err(serde::de::Error::custom)?;
+    }
+    Ok(data)
 }
 
 // Validate before replacing a live scene, including during undo and Player load.
@@ -259,6 +269,17 @@ fn read_voxel<'de, D: serde::Deserializer<'de>>(
         hezhou_voxel::Sandbox::from_data(data).map_err(serde::de::Error::custom)?;
     }
     Ok(data)
+}
+
+impl ProjectFile {
+    fn validate_world(&self) -> Result<(), ProjectError> {
+        if self.voxel.is_some() && self.pixel.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData, "同一场景不能同时启用体素与 2D 关卡",
+            ).into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for ProjectFile {
@@ -275,6 +296,7 @@ impl Default for ProjectFile {
             scripts: Vec::new(),
             current_state: EditorState::default(),
             active_scene: None,
+            pixel: None,
             voxel: None,
         }
     }
@@ -319,6 +341,7 @@ impl Project {
             scripts: Vec::new(),
             current_state: EditorState::default(),
             active_scene: None,
+            pixel: None,
             voxel: None,
         };
         
@@ -367,6 +390,7 @@ impl Project {
         
         let json = fs::read_to_string(&project_file_path)?;
         let file: ProjectFile = serde_json::from_str(&json)?;
+        file.validate_world()?;
         
         let mut project = Project::new(file.name.clone(), project_path);
         project.file = file;
@@ -404,6 +428,7 @@ impl Project {
         });
         scene.clear();
         scene.set_voxel(voxel);
+        scene.pixel = self.file.pixel.clone().map(crate::pixel::Stage::new);
 
         // 先恢复所有合法 ID，再为零或重复 ID 分配新实体，避免抢占后续合法 ID。
         // 记录每一行对应的实体；有歧义的父级引用只解析到第一次出现的合法 ID。
@@ -441,6 +466,7 @@ impl Project {
 
     pub fn restore_editing_snapshot(&mut self, json: &str, scene: &mut Scene) -> Result<(), ProjectError> {
         let file: ProjectFile = serde_json::from_str(json)?;
+        file.validate_world()?;
         if let Some(key) = &file.active_scene {
             self.select_scene_file(&self.project_path.join("assets").join(key))?;
         } else if self.is_standalone() {
@@ -456,6 +482,7 @@ impl Project {
     /// 调用方需要重建 UI 树和脚本实例。
     pub fn restore_from_json(json: &str, scene: &mut Scene) -> Result<(), ProjectError> {
         let file: ProjectFile = serde_json::from_str(json)?;
+        file.validate_world()?;
         let mut snapshot = Project::new(file.name.clone(), PathBuf::from("."));
         snapshot.file = file;
         snapshot.sync_to_scene(scene);
@@ -463,6 +490,7 @@ impl Project {
     }
 
     pub fn sync_from_scene(&mut self, scene: &Scene) {
+        self.file.pixel = scene.pixel.as_ref().map(|p| (*p.data).clone());
         self.file.voxel = scene.voxel().map(hezhou_voxel::Sandbox::authoring_data);
         self.file.entities.clear();
         

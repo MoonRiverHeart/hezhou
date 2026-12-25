@@ -83,7 +83,7 @@ namespace Hezhou
                                      : new float[] { 82, 64, 74, 58, 72, 62 };
             for (int i = 0; i < ids.Length; ++i)
             {
-                bool fits = x + widths[i] <= width;
+                bool fits = x + widths[i] <= width && (!_pixelActive || i == 0);
                 UI.SetWidgetVisible(ids[i], fits);
                 if (fits) UI.SetWidgetLayout(ids[i], x, 7f, widths[i], 26f);
                 x += widths[i] + (compact ? 4f : 6f);

@@ -240,6 +240,10 @@ pub struct AssetListResult {
 /// - [FfiOnly] — 只有C# FFI能实现（需要Mono运行时+C#封装逻辑）
 pub trait EngineBridge: Send + Sync {
     /// Commands execute synchronously during the existing editor main-thread poll.
+    fn pixel_command(&self, _action: crate::pixel::Action) -> Result<serde_json::Value> {
+        anyhow::bail!("需要已加载的像素关卡")
+    }
+
     fn voxel_command(&self, _command: serde_json::Value) -> Result<serde_json::Value> {
         anyhow::bail!("Voxel commands need a live scene")
     }

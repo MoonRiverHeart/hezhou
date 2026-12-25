@@ -241,7 +241,7 @@ namespace HezhouScripts
             _welcomeDialog = id;
             UI.DialogSetOnResult(id, _welcomeCallback);
             ulong body = UI.CreateVStack(id, 8f);
-            UI.CreateLabel(body, 420f, 28f, "新建项目可选择体素沙盒等模板，或打开已有项目。");
+            UI.CreateLabel(body, 420f, 28f, "选择像素闯关或体素沙盒等模板，也可打开已有项目。");
             UI.CreateLabel(body, 420f, 24f, "也可以先探索示例场景，保存时再创建项目。");
             UI.DialogSetContent(id, body);
             UI.DialogAddButton(id, "新建项目", 1);

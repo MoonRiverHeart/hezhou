@@ -11,6 +11,7 @@ pub struct GestureRecognizer {
 }
 
 struct ActiveGesture {
+    pointer: u32,
     target: WidgetId,
     gesture_type: GestureType,
     state: GestureState,
@@ -42,7 +43,10 @@ impl GestureRecognizer {
 
     fn on_touch_begin(&mut self, event: &Event) -> Option<Gesture> {
         if let EventData::Touch(touch) = &event.data {
+            // 手势返回前可能已结束；同一指针的下次按下不能再命中上一笔。
+            self.active_gestures.retain(|g| g.pointer != touch.pointer_id);
             let gesture = ActiveGesture {
+                pointer: touch.pointer_id,
                 target: event.target,
                 gesture_type: GestureType::Tap,
                 state: GestureState::Possible,
@@ -64,7 +68,7 @@ impl GestureRecognizer {
     fn on_touch_move(&mut self, event: &Event) -> Option<Gesture> {
         if let EventData::Touch(touch) = &event.data {
             for gesture in &mut self.active_gestures {
-                if gesture.target == event.target {
+                if gesture.pointer == touch.pointer_id && gesture.target == event.target {
                     gesture.current_pos = Point::new(touch.x, touch.y);
 
                     let distance = gesture.start_pos.distance(&gesture.current_pos);
@@ -93,7 +97,7 @@ impl GestureRecognizer {
     fn on_touch_end(&mut self, event: &Event) -> Option<Gesture> {
         if let EventData::Touch(touch) = &event.data {
             for gesture in &mut self.active_gestures.iter_mut() {
-                if gesture.target == event.target && gesture.state != GestureState::Failed {
+                if gesture.pointer == touch.pointer_id && gesture.target == event.target && gesture.state != GestureState::Failed {
                     let elapsed = event.timestamp - gesture.start_time;
                     let distance = gesture.start_pos.distance(&Point::new(touch.x, touch.y));
 

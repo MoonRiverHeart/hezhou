@@ -28,6 +28,7 @@ pub mod bridge;
 mod scene_query;
 pub mod server;
 pub mod transport;
+pub mod pixel;
 mod voxel;
 mod workspace;
 #[cfg(any(feature = "rust-bridge", feature = "ffi-bridge"))]

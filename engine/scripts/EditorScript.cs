@@ -179,7 +179,7 @@ namespace Hezhou
             if (_fpsItem != null && deltaTime > 0)
                 _fpsItem.Text = "FPS: " + ((int)(1000f / deltaTime));
             if (_renderItem != null)
-                _renderItem.Text = "渲染: " + ShortenRenderSummary(UI.RendererGetPbrSummary());
+                _renderItem.Text = _pixelActive ? "渲染: 像素 2D" : "渲染: " + ShortenRenderSummary(UI.RendererGetPbrSummary());
             if (UITestRunner.IsRunning)
             {
                 UITestRunner.Update(deltaTime);
@@ -257,7 +257,7 @@ namespace Hezhou
                     {
                         // 体素试玩使用与 Player、MCP 相同的固定步长角色控制。
                         if (_voxelActive) TickVoxelPreview(deltaTime);
-                        else if (_previewSelected)
+                        else if (!_pixelActive && _previewSelected)
                         {
                             float speed = 2f * (deltaTime / 1000f);
                             
@@ -437,7 +437,7 @@ namespace Hezhou
             if (_previewSelected)
             {
                 _statusItem.Text = _gameScene != null && _gameScene.GetGameState() == GameState.Editing
-                    ? "Shift 拖动平移 · F 聚焦 · G 网格"
+                    ? (_pixelActive ? "点击或拖动绘制 · Ctrl+Z 撤销" : "Shift 拖动平移 · F 聚焦 · G 网格")
                     : "按 Esc 退出运行模式";
             }
             else

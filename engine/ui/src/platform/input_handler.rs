@@ -8,7 +8,8 @@ use hezhou_platform::KeyCode;
 
 pub struct UIInputHandler {
     event_dispatcher: Arc<Mutex<EventDispatcher>>,
-    last_mouse_pos: Point,
+    preview_start: Option<Point>,
+    preview_drag: bool,
     touch_active: bool,
     active_pointer_id: i32,
     screen_width: f32,
@@ -21,7 +22,8 @@ impl UIInputHandler {
     pub fn new(event_dispatcher: Arc<Mutex<EventDispatcher>>) -> Self {
         Self {
             event_dispatcher,
-            last_mouse_pos: Point::zero(),
+            preview_start: None,
+            preview_drag: false,
             touch_active: false,
             active_pointer_id: 0,
             screen_width: 800.0,
@@ -141,6 +143,12 @@ impl UIInputHandler {
                     let mut event = Event::new(EventType::TouchBegin, timestamp)
                         .with_data(EventData::Touch(TouchData::new(x, y, 0).with_modifiers(modifiers)));
                     self.event_dispatcher.lock().dispatch_event(&mut event);
+                    // 预览窗收到的首个移动可能已跨越多个图块，保留落笔点。
+                    let point = Point::new(x, y);
+                    self.preview_start = (ui_button == MouseButton::Left &&
+                        self.event_dispatcher.lock().preview_at(event.target, point))
+                        .then_some(point);
+                    self.preview_drag = false;
                 }
             }
             MouseAction::Release => {
@@ -149,6 +157,11 @@ impl UIInputHandler {
                     .with_data(EventData::Touch(TouchData::new(x, y, 0)));
 
                 self.event_dispatcher.lock().dispatch_event(&mut event);
+                self.preview_start = None;
+                if self.preview_drag {
+                    self.preview_drag = false;
+                    crate::thunk::ui_trigger_mouse_move_event(x, y, false);
+                }
             }
             MouseAction::Move => {
                 if self.touch_active {
@@ -156,6 +169,10 @@ impl UIInputHandler {
                         .with_data(EventData::Touch(TouchData::new(x, y, 0)));
                     self.event_dispatcher.lock().dispatch_event(&mut event);
                     if !event.stopped && !event.immediate_stopped {
+                        if let Some(start) = self.preview_start.take() {
+                            self.preview_drag = true;
+                            crate::thunk::ui_trigger_mouse_move_event(start.x, start.y, true);
+                        }
                         crate::thunk::ui_trigger_mouse_move_event(x, y, true);
                     }
                 } else {

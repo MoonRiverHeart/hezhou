@@ -517,6 +517,7 @@ fn main() {
         ui_tab_widget_select_content: ui_ffi::ui_tab_widget_select_content,
         editor_prepare_pbr_texture: stub_editor_prepare_pbr_texture,
         voxel_command: stub_voxel_command,
+        pixel_command: stub_voxel_command,
     };
     hezhou_scripting::ffi_context::set_ffi_context(ffi_ctx);
     let ffi_ptr = hezhou_scripting::ffi_context::get_ffi_context_ptr();
