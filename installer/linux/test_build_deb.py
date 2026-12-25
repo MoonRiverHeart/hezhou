@@ -41,6 +41,8 @@ class DebPayloadTest(unittest.TestCase):
             self.assertFalse((root / "dist").exists())
             subprocess.run(cmd, check=True)
             deb = root / "dist/hezhou-editor_1.2.3_amd64.deb"
+            deps = subprocess.check_output(["dpkg-deb", "-f", deb, "Depends"], text=True)
+            self.assertIn("libstdc++6", deps.split(", "))
             dest = root / "unpacked"
             subprocess.run(["dpkg-deb", "-x", deb, dest], check=True)
             app = dest / "opt/hezhou/editor"

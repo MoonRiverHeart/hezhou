@@ -351,6 +351,23 @@ jobs:
       - name: Build DEB
         run: bash installer/linux/build_deb.sh --skip-build
 
+      - name: Verify the unpacked editor and Player with bundled Mono
+        run: |
+          set -euo pipefail
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/installed"
+          cd "$RUNNER_TEMP/installed/opt/hezhou/editor"
+          export LD_LIBRARY_PATH="$PWD/runtime/mono/lib"
+          for program in ./mono_editor_demo ./hezhou-player; do
+            ldd -r "$program" > "$RUNNER_TEMP/loader.log" 2>&1
+            cat "$RUNNER_TEMP/loader.log"
+            grep -F "$PWD/runtime/mono/lib/libmonosgen" "$RUNNER_TEMP/loader.log"
+            if grep -E 'undefined symbol|not found' "$RUNNER_TEMP/loader.log"; then exit 1; fi
+          done
+          LD_BIND_NOW=1 ./hezhou-player --version
+          runtime/mono/bin/mcs --version
+          test -s templates/voxel-sandbox/project.json
+          test -s scripts/bin/Mono/EditorScript.dll
+
       - uses: actions/upload-artifact@v4
         with:
           name: hezhou-editor-linux-deb

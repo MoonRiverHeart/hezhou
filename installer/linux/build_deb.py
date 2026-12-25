@@ -185,7 +185,7 @@ def main():
         f"Priority: optional\n"
         f"Architecture: {args.arch}\n"
         f"Installed-Size: {installed_kb}\n"
-        f"Depends: libc6, libasound2, libvulkan1, libglfw3, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libfontconfig1"
+        f"Depends: libc6, libstdc++6, libasound2, libvulkan1, libglfw3, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libfontconfig1"
         + ("" if bundle_mono else ", mono-runtime, mono-mcs, libmonosgen-2.0-1") + "\n"
         f"Maintainer: Hezhou <dev@hezhou.local>\n"
         f"Homepage: https://github.com/MoonRiverHeart/hezhou\n"
