@@ -544,7 +544,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # Match the DEB glibc baseline. Newer runners can introduce GLIBC_2.43.
+        os: [windows-latest, ubuntu-22.04]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -561,7 +562,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             build-essential cmake ninja-build pkg-config python3             libvulkan-dev libglfw3-dev libx11-dev libxrandr-dev             libxi-dev libxcursor-dev libxinerama-dev libxkbcommon-dev             libxkbcommon-x11-dev libwayland-dev wayland-protocols libdecor-0-dev             libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xinerama0-dev             libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev mesa-vulkan-drivers xvfb xauth glslc
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 \
+            libvulkan-dev libglfw3-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev libxinerama-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev wayland-protocols libdecor-0-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xinerama0-dev \
+            libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev \
+            mesa-vulkan-drivers xvfb xauth
 
       - name: Install Mono 6.12
         if: runner.os == 'Windows'
